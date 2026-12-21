@@ -1,0 +1,28 @@
+# Experiments still to run
+
+Each one has a pass bar. A result goes into [MEASUREMENTS.md](MEASUREMENTS.md) with the script that produced it, and the
+decision it changes goes into [PLAN.md](PLAN.md). Ordered by how much the answer changes the design.
+
+| # | Question | How | Pass bar / decision |
+|---|---|---|---|
+| E0 | Real model-step cost | `cli-latency.mjs` with the real tool schema (8–10 tools), 1–3k-token scene results, `act` calls of 100–400 tokens, MCP calls that really take time; 30 interleaved runs per model; report p50/p95, `duration_api_ms`, thinking. | Replaces the 3-sample floor in MEASUREMENTS §1; decides the default model. |
+| E1 | Which agent layout finishes the YouTube task soonest after the user stops talking? | Replay one recorded real-voice WAV of the task at real time through the full pipeline, ≥ 30 paired, interleaved runs per layout (after lanes exist): (a) one lead worker, clause by clause; (b) lead + 1 spare worker for independent clauses; (c) small model listens and forwards to big model; (d) big model plans, Haiku executes; (e) two executors in parallel lanes. Same model per run. | Pick the fastest layout whose task success ≥ 9/10. Expected from §1: (c) and (d) lose, because every hand-off adds a ~0.8 s model step. |
+| E2 | Does one `act([...])` batch tool with built-in waits beat one tool per action? | Same task; count model steps and wall time. | Batch must cut ≥ 1 model step on 5 golden tasks without lowering success. |
+| E3 | How much does running on partial tool JSON save? | Start navigation when the `url` string closes in the streamed input vs on the full tool call. | Keep it if it saves ≥ 100 ms median. |
+| E4 | Addressee filter: can we ignore background talk without the big model? | Labelled set of 300 utterances (commands, chat to other people, self-talk, corrections). No mature open addressee model exists (research §4.6), so compare rules, an embedding model (MiniLM/bge-small ONNX), Neutrino-0.6B-Chat (fermion), Qwen3.5-0.8B, and the lead model with a "reply nothing" rule. | ≥ 97% of commands kept and ≤ 1 false action per hour of real room audio (TV, calls, people talking), ≤ 60 ms on CPU. If none pass, the lead model decides and stays silent. |
+| E5 | Skill cache: can a repeated task run with no model at all? | Record a successful run as a parameterised skill (names + roles, not pixels); replay on the next request that matches. | Replay ≤ 150 ms to first action; every replay checks postconditions and hands back to the model on any mismatch, so a wrong action never goes unnoticed. |
+| E6 | Speculative start: prefetch while the user is still mid-sentence | When partial STT names a site/app, preconnect / pre-open it in a background tab. Measure time saved and wasted work. | Keep if it saves ≥ 300 ms and never does anything irreversible. |
+| E7 | Screen deltas vs full description each step | Send only what changed since the model's last look. | Keep if tokens per step drop ≥ 50% with no drop in success. |
+| E8 | AT-SPI / UIA / AX speed | First a Rust bulk read (`org.a11y.atspi.Cache`, active window only) as baseline; then an event-driven cache only if needed. Include Electron/Chromium apps. | Describe ≤ 50 ms on a busy desktop (today's Python per-node walk: 551–785 ms); cache never stale > 100 ms; idle CPU < 1%. |
+| E9 | Network route | A/B TTFT with and without Cloudflare WARP (or another route), 50 requests each, same hour. | Ship a route option only if median TTFT drops ≥ 10%. |
+| E10 | Codex app-server, Gemini CLI, Antigravity step times | Port `bench/cli-latency.mjs` to each CLI. | Ranks which CLI to recommend first; all must stay supported. |
+| E11 | Overlay on GNOME Wayland | Tauri transparent always-on-top click-through window vs GNOME Shell extension drawing the cursor. | Cursor and drawings must sit above every window and never steal clicks. |
+| E12 | Cursor flight | Constant-duration eased flight (≈ 120–180 ms for any distance) vs speed-based. | Feels instant, never delays the real action (they run in parallel). |
+| E13 | STT accuracy and speed on real voice | 50 recorded commands (YouTube names, URLs, app names); Phonon-2.5-EN vs Parakeet v2; Phonon's `/v1/audio/stream` WebSocket partials vs our own tail re-decode; with and without hotwords (≤ 25, filled from names on screen). | WER ≤ 5% on commands; names right ≥ 95% after correction. |
+| E14 | Screenshot fallback cost | Mutter ScreenCast / xcap / ScreenCaptureKit / Windows Graphics Capture time to a 1280-wide JPEG. | ≤ 60 ms, used only for apps with no accessibility or when the model asks to look. |
+| E16 | End of turn | Smart Turn v3 (8 MB ONNX, 12.6 ms published CPU time) vs fixed silence timeout, on the E13 recordings. | Clause sent ≥ 200 ms sooner with ≤ 5% cut-offs mid-thought. |
+| E17 | Mid-turn behaviour | Message arriving during thinking, during a 2 s tool call, during the closing text; interrupt and resume; correction that must cancel dispatched calls; are parallel MCP calls run at once or one by one? | Defines the clause-coalescing and cancel rules. |
+| E18 | Context growth | Time to first token at 5k / 20k / 50k tokens of context, and after a 5-minute idle (cache expired). | Sets the session-rotation point. |
+| E19 | Usage per hour | One hour of realistic use incl. background talk; tokens and requests per CLI. | Must fit a normal subscription; sets pool size and filter strictness. |
+| E20 | General screen describer | The real describer on ~10 sites (Gmail, Docs, a shop, a map, a React app) and 5 desktop apps. | Tokens per look, and the model finds its target ≥ 95% without a screenshot. |
+| E15 | Effort setting | low vs medium per model on the golden tasks. | Default to the lowest effort that keeps success ≥ 9/10. |

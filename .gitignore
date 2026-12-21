@@ -1,0 +1,4 @@
+.fake-mcp.json
+node_modules/
+.venv/
+clips/
