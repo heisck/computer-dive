@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>Inbox - Mail</title>
+<style>body{font:14px system-ui;margin:0;color:#1f1f1f;background:#f6f8fc}header{padding:14px 20px;font-size:20px}main{display:flex}nav{width:180px;padding:8px 16px}#list{flex:1;background:#fff;border-radius:16px;margin-right:16px;min-height:520px}
+#list p{margin:0;padding:11px 18px;border-bottom:1px solid #eee}#compose{border:0;border-radius:16px;padding:18px 24px;background:#c2e7ff;font:inherit;cursor:pointer}
+#box{position:fixed;right:24px;bottom:0;width:560px;background:#fff;border-radius:10px 10px 0 0;box-shadow:0 8px 40px #0004}#box h2{font-size:14px;margin:0;padding:10px 16px;background:#f2f6fc;border-radius:10px 10px 0 0}
+#box input{display:block;width:100%;box-sizing:border-box;border:0;border-bottom:1px solid #eee;padding:9px 16px;font:inherit;outline:0}#body{min-height:210px;max-height:300px;overflow:auto;padding:12px 16px;outline:0}
+#bar{display:flex;gap:4px;padding:8px 12px;align-items:center}#bar button,#bar select{height:32px;border:0;background:#eef;border-radius:6px;font:inherit;cursor:pointer}#send{background:#0b57d0!important;color:#fff;padding:0 22px;border-radius:16px!important}
+#names{position:absolute;left:12px;top:72px;background:#fff;box-shadow:0 4px 16px #0003;border-radius:8px;z-index:2}#names div{padding:9px 16px;cursor:pointer}[hidden]{display:none!important}</style>
+<header>Mail</header><main><nav><button id="compose">Compose</button><p>Inbox<p>Sent<p>Drafts</nav><div id="list"><p><b>Payroll</b> Your June statement<p><b>Nadia Osei</b> Lunch on Friday?<p><b>Library</b> Two books are due</div></main>
+<div id="box" role="dialog" aria-label="New message" hidden><h2>New message</h2><input id="to" aria-label="To" placeholder="To" autocomplete="off"><div id="names" role="listbox" hidden></div><input id="subject" aria-label="Subject" placeholder="Subject">
+<div id="body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message body"></div>
+<div id="bar"><button id="send">Send</button><select id="font" aria-label="Font"><option>Sans Serif<option>Serif<option>Comic Sans MS<option>Garamond<option>Georgia<option>Tahoma<option>Verdana<option>Impact</select>
+<select id="size" aria-label="Size"><option value="2">Small<option value="3" selected>Normal<option value="5">Large<option value="7">Huge</select><button id="bold" aria-label="Bold"><b>B</b></button><button id="italic" aria-label="Italic"><i>I</i></button><button id="under" aria-label="Underline"><u>U</u></button></div></div>
+<p id="sent" hidden></p>
+<script>
+const $ = (i) => document.getElementById(i), people = ["Andrew Mensah <andrew.m@example.com>", "Andrew Park <a.park@example.com>", "Nadia Osei <nadia@example.com>"];
+$("compose").onclick = () => { $("box").hidden = false; $("to").focus(); };
+$("to").oninput = () => { const q = $("to").value.toLowerCase(), hit = q ? people.filter((p) => p.toLowerCase().includes(q)) : []; $("names").hidden = !hit.length; $("names").replaceChildren(...hit.map((p) => { const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = p; d.onmousedown = (e) => { e.preventDefault(); $("to").value = p; $("names").hidden = true; }; return d; })); };
+$("to").onkeydown = (e) => { if (e.key === "Enter" && !$("names").hidden) $("names").firstChild.onmousedown(e); }; $("to").onblur = () => { $("names").hidden = true; };
+let last; document.addEventListener("selectionchange", () => { const s = getSelection(); if (s.rangeCount && $("body").contains(s.anchorNode)) last = s.getRangeAt(0).cloneRange(); });
+const cmd = (c, v) => { $("body").focus(); if (last) { getSelection().removeAllRanges(); getSelection().addRange(last); } document.execCommand("styleWithCSS", false, true); document.execCommand(c, false, v); };
+for (const [b, c] of [["bold", "bold"], ["italic", "italic"], ["under", "underline"]]) $(b).onclick = () => cmd(c);
+$("font").onchange = () => cmd("fontName", $("font").value); $("size").onchange = () => cmd("fontSize", $("size").value);
+$("send").onclick = () => { $("sent").hidden = false; $("sent").textContent = "Message sent to " + $("to").value; $("box").hidden = true; document.title = "Sent - Mail"; };
+</script>

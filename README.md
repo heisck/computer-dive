@@ -1,11 +1,77 @@
 # Computer Dive
 
 A free, open-source voice computer-use agent for Windows, macOS and Linux that acts while you talk, on your own AI CLI.
-Planning stage.
+Early build: Linux with GNOME on Wayland works; Windows and macOS are planned.
+
+## Run it
+
+Needs Chrome or Chromium, an AI (see below), Rust, and the speech setup in [voice/README.md](voice/README.md).
+
+```sh
+cd core && cargo build --release && cd ..
+core/target/release/dive run              # --no-voice to type only, --provider and --model to pick the AI, --careful to be asked first
+core/target/release/dive say "open youtube and play something calm"
+```
+
+## Pick the AI
+
+`dive models` lists what is installed and signed in, and marks what will be used. With nothing set it is the first of:
+
+| `provider` | Uses | Default model, effort | Listener (low effort) |
+|---|---|---|---|
+| `claude` | Claude Code (`claude auth login`) | `claude-sonnet-5-6`, low (the quickest; `--effort high` thinks longer) | `sonnet` |
+| `codex` | ChatGPT through Codex (`codex login`) | `gpt-6.1-terra`, high; else the account's default | `gpt-6-luna` |
+| `gemini` | Antigravity (`agy`) | `gemini-helium`, high | `gemini-helium` |
+| `openai` | any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, vLLM, or a hosted one | the server's only model, else say which | the same model |
+
+Set it with `--provider --model --effort --url`, with `DIVE_PROVIDER`, `DIVE_MODEL`, `DIVE_EFFORT`, or in
+`~/.config/computer-dive/settings.json` (in that order; every field is optional):
+
+```json
+{"brain": {"provider": "openai", "url": "http://localhost:11434/v1", "model": "qwen3:14b", "key_env": "NAME_OF_ENV_VAR"},
+ "listener": {"provider": "claude"}}
+```
+
+`key_env` names the environment variable that holds a server's key; the key itself is never written anywhere. A server
+needs a model that calls tools, and one that sees pictures for `picture()`. `url` defaults to Ollama's.
+
+For moving windows by voice, and Esc or a hand on the mouse to stop it, install the GNOME extension, log out and in, then enable it:
+
+```sh
+cp -r shell-extension ~/.local/share/gnome-shell/extensions/computer-dive@computerdive.org
+gnome-extensions enable computer-dive@computerdive.org    # after logging back in
+```
+
+It does what you ask without asking back, terminal commands included. Esc, the stop button or telling it to leave it, in any words, stops it; so does taking the
+mouse while it is using the mouse.
+
+You can set how it listens and what it does at a sound, just by saying so:
+
+- "From now on only listen when I say number one first", and later "number one, listen to everything again". Kept over restarts; "stop" always works.
+- "Whenever I snap my fingers, press send." Finger snaps, claps, knocks and doorbells are told apart on this computer, and the action
+  runs without asking the AI. Nothing listens for sounds until you ask for one.
+
+- `core/` the hub (Rust) · `voice/` speech · `ui/` the bead, its cursor, ink and widgets · `shell-extension/` GNOME windows and the stop key · `eyes/` screen frames
+- `scripts/headless.sh <command>` runs anything in a private invisible desktop; `tests/*.py` are run through it
+- `scripts/suite.sh` runs the tests three at a time (`ai` for those that use your subscription); `scripts/timeline.py LOG` shows where a run's time went
+- `tests/hops.py` times jobs that go through pages, tabs, small windows and apps, beside a practised person
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — how the parts talk to each other
 
 - [docs/PLAN.md](docs/PLAN.md) — what we're building, architecture, phases, how it's verified, open decisions
 - [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measured bottlenecks on the dev machine
 - [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) — what's left to test, with pass bars
 - [docs/research/gemini-research.md](docs/research/gemini-research.md) — outside research (Sky/Skydive, OS APIs, speed tricks, Phonon)
-- `bench/` — the scripts behind every number (`node bench/cli-latency.mjs sonnet 4`, `python3 bench/atspi-dump.py`, …)
+- `bench/` — the scripts behind every number (`bun bench/cli-latency.mjs sonnet 4`, `python3 bench/atspi-dump.py`, …)
 - `stt/` — local Phonon-2.5 runtime for the speech benches (`stt/.venv`, not committed)
+
+## JavaScript tooling
+
+Everything runs on [Bun](https://bun.com) 1.5.0 (`packageManager` in `package.json`); there is no build step.
+
+- `bun install` — dependencies (`bun.lock`)
+- `bun run test` — the web page tests (needs Playwright's Chromium 1255 in `~/.cache/ms-playwright`). Not `bun test`, which
+  finds no `bun:test` cases here.
+- `bun run lint` — Bun's linter; settings in `bunfig.toml`
+- `bun run typecheck` — Bun's type checker over the plain JavaScript through JSDoc; `tsconfig.json` and `types/`. GNOME's
+  APIs are typed as `any`, and implicit `any` is allowed.
+- `bun run check` — all three in parallel

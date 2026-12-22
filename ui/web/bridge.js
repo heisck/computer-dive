@@ -1,0 +1,24 @@
+// The only file that knows which host shows the page: our WebKitGTK host, Tauri, or a plain browser (tests).
+(() => {
+  const handlers = {};
+  const native = window.__DIVE_HOST__; // set by ui/host/dive_ui.py
+  const tauri = window.__TAURI__;
+  const sent = [];
+  const dive = (window.dive = {
+    sent, // browser tests read what the page sent
+    on(type, fn) { handlers[type] = fn; },
+    recv(msg) {
+      if (Array.isArray(msg)) return msg.forEach(dive.recv);
+      const fn = msg && handlers[msg.t];
+      if (!fn) return; // unknown types are ignored, per the protocol
+      try { fn(msg); } catch (error) { console.error('dive', msg.t, error); }
+    },
+    host(msg) { // to the window host
+      if (native) native(JSON.stringify(msg));
+      else if (tauri) tauri.event.emit('dive-host', msg);
+      else { sent.push(msg); if (sent.length > 500) sent.shift(); }
+    },
+    core(msg) { dive.host({ t: 'core', msg }); }, // to the core, over its socket
+  });
+  tauri?.event.listen('dive', (event) => dive.recv(event.payload));
+})();

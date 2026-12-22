@@ -1,0 +1,512 @@
+//! A program the model writes that runs while it is being written: each statement starts as soon as it is complete, in an
+//! engine that stays alive between calls. What it reads from the screen it can use in the next line, with no model between.
+use crate::brain::Brain;
+use rquickjs::{CatchResultExt, Context, Ctx, Exception, Function, Promise, Runtime, Value as Js, context::EvalOptions};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, oneshot};
+
+/// Splits the `code` of a tool call into statements while it is still arriving.
+#[derive(Default)]
+pub struct Code {
+    raw: String,
+    /// How far `raw` is read; 0 until the text of `code` has begun.
+    at: usize,
+    ended: bool,
+    code: Vec<char>,
+    /// Start of the statement being written, and how far it is scanned.
+    from: usize,
+    scan: usize,
+    /// What is open: brackets, quotes, `t` for a template, `/` a pattern, `l` and `b` comments.
+    open: Vec<char>,
+    /// The last character that is code, for telling a pattern from a division and an unfinished line from a finished one.
+    last: char,
+}
+
+impl Code {
+    /// Feeds the next piece of the call's JSON and returns the statements it completed.
+    pub fn feed(&mut self, piece: &str) -> Vec<String> {
+        self.raw.push_str(piece);
+        self.decode();
+        self.split()
+    }
+
+    /// The statements of a program that came in one piece.
+    pub fn whole(code: &str) -> Vec<String> {
+        let mut c = Code { code: code.chars().collect(), ended: true, ..Default::default() };
+        let mut all = c.split();
+        all.extend(c.rest());
+        all
+    }
+
+    /// What is left when the call is complete.
+    pub fn rest(&mut self) -> Option<String> {
+        let s: String = self.code[self.from.min(self.code.len())..].iter().collect();
+        self.from = self.code.len();
+        Some(s).filter(|s| !s.trim().is_empty())
+    }
+
+    fn decode(&mut self) {
+        if self.at == 0 {
+            let Some(k) = self.raw.find("\"code\"") else { return };
+            let after = &self.raw[k + 6..];
+            let Some(q) = after.find('"') else { return };
+            self.at = k + 6 + q + 1;
+        }
+        while !self.ended {
+            let rest = &self.raw[self.at..];
+            let mut c = rest.chars();
+            let (ch, n) = match c.next() {
+                None => return,
+                Some('"') => {
+                    self.ended = true;
+                    return;
+                }
+                Some('\\') => match c.next() {
+                    None => return,
+                    Some('u') => {
+                        let unit = |s: &str| s.get(..4).and_then(|h| u32::from_str_radix(h, 16).ok());
+                        let Some(a) = unit(&rest[2..]) else { return };
+                        if (0xd800..0xdc00).contains(&a) {
+                            let Some(b) = rest.get(8..).and_then(unit) else { return };
+                            (char::from_u32(0x10000 + ((a - 0xd800) << 10) + (b.wrapping_sub(0xdc00) & 0x3ff)).unwrap_or('\u{fffd}'), 12)
+                        } else {
+                            (char::from_u32(a).unwrap_or('\u{fffd}'), 6)
+                        }
+                    }
+                    Some(e) => (match e { 'n' => '\n', 't' => '\t', 'r' => '\r', 'b' => '\u{8}', 'f' => '\u{c}', o => o }, 2),
+                },
+                Some(o) => (o, o.len_utf8()),
+            };
+            self.code.push(ch);
+            self.at += n;
+        }
+    }
+
+    fn split(&mut self) -> Vec<String> {
+        let mut out = vec![];
+        while self.scan < self.code.len() {
+            let (c, next) = (self.code[self.scan], self.code.get(self.scan + 1).copied());
+            match self.open.last() {
+                Some(q @ ('"' | '\'' | 't' | '/')) => {
+                    let q = *q;
+                    if c == '\\' {
+                        if next.is_none() {
+                            return out;
+                        }
+                        self.scan += 1;
+                    } else if q == 't' && c == '$' {
+                        match next {
+                            None => return out,
+                            Some('{') => {
+                                self.open.push('{');
+                                self.scan += 1;
+                            }
+                            _ => {}
+                        }
+                    } else if q == '/' && c == '[' {
+                        self.open.push('c');
+                    } else if c == if q == 't' { '`' } else { q } {
+                        self.open.pop();
+                        self.last = '"';
+                    }
+                }
+                Some('c') if c == '\\' => self.scan += 1,
+                Some('c') if c == ']' => drop(self.open.pop()),
+                Some('c') => {}
+                Some('l') if c != '\n' => {}
+                Some('b') if c != '*' || next != Some('/') => {
+                    if c == '*' && next.is_none() {
+                        return out;
+                    }
+                }
+                Some('b') => {
+                    self.open.pop();
+                    self.scan += 1;
+                }
+                top => {
+                    let top = top.copied();
+                    match c {
+                        '\n' if top == Some('l') || top.is_none() => {
+                            if top == Some('l') {
+                                self.open.pop();
+                                if !self.open.is_empty() {
+                                    self.scan += 1;
+                                    continue;
+                                }
+                            }
+                            match self.finished(self.scan + 1) {
+                                None => {
+                                    if top == Some('l') {
+                                        self.open.push('l');
+                                    }
+                                    return out;
+                                }
+                                Some(true) => out.extend(self.cut(self.scan + 1)),
+                                Some(false) => {}
+                            }
+                        }
+                        ';' if top.is_none() => match self.joined(self.scan + 1) {
+                            None => return out,
+                            Some(true) => {}
+                            Some(false) => out.extend(self.cut(self.scan + 1)),
+                        },
+                        '"' | '\'' => self.open.push(c),
+                        '`' => self.open.push('t'),
+                        '(' | '[' | '{' => {
+                            self.open.push(c);
+                            self.last = c;
+                        }
+                        ')' | ']' | '}' => {
+                            self.open.pop();
+                            // Back in the template that this was a part of, or after a block or a call.
+                            self.last = c;
+                        }
+                        '/' => match next {
+                            None => return out,
+                            Some('/') => self.open.push('l'),
+                            Some('*') => {
+                                self.open.push('b');
+                                self.scan += 1;
+                            }
+                            _ if "(,=:[!&|?{};+-*%<>~^".contains(self.last) || self.last == '\0' => self.open.push('/'),
+                            _ => self.last = c,
+                        },
+                        c if !c.is_whitespace() => self.last = c,
+                        _ => {}
+                    }
+                }
+            }
+            self.scan += 1;
+        }
+        out
+    }
+
+    fn cut(&mut self, to: usize) -> Option<String> {
+        let s: String = self.code[self.from..to].iter().collect();
+        self.from = to;
+        self.last = '\0';
+        Some(s).filter(|s| !s.trim().is_empty())
+    }
+
+    /// Whether a line that ends here ends the statement. None: it depends on what comes next.
+    fn finished(&self, next: usize) -> Option<bool> {
+        if self.last == '\0' {
+            return Some(false);
+        }
+        if "(,=:[!&|?{+-*%<>~^.".contains(self.last) {
+            return Some(false);
+        }
+        self.joined(next).map(|j| !j)
+    }
+
+    /// Whether what comes next belongs to this statement: `else`, `.then`, an operator.
+    fn joined(&self, next: usize) -> Option<bool> {
+        let rest = self.code[next..].iter().collect::<String>();
+        let rest = rest.trim_start();
+        let Some(c) = rest.chars().next() else { return self.ended.then_some(false) };
+        if ".?:=+-*/%&|<>)]}(,[`".contains(c) {
+            // A comment is not a division.
+            return if c == '/' && rest.len() < 2 && !self.ended { None } else { Some(!(rest.starts_with("//") || rest.starts_with("/*"))) };
+        }
+        let word: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let more = ["else", "catch", "finally", "while"];
+        if word.len() == rest.len() && !self.ended && more.iter().any(|m| m.starts_with(&word)) {
+            return None;
+        }
+        let head = self.code[self.from..next].iter().collect::<String>();
+        Some(more[..3].contains(&word.as_str()) || word == "while" && head.trim_start().starts_with("do"))
+    }
+
+    /// The text being written now, when it goes straight to the screen: what is said, or typed into a named field.
+    pub fn writing(&self) -> Option<Value> {
+        let s: String = self.code[self.from..].iter().collect();
+        let s = s.trim_start();
+        let s = s.strip_prefix("await ").unwrap_or(s);
+        if let Some(a) = s.strip_prefix("say(").or_else(|| s.strip_prefix("done(")) {
+            let (text, _, done) = literal(a)?;
+            return (!done && !text.is_empty()).then(|| json!({"do": "say", "text": text}));
+        }
+        let (on, rest, done) = literal(s.strip_prefix("type(")?)?;
+        let (text, _, open) = literal(rest.trim_start().strip_prefix(',')?)?;
+        (done && !open && !text.is_empty()).then(|| json!({"do": "type", "on": on, "text": text}))
+    }
+}
+
+/// The string literal `s` begins with: its text so far, what follows it, and whether it is closed.
+fn literal(s: &str) -> Option<(String, &str, bool)> {
+    let s = s.trim_start();
+    let q = s.chars().next().filter(|c| "\"'`".contains(*c))?;
+    let (mut out, mut it) = (String::new(), s[1..].char_indices());
+    while let Some((i, c)) = it.next() {
+        match c {
+            '\\' => match it.next() {
+                Some((_, 'n')) => out.push('\n'),
+                Some((_, 't')) => out.push('\t'),
+                // Rare ones are left to the finished statement.
+                Some((_, 'u' | 'x' | '\n' | 'r' | '0')) => return None,
+                Some((_, o)) => out.push(o),
+                None => break,
+            },
+            // What is filled in isn't known yet.
+            '$' if q == '`' && !s[1..].get(i + 1..i + 2).is_some_and(|n| n != "{") => return None,
+            c if c == q => return Some((out, &s[1 + i + 1..], true)),
+            c => out.push(c),
+        }
+    }
+    Some((out, "", false))
+}
+
+/// What one call has done so far.
+#[derive(Default)]
+pub struct Done {
+    pub log: Mutex<Vec<String>>,
+    /// How much of the text now being written is already in its field.
+    pub given: Mutex<usize>,
+    /// It asked for a picture: of an area, or everything.
+    pub picture: Mutex<Option<Option<[i32; 4]>>>,
+    /// It read something, so its steps can't be repeated blindly.
+    pub read: AtomicBool,
+    /// It said that the job is done.
+    pub over: AtomicBool,
+    /// A later program put an end to it.
+    pub quit: AtomicBool,
+    pub ending: Notify,
+    /// Done after a sound, not for the user's request: nothing of it belongs to that turn.
+    pub aside: bool,
+    /// What it did last, if that may take a moment to show.
+    pub acted: Mutex<Option<String>>,
+    /// How many of the user's messages the model knew of, or has been told of since.
+    pub asks: AtomicU32,
+}
+
+impl Done {
+    pub fn end(&self) {
+        self.quit.store(true, Ordering::Relaxed);
+        self.ending.notify_one();
+    }
+
+    /// Returns once it has been put an end to.
+    pub async fn ended(&self) {
+        while !self.quit.load(Ordering::Relaxed) {
+            self.ending.notified().await;
+        }
+    }
+
+    /// The last line, there however much has been logged.
+    pub fn end_with(&self, s: String) {
+        self.log.lock().unwrap().push(s);
+    }
+
+    pub fn add(&self, s: String) {
+        let mut l = self.log.lock().unwrap();
+        if l.iter().map(String::len).sum::<usize>() < 12_000 {
+            l.push(s);
+        } else if l.last().is_some_and(|x| x != "…") {
+            l.push("…".into());
+        }
+    }
+}
+
+struct Job {
+    code: String,
+    last: bool,
+    epoch: u64,
+    brain: Arc<Brain>,
+    done: Arc<Done>,
+    reply: oneshot::Sender<Result<bool, String>>,
+}
+
+/// The engine, on a thread of its own since a program may wait for the screen in the middle of an expression.
+pub struct Live(mpsc::Sender<Job>);
+
+const PRELUDE: &str = include_str!("live.js");
+/// The longest it may compute without touching the screen.
+const THINK: Duration = Duration::from_secs(3);
+
+impl Live {
+    pub fn start() -> Live {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let tokio = tokio::runtime::Handle::current();
+        std::thread::Builder::new().name("live".into()).stack_size(8 << 20).spawn(move || {
+            if let Err(e) = work(rx, tokio) {
+                eprintln!("dive: the program engine stopped: {e}");
+            }
+        }).expect("thread");
+        Live(tx)
+    }
+
+    /// Runs one statement. Ok(false): it isn't complete, and comes again with what follows.
+    pub async fn run(&self, code: String, last: bool, epoch: u64, brain: Arc<Brain>, done: Arc<Done>) -> Result<bool, String> {
+        let (reply, rx) = oneshot::channel();
+        self.0.send(Job { code, last, epoch, brain, done, reply }).map_err(|_| "the program engine isn't running".to_string())?;
+        rx.await.map_err(|_| "the program engine stopped".to_string())?
+    }
+}
+
+type Now = Rc<RefCell<Option<(u64, Arc<Brain>, Arc<Done>)>>>;
+
+fn work(rx: mpsc::Receiver<Job>, tokio: tokio::runtime::Handle) -> anyhow::Result<()> {
+    let js = Runtime::new()?;
+    js.set_memory_limit(128 << 20);
+    js.set_max_stack_size(2 << 20);
+    let (now, limit): (Now, _) = (Default::default(), Rc::new(RefCell::new(Instant::now() + THINK)));
+    let (n2, l2) = (now.clone(), limit.clone());
+    js.set_interrupt_handler(Some(Box::new(move || Instant::now() > *l2.borrow() || n2.borrow().as_ref().is_some_and(|n| n.1.moved_on(n.0) || n.2.quit.load(Ordering::Relaxed)))));
+    let cx = Context::full(&js)?;
+    cx.with(|ctx| -> anyhow::Result<()> {
+        // Every call out goes through here: `what` with its JSON, answered with JSON.
+        let (n2, l2) = (now.clone(), limit.clone());
+        let host = Function::new(ctx.clone(), move |ctx: Ctx<'_>, what: String, args: String| -> rquickjs::Result<String> {
+            let Some((epoch, brain, done)) = n2.borrow().clone() else { return Err(Exception::throw_message(&ctx, "nothing is running")) };
+            let args: Value = serde_json::from_str(&args).unwrap_or_default();
+            // The clock is for its own thinking only.
+            *l2.borrow_mut() = Instant::now() + Duration::from_secs(3600);
+            let mut work = Box::pin(brain.host(&what, args, epoch, &done));
+            let r = loop {
+                // While it only waits, or right after anything else it does, a sound can be seen to.
+                let r = tokio.block_on(async {
+                    tokio::select! {
+                        biased;
+                        r = &mut work => Some(r),
+                        _ = brain.snap.notified(), if matches!(what.as_str(), "sleep" | "run") && !done.aside => None,
+                    }
+                });
+                while !done.aside && let Some(sound) = brain.next_sound() {
+                    let d = Arc::new(Done { aside: true, ..Default::default() });
+                    *n2.borrow_mut() = Some((epoch, brain.clone(), d.clone()));
+                    *l2.borrow_mut() = Instant::now() + THINK;
+                    let r = ctx.globals().get::<_, Function>("__heard").and_then(|f| f.call::<_, ()>((sound.as_str(),))).catch(&ctx);
+                    if let Err(e) = &r {
+                        d.end_with(format!("FAILED {}", why(e)));
+                    }
+                    let log = d.log.lock().unwrap().join("\n");
+                    brain.seen_to(&sound, &log, r.is_err());
+                    *n2.borrow_mut() = Some((epoch, brain.clone(), done.clone()));
+                    *l2.borrow_mut() = Instant::now() + Duration::from_secs(3600);
+                }
+                if let Some(r) = r {
+                    break r;
+                }
+            };
+            *l2.borrow_mut() = Instant::now() + THINK;
+            match r {
+                Ok(v) => Ok(v.to_string()),
+                Err(e) => Err(Exception::throw_message(&ctx, &format!("{e:#}"))),
+            }
+        })?;
+        ctx.globals().set("__host", host)?;
+        ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(|e| anyhow::anyhow!("{e}"))
+    })?;
+    while let Ok(j) = rx.recv() {
+        *now.borrow_mut() = Some((j.epoch, j.brain.clone(), j.done.clone()));
+        *limit.borrow_mut() = Instant::now() + THINK;
+        let r = cx.with(|ctx| one(&ctx, &j));
+        let _ = j.reply.send(r);
+        *now.borrow_mut() = None;
+    }
+    Ok(())
+}
+
+fn one(ctx: &Ctx<'_>, j: &Job) -> Result<bool, String> {
+    let code = guess(&j.code).map_or_else(|| globals(&j.code), |ms| format!("wait({ms}, \"rest\")"));
+    let ready: bool = ctx.globals().get::<_, Function>("__whole").and_then(|f| f.call((code.as_str(),))).unwrap_or(true);
+    if !ready && !j.last {
+        return Ok(false);
+    }
+    let _ = ctx.globals().get::<_, Function>("__source").and_then(|f| f.call::<_, ()>((code.as_str(),)));
+    let mut o = EvalOptions::default();
+    o.promise = true;
+    o.strict = false;
+    let r = ctx.eval_with_options::<Promise, _>(code.as_str(), o).and_then(|p| p.finish::<Js>()).catch(ctx);
+    match r {
+        Ok(v) => {
+            if j.last {
+                // What the program comes to is worth knowing without being asked for.
+                let _ = ctx.globals().get::<_, Function>("__last").and_then(|f| f.call::<_, ()>((v,)));
+            }
+            Ok(true)
+        }
+        Err(e) => {
+            let why = why(&e);
+            let line: String = j.code.trim().chars().take(100).collect();
+            Err(if why == "interrupted" { format!("`{line}` ran for over 3 s without touching the screen, so it was ended") } else { format!("`{line}`: {why}") })
+        }
+    }
+}
+
+/// A bare `wait(800)` between two steps: a guess at how long the last one takes to show.
+fn guess(code: &str) -> Option<u64> {
+    let c = code.trim().trim_end_matches(';');
+    c.strip_prefix("wait(").or_else(|| c.strip_prefix("sleep("))?.strip_suffix(')')?.trim().parse().ok().filter(|ms| *ms <= 5000)
+}
+
+fn why(e: &rquickjs::CaughtError) -> String {
+    match e {
+        rquickjs::CaughtError::Exception(e) => e.message().unwrap_or_default(),
+        rquickjs::CaughtError::Value(v) => v.as_string().and_then(|s| s.to_string().ok()).unwrap_or_else(|| "it threw something".into()),
+        e => e.to_string(),
+    }
+}
+
+/// Names it defines stay for later calls, where they may be defined again; `return` gives a result as it would in a function.
+fn globals(code: &str) -> String {
+    let mut t = code.trim_start();
+    while let Some(r) = t.strip_prefix("//").map(|r| r.split_once('\n').map_or("", |x| x.1)).or_else(|| t.strip_prefix("/*").and_then(|r| r.split_once("*/")).map(|x| x.1)) {
+        t = r.trim_start();
+    }
+    for k in ["const ", "let "] {
+        if let Some(r) = t.strip_prefix(k) {
+            return format!("var {r}");
+        }
+    }
+    match t.strip_prefix("return") {
+        Some(r) if r.starts_with([' ', '\n', '(', '[', '{', '`', '"', ';']) || r.is_empty() => format!("log({})", r.trim().trim_end_matches(';')),
+        _ => t.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cut(code: &str, n: usize) -> Vec<String> {
+        let raw = json!({ "code": code }).to_string();
+        let (mut c, mut out) = (Code::default(), vec![]);
+        for p in raw.chars().collect::<Vec<_>>().chunks(n) {
+            out.extend(c.feed(&p.iter().collect::<String>()));
+        }
+        out.extend(c.rest());
+        out.iter().map(|s| s.trim().to_string()).collect()
+    }
+    #[test]
+    fn statements_at_any_split() {
+        let code = "open(\"youtube.com\"); click('a; b')\nconst p = see(\"price\") // the first; one\n  .map(x => x.name);\nfor (const x of p) {\n  if (/;\\/[/;]/.test(x)) click(x);\n  else say(`it's ${p.map(q => { return `${q};` })} \\` ok`)\n}\nif (a) b();\nelse c()\ntry { d() }\ncatch (e) { log(e) }\n/* a; b */ say(\"é \\\"😀\\\"\")\nlet y = 4 / 2; do { z() } while (y--)\nreturn y";
+        let want = ["open(\"youtube.com\");", "click('a; b')", "const p = see(\"price\") // the first; one\n  .map(x => x.name);", "for (const x of p) {\n  if (/;\\/[/;]/.test(x)) click(x);\n  else say(`it's ${p.map(q => { return `${q};` })} \\` ok`)\n}", "if (a) b();\nelse c()", "try { d() }\ncatch (e) { log(e) }", "/* a; b */ say(\"é \\\"😀\\\"\")", "let y = 4 / 2;", "do { z() } while (y--)", "return y"];
+        for n in 1..14 {
+            assert_eq!(cut(code, n), want, "in pieces of {n}");
+        }
+    }
+    #[test]
+    fn starts_before_the_end() {
+        let mut c = Code::default();
+        assert_eq!(c.feed("{\"code\":\"open('x.com')\\ncl").len(), 1);
+        assert!(c.feed("ick('Go').").is_empty());
+    }
+    #[test]
+    fn text_on_its_way() {
+        let at = |s: &str| {
+            let mut c = Code::default();
+            c.feed(&json!({ "code": s }).to_string().trim_end_matches("\"}").to_string());
+            c.writing().map(|v| v["text"].as_str().unwrap().to_string())
+        };
+        assert_eq!(at("say(\"hello th").as_deref(), Some("hello th"));
+        assert_eq!(at("open('x')\ntype(\"Notes\", `dear a").as_deref(), Some("dear a"));
+        assert_eq!(at("say(`it is ${x} and"), None);
+        assert_eq!(at("say(\"done\")"), None);
+        assert_eq!(at("if (x) say(\"hel"), None);
+    }
+}

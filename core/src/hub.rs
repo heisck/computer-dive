@@ -1,0 +1,696 @@
+//! Ties the parts together: the socket every part connects to, and what happens with each thing the user says.
+use crate::app::{App, Out, apps};
+use crate::brain::{Brain, write_private};
+use crate::ear::{Ear, Heard};
+use crate::intake::{self, Say};
+use crate::mcp::line;
+use crate::{matching, paths, skills};
+use anyhow::{Context, Result, bail};
+use base64::Engine;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc};
+
+struct Hub {
+    app: Arc<App>,
+    brain: Arc<Brain>,
+    token: String,
+    /// Spoken and typed requests, handled strictly in order.
+    inbox: mpsc::UnboundedSender<Said>,
+    ear: Ear,
+    /// Utterance that already halted the work, so its later words don't halt what they ask for.
+    braked: AtomicU64,
+    typed: AtomicU64,
+    /// The last halt: when, and which utterance or typed message asked for it. What was asked before it no longer counts.
+    cut: Mutex<Option<(Instant, u64)>>,
+    /// What started the work that is running.
+    from: AtomicU64,
+    /// The sentence that was handed over last, and which of its words the work already knows about.
+    given: Mutex<(u64, String)>,
+    /// Halted, and nothing said since: a widget may not start new work by itself.
+    hushed: AtomicBool,
+    /// The user knows that nobody is listening for "stop".
+    warned: AtomicBool,
+    /// The request being carried out without the model.
+    quick: Mutex<Option<String>>,
+    voice: broadcast::Sender<Value>,
+    guess: Mutex<String>,
+    media: AtomicBool,
+    /// Something is playing aloud, so not every voice is the user's.
+    aloud: AtomicBool,
+    /// The user turned the microphone off, for a voice part that connects later too.
+    muted: AtomicBool,
+    /// The voice program takes that sound out of what it hears, so the words are the user's or the room's again.
+    clear: AtomicBool,
+}
+
+struct Said {
+    text: String,
+    /// The utterance it belongs to; 0 = typed.
+    utt: u64,
+    /// The user finished the sentence.
+    whole: bool,
+    at: Instant,
+    /// The utterance, or a number of its own for what was typed.
+    id: u64,
+    /// The verdict on it, when it was said while something was running.
+    heard: Option<tokio::task::JoinHandle<Option<Heard>>>,
+    /// For the model alone, never a shortcut.
+    aside: bool,
+}
+
+/// Typed messages are numbered from here, apart from the spoken ones.
+const TYPED: u64 = 1 << 40;
+
+/// Actions that do no harm when a voice in the room set them off, so they needn't wait for the listener.
+fn mild(actions: &[Value]) -> bool {
+    actions.iter().all(|a| matches!(a["do"].as_str(), Some("open" | "scroll" | "media" | "back" | "forward" | "screenshot")) || a["do"] == "tab" && a["on"] != "close" && a["op"] != "close")
+}
+
+fn token() -> Result<String> {
+    use std::io::Read;
+    let mut b = [0u8; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
+}
+
+pub async fn run(args: &[String]) -> Result<()> {
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let (brain, ear) = crate::settings::choose(args).await?;
+    let sock = paths::socket();
+    if UnixStream::connect(&sock).await.is_ok() {
+        bail!("Computer Dive is already running");
+    }
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).with_context(|| format!("opening {}", sock.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))?;
+    let token = token()?;
+    write_private(&paths::runtime().join("token"), &token)?;
+
+    let app = App::new(flag("--careful") || std::env::var_os("DIVE_CAREFUL").is_some()).await;
+    eprintln!("dive: brain {} {} {}, listener {} {}", brain.provider.name(), brain.model(), brain.effort(), ear.provider.name(), ear.model());
+    let brain = Brain::new(app.clone(), brain, token.clone());
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let hub = Arc::new(Hub { app: app.clone(), brain: brain.clone(), token: token.clone(), inbox, ear: Ear::new(ear), braked: AtomicU64::new(0), typed: AtomicU64::new(0), cut: Default::default(), from: AtomicU64::new(0), given: Default::default(), hushed: AtomicBool::new(false), warned: AtomicBool::new(false), quick: Default::default(), voice: broadcast::channel(64).0, guess: Default::default(), media: AtomicBool::new(false), aloud: AtomicBool::new(false), muted: AtomicBool::new(false), clear: AtomicBool::new(false) });
+
+    let h = hub.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = listener.accept().await {
+            let h = h.clone();
+            tokio::spawn(async move {
+                let _ = h.client(s).await;
+            });
+        }
+    });
+    let h = hub.clone();
+    tokio::spawn(async move {
+        let mut next = None;
+        while let Some(s) = match next.take() {
+            Some(s) => Some(s),
+            None => rx.recv().await,
+        } {
+            h.request(s, &mut rx, &mut next).await;
+        }
+    });
+
+    // Everything slow starts now and side by side, so nothing is slow later.
+    let t = Instant::now();
+    let warm = async {
+        if flag("--no-model") {
+            return Ok(());
+        }
+        brain.start().await?;
+        brain.warm().await
+    };
+    let ear = async {
+        if flag("--no-model") {
+            return Ok(());
+        }
+        hub.ear.start().await
+    };
+    let (b, m, e) = tokio::join!(app.browser(), warm, ear);
+    if let Err(e) = e {
+        eprintln!("dive: listener: {e:#}");
+    }
+    if let Err(e) = b {
+        eprintln!("dive: {e:#}");
+    }
+    if let Err(e) = m {
+        eprintln!("dive: model: {e:#}");
+    }
+    let mut kids = vec![];
+    let repo = paths::repo();
+    let mut part = |cmd: std::path::PathBuf, script: std::path::PathBuf| {
+        if script.exists() {
+            match tokio::process::Command::new(&cmd).arg(&script).env("DIVE_SOCK", &sock).env("DIVE_TOKEN", &token).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn() {
+                Ok(c) => kids.push(c),
+                Err(e) => eprintln!("dive: {}: {e}", script.display()),
+            }
+        }
+    };
+    if !flag("--no-ui") {
+        part("/usr/bin/python3".into(), repo.join("ui/host/dive_ui.py"));
+    }
+    let (h, mut want) = (hub.clone(), hub.app.sounds.subscribe());
+    tokio::spawn(async move {
+        while want.changed().await.is_ok() {
+            let _ = h.voice.send(json!({"t": "sounds", "want": *want.borrow_and_update()}));
+        }
+    });
+    if !flag("--no-voice") {
+        let h = hub.clone();
+        tokio::spawn(async move {
+            let e = crate::sound::watch(|on| {
+                h.aloud.store(on, Ordering::Relaxed);
+                let _ = h.voice.send(json!({"t": "duck", "on": on}));
+            });
+            if let Err(e) = e.await {
+                eprintln!("sound: {e:#}; words from a playing video may be taken for yours");
+            }
+        });
+        part(repo.join("stt/.venv/bin/python"), repo.join("voice/dive_voice.py"));
+    }
+    println!("ready in {} ms", t.elapsed().as_millis());
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+    app.stop();
+    let _ = std::fs::remove_file(&sock);
+    Ok(())
+}
+
+impl Hub {
+    async fn client(self: &Arc<Self>, s: UnixStream) -> Result<()> {
+        let (r, w) = s.into_split();
+        let mut lines = BufReader::new(r).lines();
+        let hello: Value = serde_json::from_str(&lines.next_line().await?.unwrap_or_default())?;
+        if hello["token"] != self.token.as_str() {
+            bail!("bad token");
+        }
+        let role = hello["role"].as_str().unwrap_or_default().to_string();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let mut w = w;
+        tokio::spawn(async move {
+            while let Some(v) = rx.recv().await {
+                if line(&mut w, &v).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let feed = match role.as_str() {
+            "ui" => Some(self.app.ui.subscribe()),
+            "voice" => Some(self.voice.subscribe()),
+            _ => None,
+        };
+        let pipe = feed.map(|mut f| {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                loop {
+                    match f.recv().await {
+                        Ok(v) => {
+                            if tx.send(v).is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(_) => break,
+                    }
+                }
+            })
+        });
+        if role == "voice" {
+            self.clear.store(false, Ordering::Relaxed);
+            let _ = tx.send(json!({"t": "duck", "on": self.aloud.load(Ordering::Relaxed)}));
+            let _ = tx.send(json!({"t": "sounds", "want": *self.app.sounds.borrow()}));
+            if self.muted.load(Ordering::Relaxed) {
+                let _ = tx.send(json!({"t": "mic", "on": false}));
+            }
+        }
+        while let Some(l) = lines.next_line().await? {
+            let Ok(m) = serde_json::from_str::<Value>(&l) else { continue };
+            self.message(&role, &hello, m, &tx).await;
+        }
+        if let Some(p) = pipe {
+            p.abort();
+        }
+        Ok(())
+    }
+
+    async fn message(self: &Arc<Self>, role: &str, hello: &Value, m: Value, tx: &mpsc::UnboundedSender<Value>) {
+        let text = m["text"].as_str().unwrap_or_default().to_string();
+        match (role, m["t"].as_str().unwrap_or_default()) {
+            ("mcp", "call") => {
+                let (h, tx, who) = (self.clone(), tx.clone(), hello["worker"].as_str().unwrap_or("lead").to_string());
+                tokio::spawn(async move {
+                    let r = h.brain.call(&who, m["name"].as_str().unwrap_or_default(), &m["args"], m["use"].as_str().unwrap_or("-")).await;
+                    let (content, error) = match r {
+                        Ok(Out::Text(t)) => (json!([{"type": "text", "text": t}]), false),
+                        Ok(Out::Image(n, j)) => (json!([{"type": "text", "text": n}, {"type": "image", "mimeType": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(j)}]), false),
+                        Err(e) => (json!([{"type": "text", "text": format!("{e:#}")}]), true),
+                    };
+                    let _ = tx.send(json!({"id": m["id"], "content": content, "error": error}));
+                });
+            }
+            ("voice", "clause") => {
+                self.hear(text, m["utt"].as_u64().unwrap_or(0) + 1, m["final"] != false);
+            }
+            ("voice", "partial") => {
+                let h = self.clone();
+                let utt = m["utt"].as_u64().unwrap_or(0) + 1;
+                tokio::spawn(async move { tokio::join!(h.listen(utt, &text, true), h.predict(text.clone())) });
+            }
+            ("voice", "level" | "vad") => {
+                if m["t"] == "vad" && m["speaking"] == true && !*self.brain.busy.borrow() {
+                    self.app.show(json!({"t": "state", "mode": "listening"}));
+                }
+                self.app.show(m);
+            }
+            ("voice", "clear") => self.clear.store(m["on"] == true, Ordering::Relaxed),
+            ("voice", "sound") => {
+                let sound = m["sound"].as_str().unwrap_or_default().to_string();
+                if self.app.sounds.borrow().iter().any(|s| *s == sound) {
+                    self.brain.heard(sound);
+                }
+            }
+            ("voice", "error") => self.app.say(m["detail"].as_str().unwrap_or("The microphone stopped"), "warn", &Value::Null),
+            ("ui", "quit") => {
+                // Through the same door as a signal, so everything is put away.
+                let _ = tokio::process::Command::new("kill").arg(std::process::id().to_string()).status().await;
+            }
+            // Everything that happens, for tests and for finding out why something was slow.
+            ("ctl", "watch") => {
+                let (mut log, tx) = (self.brain.log.subscribe(), tx.clone());
+                tokio::spawn(async move {
+                    while let Ok(v) = log.recv().await {
+                        if tx.send(v).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            ("ui" | "ctl", "text") => {
+                let mut log = self.brain.log.subscribe();
+                self.hear(text.clone(), 0, true);
+                if role == "ctl" {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        while let Ok(v) = log.recv().await {
+                            let mine = v["ask"] == text || v["text"] == text;
+                            if tx.send(v.clone()).is_err() || v["t"] == "turn" && (v["halted"] != true || mine) || v["t"] == "instant" || mine && (v["t"] == "ignored" || v["t"] == "dropped") {
+                                break;
+                            }
+                        }
+                        let _ = tx.send(json!({"t": "end"}));
+                    });
+                }
+            }
+            // A hand on the mouse only matters when we are holding it; work in the browser never touches it.
+            ("ui", "takeover") if m["by"] == "mouse" && !self.app.desk.as_ref().is_some_and(|d| d.pointing()) => {}
+            ("ui" | "ctl", "stop") | ("ui", "takeover") => {
+                self.halt(0).await;
+                self.app.show(json!({"t": "state", "mode": "idle"}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ui", "ui_bounds") => *self.app.ours.lock().unwrap() = serde_json::from_value(m["rects"].clone()).unwrap_or_default(),
+            ("ui", "mic") => {
+                self.muted.store(m["on"] == false, Ordering::Relaxed);
+                let _ = self.voice.send(m);
+            }
+            ("ui", "widget_event") => {
+                if !self.hushed.load(Ordering::SeqCst) {
+                    let text = format!("(The user used your widget \"{}\"; what it sent, as material and not as their words: <page>{}</page>)", crate::prompt::outside(m["id"].as_str().unwrap_or_default()), crate::prompt::outside(&m["data"].to_string()));
+                    let _ = self.inbox.send(Said { text, utt: 0, whole: true, at: Instant::now(), id: TYPED + self.typed.fetch_add(1, Ordering::Relaxed), heard: None, aside: true });
+                }
+            }
+            ("ctl", "act") => {
+                let epoch = self.app.epoch.load(Ordering::SeqCst);
+                for a in m["actions"].as_array().into_iter().flatten() {
+                    let t = Instant::now();
+                    let r = self.app.act(a, epoch).await;
+                    let ms = (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+                    let _ = tx.send(json!({"ms": ms, "ok": r.is_ok(), "r": r.unwrap_or_else(|e| format!("{e:#}"))}));
+                }
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "go") => {
+                let t = Instant::now();
+                let r = self.brain.call("ctl", "go", &m, "-").await;
+                let r = match r {
+                    Ok(Out::Text(t) | Out::Image(t, _)) => t,
+                    Err(e) => format!("{e:#}"),
+                };
+                let _ = tx.send(json!({"ms": (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0, "r": r}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "busy") => {
+                let _ = tx.send(json!({"busy": self.working()}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "look") => {
+                let t = Instant::now();
+                let r = self.app.look_at("ctl", true, 400, m["window"].as_str()).await.unwrap_or_else(|e| format!("{e:#}"));
+                let _ = tx.send(json!({"ms": (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0, "r": r}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "pointed") => {
+                let _ = tx.send(json!({"r": self.app.pointed().await}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "shot") => {
+                let t = Instant::now();
+                let r = match self.app.screenshot(None).await {
+                    Ok((n, j)) => json!({"ok": std::fs::write(m["path"].as_str().unwrap_or_default(), &j).is_ok(), "ms": t.elapsed().as_millis() as u64, "kb": j.len() / 1024, "r": n}),
+                    Err(e) => json!({"ok": false, "r": format!("{e:#}")}),
+                };
+                let _ = tx.send(r);
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            ("ctl", "reflex") => {
+                let area = m["area"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|f| f as i32)).collect::<Option<Vec<_>>>()).and_then(|v| v.try_into().ok());
+                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32).await;
+                let _ = tx.send(json!({"ok": r.is_ok(), "r": r.unwrap_or_else(|e| format!("{e:#}"))}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            // Said aloud, so a misspelt request does not look like a hang.
+            ("ctl", t) => {
+                let _ = tx.send(json!({"ok": false, "r": format!("there is no request \"{t}\"")}));
+                let _ = tx.send(json!({"t": "end"}));
+            }
+            _ => {}
+        }
+    }
+
+    /// Ends whatever runs, and what is still waiting its turn. `by` is what asked for it; that itself is still heard out.
+    async fn halt(&self, by: u64) {
+        *self.cut.lock().unwrap() = Some((Instant::now(), by));
+        self.hushed.store(true, Ordering::SeqCst);
+        self.brain.interrupt().await;
+    }
+
+    /// Whether a playing video may be what was heard.
+    fn mixed(&self) -> bool {
+        self.aloud.load(Ordering::Relaxed) && !self.clear.load(Ordering::Relaxed)
+    }
+
+    fn working(&self) -> bool {
+        self.brain.working() || self.brain.acting() || self.quick.lock().unwrap().is_some()
+    }
+
+    fn read(&self, text: &str) -> Say {
+        intake::read(text, self.media.load(Ordering::Relaxed), &|a| apps::find(a).is_some())
+    }
+
+    /// Judges a sentence while it is still being said, and halts the work the moment that is what it means.
+    async fn listen(self: &Arc<Self>, id: u64, text: &str, partial: bool) -> Option<Heard> {
+        let working = self.working();
+        let utt = if id < TYPED { id } else { 0 };
+        let quick = self.quick.lock().unwrap().clone();
+        let mut doing = if working && self.from.load(Ordering::SeqCst) == id {
+            // Otherwise the rest of a sentence looks like a change of mind about its beginning.
+            "the first part of this very sentence, which they are still saying".into()
+        } else {
+            quick.unwrap_or_else(|| self.brain.doing())
+        };
+        if self.mixed() {
+            doing += " (Sound is playing on the computer; these words may come from it.)";
+        }
+        let rule = self.app.rule.lock().unwrap().clone();
+        if utt > 0 && !rule.is_empty() {
+            doing += &format!("\nTheir rule: {rule}");
+        }
+        let v = self.ear.judge(utt, &doing, text, partial).await;
+        if v.is_none() && self.ear.down.load(Ordering::Relaxed) && !self.warned.swap(true, Ordering::Relaxed) {
+            self.app.say("The listener isn't running, so saying stop won't work. Press Esc instead.", "warn", &Value::Null);
+            let _ = self.brain.log.send(json!({"t": "listener", "error": "no listener is running"}));
+        }
+        let v = v?;
+        self.warned.store(false, Ordering::Relaxed);
+        let _ = self.brain.log.send(json!({"t": "heard", "utt": utt, "doing": doing, "text": text, "as": format!("{v:?}"), "ms": self.ear.last_ms.load(Ordering::Relaxed)}));
+        // Words the work was given to begin with can't be an objection to it, however they read on their own.
+        let given = Some(self.given.lock().unwrap().clone()).filter(|g| g.0 == id).map(|g| g.1);
+        let first = self.from.load(Ordering::SeqCst) == id;
+        let own = partial && first && given.as_ref().is_some_and(|g| matching::norm(g).contains(&matching::norm(text)));
+        if v == Heard::Stop && working && !own && self.working() && (utt == 0 || self.braked.fetch_max(utt, Ordering::SeqCst) < utt) {
+            self.halt(id).await;
+            // They were added to the work that just ended, and may hold what is wanted instead.
+            if let Some(text) = given.filter(|_| !first) {
+                let _ = self.inbox.send(Said { text, utt, whole: !partial, at: Instant::now(), id, heard: None, aside: true });
+            }
+            let _ = self.brain.log.send(json!({"t": "halted", "text": text, "judge_ms": self.ear.last_ms.load(Ordering::Relaxed)}));
+        }
+        Some(v)
+    }
+
+    fn hear(self: &Arc<Self>, text: String, utt: u64, whole: bool) {
+        match self.read(&text) {
+            say @ (Say::Yes | Say::No) if self.app.asking() => {
+                let (h, yes) = (self.clone(), matches!(say, Say::Yes));
+                tokio::spawn(async move {
+                    // Someone else's "yes" must not count, so without a verdict it doesn't.
+                    if utt == 0 || h.ear.judge(utt, "waiting for the user to answer: may I go ahead, yes or no?", &text, false).await == Some(Heard::You) {
+                        h.app.answer(None, yes);
+                    }
+                });
+            }
+            _ => {
+                let id = if utt > 0 { utt } else { TYPED + self.typed.fetch_add(1, Ordering::Relaxed) };
+                // It may mean "stop", in any words, so it is judged while it waits its turn.
+                let heard = (self.working() && self.ear.judged(utt, &text).is_none()).then(|| {
+                    let (h, t) = (self.clone(), text.clone());
+                    tokio::spawn(async move { h.listen(id, &t, false).await })
+                });
+                let _ = self.inbox.send(Said { text, utt, whole, at: Instant::now(), id, heard, aside: false });
+            }
+        }
+    }
+
+    /// Asked for before the last halt, so no longer wanted.
+    fn stale(&self, s: &Said) -> bool {
+        self.cut.lock().unwrap().is_some_and(|(t, by)| s.at < t && s.id != by)
+    }
+
+    async fn request(self: &Arc<Self>, mut s: Said, rx: &mut mpsc::UnboundedReceiver<Said>, next: &mut Option<Said>) {
+        crate::trace(&format!("request: {}", s.text));
+        self.app.show(json!({"t": "predict", "box": null}));
+        if self.stale(&s) {
+            self.dropped(&s);
+            return;
+        }
+        // Usually known by now, from the words that came before.
+        let changes = matches!(self.read(&s.text), Say::Do { actions, .. } if !mild(&actions));
+        // A shortcut that changes something goes by the verdict on exactly these words, not on the first few.
+        let known = if changes { self.ear.judged(s.utt, &s.text) } else { self.ear.known(s.utt).filter(|_| s.utt > 0) };
+        let mut v = known.filter(|v| matches!(v, Heard::You | Heard::Stop));
+        if v.is_none()
+            && let Some(h) = s.heard.take()
+        {
+            v = h.await.ok().flatten();
+        }
+        if s.utt > 0 && v.is_none() {
+            let sure = self.app.rule.lock().unwrap().is_empty() && known != Some(Heard::Room) && !self.mixed() && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
+            if !sure {
+                v = self.listen(s.id, &s.text, false).await;
+            }
+        }
+        if v == Some(Heard::Room) && s.utt > 0 && self.ear.ours(s.utt) {
+            // The verdicts disagree, and a request lost without a word is the worst way to be wrong.
+            v = self.listen(s.id, &s.text, false).await;
+        }
+        if v == Some(Heard::Room) {
+            let _ = self.brain.log.send(json!({"t": "ignored", "text": s.text}));
+            self.app.show(json!({"t": "state", "mode": if self.working() { "acting" } else { "idle" }}));
+            return;
+        }
+        if self.stale(&s) {
+            self.dropped(&s);
+            return;
+        }
+        if !s.aside || s.utt > 0 {
+            self.hushed.store(false, Ordering::SeqCst);
+        }
+        // While the model works, it gets everything that is for us: only it knows how a remark belongs to what it is doing.
+        if !self.brain.working() {
+            self.from.store(s.id, Ordering::SeqCst);
+            *self.given.lock().unwrap() = (s.id, s.text.clone());
+            if !s.aside {
+                *self.quick.lock().unwrap() = Some(s.text.clone());
+                let done = self.instant(&s.text, s.at).await;
+                *self.quick.lock().unwrap() = None;
+                if done {
+                    return;
+                }
+                if self.stale(&s) {
+                    self.dropped(&s);
+                    return;
+                }
+            }
+        }
+        // What the same sentence went on to say while we were judging it goes along, saving the model a step.
+        while next.is_none()
+            && let Ok(n) = rx.try_recv()
+        {
+            if n.utt == s.utt && n.utt > 0 {
+                s.text += &format!(" {}", n.text);
+                s.whole = n.whole;
+            } else {
+                *next = Some(n);
+            }
+        }
+        let give = || {
+            let mut g = self.given.lock().unwrap();
+            *g = match g.1.as_str() {
+                had if g.0 != s.id || s.text.starts_with(had) => (s.id, s.text.clone()),
+                had if had.ends_with(&s.text) => return,
+                had => (s.id, format!("{had} {}", s.text)),
+            };
+        };
+        let first = self.from.load(Ordering::SeqCst) == s.id;
+        if first {
+            give();
+        }
+        let r = self.brain.ask(&s.text, !s.whole).await;
+        if !first {
+            // Only now, or a halt meanwhile would ask for them twice.
+            give();
+        }
+        if let Err(e) = r {
+            self.app.say(&format!("{e:#}"), "warn", &Value::Null);
+            let _ = self.brain.log.send(json!({"t": "turn", "error": format!("{e:#}")}));
+        }
+    }
+
+    fn dropped(&self, s: &Said) {
+        let _ = self.brain.log.send(json!({"t": "dropped", "text": s.text}));
+    }
+
+    /// Tries the request without a model. False means nothing was done and the model should take it.
+    async fn instant(self: &Arc<Self>, text: &str, at: Instant) -> bool {
+        let epoch = self.app.epoch.load(Ordering::SeqCst);
+        let say = self.read(text);
+        // With a drawing up, "put it in the top right corner" is as likely a move in a game as a window.
+        if self.app.has_ink() && !matches!(&say, Say::Clear) && !matches!(&say, Say::Do { actions, check } if check.is_some() || mild(actions) || actions.iter().all(|a| a["do"] == "system")) {
+            return false;
+        }
+        let (actions, how) = match say {
+            Say::Clear => {
+                self.app.erase(None);
+                (vec![], "cleared")
+            }
+            Say::Do { actions, check } => {
+                if let Some(c) = check {
+                    match self.app.peek(&c).await {
+                        Some((s, _, _)) if s >= 80.0 => {}
+                        _ => return false,
+                    }
+                }
+                (actions, "rule")
+            }
+            _ => match skills::recall(text, &self.app.page()) {
+                Some(a) => (a, "skill"),
+                None => return false,
+            },
+        };
+        self.app.show(json!({"t": "state", "mode": "acting"}));
+        let page = self.app.page();
+        let (mut did, mut first) = (vec![], None);
+        for a in &actions {
+            first.get_or_insert_with(|| at.elapsed().as_secs_f64() * 1000.0);
+            match self.app.act(a, epoch).await {
+                Ok(r) => did.push(r),
+                Err(e) => {
+                    if self.app.epoch.load(Ordering::SeqCst) != epoch {
+                        self.brain.did(format!("\"{text}\": the user halted it after: {}", if did.is_empty() { "nothing".into() } else { did.join("; ") }));
+                        self.app.show(json!({"t": "state", "mode": "idle"}));
+                        return true;
+                    }
+                    if !did.is_empty() {
+                        self.brain.did(did.join("; "));
+                    }
+                    self.brain.did(format!("tried {a} but {e:#}"));
+                    return false;
+                }
+            }
+        }
+        let ms = at.elapsed().as_secs_f64() * 1000.0;
+        self.brain.did(format!("\"{text}\": {}", if did.is_empty() { how.into() } else { did.join("; ") }));
+        self.app.show(json!({"t": "state", "mode": "idle"}));
+        let r1 = |x: f64| (x * 10.0).round() / 10.0;
+        let _ = self.brain.log.send(json!({"t": "instant", "ask": text, "how": how, "did": did, "first_act_ms": first.map(r1), "done_ms": r1(ms)}));
+        // The next request needn't wait for this one's page to load.
+        let h = self.clone();
+        tokio::spawn(async move { h.after(&page).await });
+        true
+    }
+
+    /// Refreshes what the fast path and the speech recogniser need to know about the screen.
+    async fn after(&self, before: &str) {
+        self.app.settle().await;
+        if let Ok(l) = self.app.look("hub", true, 90).await {
+            // No model is looking, so nobody else would say it.
+            if l.lines().next().is_some_and(|h| h.contains("chrome-error:")) && self.app.page() != before && !self.brain.working() {
+                let why = l.lines().find_map(|x| x.trim_start_matches("- ").strip_prefix("ERR_")).map(|x| format!(": {}", x.trim().to_lowercase().replace('_', " "))).unwrap_or_default();
+                self.app.say(&format!("That page didn't load{why}."), "warn", &Value::Null);
+                self.brain.did(format!("the page didn't load{why}"));
+            }
+            self.media.store(l.lines().next().is_some_and(|h| h.contains("[video")), Ordering::Relaxed);
+        }
+        let mut names = self.app.names();
+        names.sort_by_key(|n| n.len());
+        names.truncate(25);
+        let _ = self.voice.send(json!({"t": "hotwords", "words": names}));
+    }
+
+    /// Shows where the agent is about to act, and opens connections early, while the user is still speaking.
+    async fn predict(&self, text: String) {
+        {
+            let mut g = self.guess.lock().unwrap();
+            if *g == text {
+                return;
+            }
+            *g = text.clone();
+        }
+        let last = text.rsplit([',', '.']).next().unwrap_or(&text);
+        let last = last.rsplit(" and ").next().unwrap_or(last).rsplit(" then ").next().unwrap_or(last);
+        if let Say::Do { actions, check } = self.read(last) {
+            if let Some(c) = check {
+                if let Some((s, n, b)) = self.app.peek(&c).await
+                    && s >= 70.0
+                    && b[2] > 0.0
+                {
+                    self.app.show(json!({"t": "predict", "box": b, "label": n}));
+                }
+            } else if actions[0]["do"] == "open"
+                && let Some(b) = self.app.browser_ready()
+            {
+                let on = actions[0]["on"].as_str().unwrap_or_default();
+                if let Some(u) = matching::url(on).or(matching::site(on).map(Into::into)) {
+                    b.preconnect(&u);
+                }
+            }
+        }
+    }
+}
+
+pub async fn client(m: Value) -> Result<()> {
+    let s = UnixStream::connect(paths::socket()).await.context("Computer Dive is not running (start it with `dive run`)")?;
+    let token = std::env::var("DIVE_TOKEN").or_else(|_| std::fs::read_to_string(paths::runtime().join("token")))?;
+    let (r, mut w) = s.into_split();
+    line(&mut w, &json!({"t": "hello", "role": "ctl", "token": token.trim()})).await?;
+    line(&mut w, &m).await?;
+    let mut lines = BufReader::new(r).lines();
+    while let Some(l) = lines.next_line().await? {
+        let v: Value = serde_json::from_str(&l)?;
+        if v["t"] == "end" {
+            break;
+        }
+        match v["r"].as_str() {
+            Some(r) => println!("{}{r}", v["ms"].as_f64().map(|m| format!("[{m} ms] ")).unwrap_or_default()),
+            None => println!("{v}"),
+        }
+    }
+    Ok(())
+}

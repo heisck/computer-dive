@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="g" cx=".35" cy=".25" r=".9"><stop offset="0" stop-color="#fff"/><stop offset=".6" stop-color="#e9eef6"/><stop offset="1" stop-color="#b9c7dc"/></radialGradient>
+    <radialGradient id="l" gradientUnits="userSpaceOnUse" cx="33" cy="33" r="20"><stop offset="0" stop-color="#8fc3ff"/><stop offset=".45" stop-color="#2a5bff"/><stop offset="1" stop-color="#0a1c9e"/></radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="url(#g)" stroke="#8b99b0" stroke-width="1"/>
+  <path fill="url(#l)" stroke="url(#l)" stroke-width="5" stroke-linejoin="round" d="M22.4 17L42.2 38.4 35.4 46.2 22.8 45.6Z"/>
+</svg>

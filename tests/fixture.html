@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>Dive fixture</title>
+<style>body{font:16px sans-serif;margin:20px}.card{padding:8px;cursor:pointer;border:1px solid #ccc;margin:4px;width:260px}#menu{display:none}#late{display:none}</style>
+<h1>Fixture</h1><p id=out>nothing yet</p>
+<button onclick="log('sub')">Subscribe</button> <button aria-label="Close dialog" onclick="log('closed')">×</button> <button disabled>Frozen</button>
+<button onclick="log('deleted')">Delete</button>
+<label>Your name <input id=name oninput="log('name='+value)"></label> <input type=password placeholder="Password">
+<input type=search placeholder="Search" onkeydown="if(event.key=='Enter')log('search='+value)">
+<textarea placeholder="Type a message" onkeydown="if(event.key=='Enter'){event.preventDefault();log('sent='+value)}"></textarea>
+<select aria-label="Colour" onchange="log('colour='+value)"><option>Red<option>Blue</select>
+<label><input type=checkbox onchange="log('agree='+checked)"> Remember me</label>
+<div class=card onclick="log('card1')">First card</div><div class=card onclick="log('card2')">Second card</div>
+<button onclick="document.getElementById('menu').style.display='block'">Open menu</button><div id=menu role=menu><div role=menuitem tabindex=0 onclick="log('exported')">Export</div></div>
+<button onclick="setTimeout(()=>late.style.display='block',300)">Load more</button><button id=late onclick="log('late ok')">Arrived late</button>
+<x-shadow></x-shadow><iframe srcdoc="<button onclick=&quot;parent.log('frame ok')&quot;>In the frame</button>" style="height:50px"></iframe>
+<a href="?page=2">Next page</a>
+<div style="height:700px"></div><p>Above the tall one</p><div style="height:360px"></div><button style="height:420px" onclick="log('tall ok')">Tall thumbnail</button><div style="height:380px"></div><button onclick="log('deep ok')">Deep button</button><div style="height:300px"></div>
+<script>const log=window.log=m=>{out.textContent=m};customElements.define('x-shadow',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<button>Shadow button</button>';this.shadowRoot.querySelector('button').onclick=()=>log('shadow ok')}});if(location.search)log('page 2')</script>

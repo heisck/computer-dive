@@ -1,0 +1,88 @@
+# Protocol between the parts
+
+`dive` (Rust, `core/`) is the hub. Every other part connects to its Unix socket and speaks JSON lines (one object per line,
+`t` is the message type). Socket: `$DIVE_SOCK`, else `$XDG_RUNTIME_DIR/computer-dive/core.sock` (mode 0600).
+The first line from a client is `{"t":"hello","role":"voice"|"ui"|"mcp"|"ctl","token":"…"}`; the token is in `$DIVE_TOKEN`
+for parts the core starts. Unknown message types and fields are ignored, so parts can be upgraded separately.
+Screen coordinates are logical pixels of the whole desktop, origin top-left. Times are milliseconds.
+
+## voice → core
+| `t` | Fields | Meaning |
+|---|---|---|
+| `partial` | `utt`, `text`, `stable`, `audio_ms` | Live text of the utterance so far. `stable` is the prefix that won't change. |
+| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms` | A finished instruction, sent while the user may still be talking. `final` = the user stopped. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
+| `vad` | `speaking` | Speech started or stopped. |
+| `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. |
+| `clear` | `on` | Whether the user can be told apart from what the speakers play (the echo filter has settled). While `false`, words heard over sound may be the video's. |
+| `sound` | `sound` | One of the wanted sounds was just heard: `finger snap`, `clap`, `knock`, `doorbell`. What a program asked for with `when(sound, …)` runs without the model. |
+| `ready` / `error` | `detail` | |
+
+## core → voice
+`{"t":"hotwords","words":[≤25]}` names on screen now · `{"t":"mic","on":bool}` · `{"t":"duck","on":bool}` our own media is playing ·
+`{"t":"sounds","want":[…]}` the sounds to listen for, on connecting and whenever it changes; while it is empty none of that runs.
+
+## core → ui
+| `t` | Fields |
+|---|---|
+| `cursor` | `x`,`y`,`ms` (flight time, 0 = jump), `act`: `move`\|`click`\|`type`\|`scroll`\|`drag`\|`idle`, `label`? |
+| `predict` | `box`:[x,y,w,h] or `null`, `label` — what the agent expects to act on next, shown before the user finishes |
+| `draw` | `id`, `shapes`: [Shape], `ttl`? (ms) — replaces the drawing with the same `id` |
+| `erase` | `id`? (none = every drawing and the answer, `say` = the answer) |
+| `widget` | `id`, `html`, `x`?,`y`?,`w`?,`h`?, `title`? — model-made HTML in a sandbox, no network |
+| `widget_close` | `id` |
+| `say_delta` | `text`, `start`?, and with `start` the look below — the next piece of an answer as the model writes it; `start: true` begins a new answer |
+| `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place |
+| `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
+| `sounds` | `on` — its own sounds; remembered |
+| `state` | `mode`: `idle`\|`listening`\|`thinking`\|`acting` |
+| `level` | `v` — moves the ripple while the mode is `listening` |
+| `vad` | `speaking` — `false` ends `listening` |
+| `pass` | `ms` — our windows let the pointer through for this long: the agent is about to click what lies under them |
+
+The UI is one round bead that never opens up. What it does shows inside it (idle, listening, working for `thinking` and `acting`), and it never shows the transcript,
+tasks or steps; `transcript` is ignored. There are no confirm cards or yes/no buttons. `cursor` with `act: "idle"` may
+come without `x`,`y`: the cursor flies back into the bead. Answers may use **bold**, `code`, line breaks and short
+lists; links show as their text.
+
+Shape: `{"k":"path","d":"<svg path>"}` · `circle` `x,y,r` · `rect` `x,y,w,h,r?` · `arrow` `x1,y1,x2,y2` · `text` `x,y,text,size?` ·
+`highlight` `x,y,w,h` · `step` `x,y,n` (numbered badge). All take `color?` (name or hex), `width?`, `fill?`. Strokes and handwriting animate
+in as if drawn by the cursor (a small shape in under 250 ms). Ink is blue unless `color` says otherwise. Drawings with
+different ids stay until erased or their `ttl` passes.
+
+## ui → core
+`{"t":"text","text"}` typed request · `{"t":"stop"}` cancel everything · `{"t":"mic","on"}` · `{"t":"quit"}` ·
+`{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]]}`
+where the bead, the answer and widgets are now, so the core knows when to send `pass`.
+
+## GNOME Shell extension (session D-Bus)
+Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
+`GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z}]` (frame rect, stacking order) ·
+`FocusWindow(t id) → b` · `WindowAction(t id, s what) → b`, where id 0 is the focused window (never one of ours) and
+`what` is `minimize`, `maximize`, `restore`, `close`, `fullscreen`, `center`, `left`, `right`, `top`, `bottom`, `top-left`,
+`top-right`, `bottom-left`, `bottom-right`, `larger`, `smaller`, `next-workspace`, `previous-workspace`, `raise` or
+`move:x,y,w,h`; it works on the monitor's work area and returns false if the window can't do that ·
+`Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
+
+## ctl → core (tests and the `dive` command)
+One JSON line each; every answer ends with `{"t":"end"}` except `watch`.
+`{"t":"text","text"}` a request, answered with its events · `{"t":"act","actions":[…]}` runs actions with no model ·
+`{"t":"go","code"}` runs a program as the model's `go` would · `{"t":"look"}` ·
+`{"t":"shot","path"}` · `{"t":"busy"}` · `{"t":"stop"}` ·
+`{"t":"reflex","code","area","seconds"}` runs a screen program (`area` and `seconds` optional) ·
+`{"t":"pointed"}` what the user's mouse is on and what they have selected, as a request would carry it ·
+Anything else is answered with what is wrong.
+`{"t":"watch"}` streams everything that happens: `heard` (`text`, `as`: You/Stop/Room/More, `ms`), `halted`, `ignored`, `instant` (done
+without the model), `dropped` (halted before it began), `turn` (`acts`, `reply`, `first_act_ms`, `done_ms`, `halted`, `error`),
+`listener` (`error`: nobody is listening for "stop").
+
+## Engines (`core/src/engine/`)
+An engine gets user messages (also while a turn runs), an interrupt and a clear, and reports in Claude Code's stream-json:
+`system/init`, `stream_event` (`message_start` with `usage`, `content_block_start`/`delta`/`stop`) and `result`. Claude
+passes through; Codex (`app-server`), Antigravity (`agy acp`) and OpenAI-compatible servers are translated. Claude and
+Antigravity reach the tool through `dive mcp`; Codex and servers have it run inside the core. When a program has ended the turn itself
+(`Spec::over`), the engine stops there: Claude Code through a `PostToolUse` hook it asks the core about, servers by leaving their loop.
+
+## mcp → core (`dive mcp`, started by Claude Code or Antigravity)
+There is one tool, `go` (`{"code"}`, a live program; its functions are described in `core/src/prompt.rs` and defined in `core/src/live.js`).
+`{"t":"call","id","name","args","use"}`: the model called it; `use` is the CLI's id for it, which ties it to the actions that
+already started while it was being written. Answered with `{"id","content":[…],"error":bool}`.

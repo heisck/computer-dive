@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join, dirname } from "node:path"; import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const mcpPath = join(here, ".fake-mcp.json");
-writeFileSync(mcpPath, JSON.stringify({ mcpServers: { cu: { command: "node", args: [join(here, "fake-mcp.mjs")] } } }));
+writeFileSync(mcpPath, JSON.stringify({ mcpServers: { cu: { command: process.execPath, args: [join(here, "fake-mcp.mjs")] } } }));
 const child = spawn("claude", ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
   "--model", process.argv[2] ?? "haiku", "--effort", "low", "--mcp-config", mcpPath, "--strict-mcp-config", "--setting-sources", "",
   "--allowedTools", "mcp__cu__*", "--disallowedTools", "Bash", "Edit", "Write", "Read", "Glob", "Grep", "WebSearch", "WebFetch", "Task", "TodoWrite",

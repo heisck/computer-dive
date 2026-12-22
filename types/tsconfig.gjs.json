@@ -1,0 +1,6 @@
+// The GNOME Shell extension. GNOME's own APIs are untyped (gjs.d.ts), so only our code is checked against itself.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["es2023"], "types": [] },
+  "include": ["../shell-extension/**/*.js", "gjs.d.ts"]
+}

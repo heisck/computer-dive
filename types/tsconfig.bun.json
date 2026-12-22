@@ -1,0 +1,6 @@
+// Run by Bun. The DOM lib is for the callbacks Playwright evaluates in the page.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["es2023", "dom", "dom.iterable"], "types": ["bun"] },
+  "include": ["../bench/**/*.mjs", "../ui/tests/**/*.mjs"]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "computer-dive",
+  "private": true,
+  "packageManager": "bun@1.5.0",
+  "scripts": {
+    "test": "bun ui/tests/web.test.mjs",
+    "lint": "bun lint --no-script",
+    "typecheck": "bun check --no-script",
+    "check": "bun run --parallel --no-exit-on-error test lint typecheck"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "playwright-core": "^1.57.0"
+  }
+}

@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>Port Ellery city guide</title>
+<style>body{font:17px/1.6 serif;margin:24px auto;width:700px}</style>
+<article><h1>Port Ellery</h1><div id=a></div></article>
+<script src="log.js"></script>
+<script>
+const filler = "The town keeps an unhurried pace, and most visitors find that a morning is enough to walk from one end of the old harbour to the other, stopping for tea along the way and watching the boats come in with the tide. ";
+const S = [["History","Port Ellery was founded in 1347 by wool traders."],["People","About 48,200 people live here."],["Harbour","The lighthouse is 41 metres tall."],["Markets","The fish market opens at six on Fridays."],["Parks","Alder Park has a bandstand and a rose walk."],["Churches","Saint Brannock's has a ring of eight bells."],["Food","Try the smoked eel at the quay."],["Maritime museum","The maritime museum opens at 10 every day. It closes at 5.30 pm on weekdays, 6 pm on Saturdays and 3.45 pm on Sundays."],["Theatre","The Regal seats 620."],["Schools","There are four primary schools."],["Getting around","A single bus ticket costs £2.40 and a day pass £5.80."],["Weather","July is the driest month."]];
+a.innerHTML = S.map(([h, t]) => `<h2>${h}</h2><p>${filler}${filler}</p><p>${filler}${t} ${filler}</p><p>${filler}${filler}</p>`).join("");
+</script>

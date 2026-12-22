@@ -1,0 +1,83 @@
+//! Claude Code, which speaks the brain's language already.
+use super::{Cmd, Cmds, Do, Msgs, Proc, Protocol, Spec, drive, mcp, run};
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::process::Command;
+
+/// The CLI has no way to list them.
+pub const MODELS: &[&str] = &["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"];
+
+pub async fn signed_in() -> Result<()> {
+    let o = run("claude", Command::new("claude").args(["auth", "status"])).await?;
+    // It also prints who is signed in, so none of it is passed on.
+    if serde_json::from_slice::<Value>(&o.stdout).is_ok_and(|v| v["loggedIn"] == true) {
+        return Ok(());
+    }
+    bail!("Claude Code isn't signed in: run `claude auth login`")
+}
+
+pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
+    let dir = crate::paths::runtime();
+    let c = &spec.choice;
+    let mut cli = Command::new("claude");
+    cli.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .args(["--model", c.model(), "--effort", c.effort()])
+        .args(["--strict-mcp-config", "--setting-sources", "", "--tools", "", "--no-session-persistence"])
+        .args(["--system-prompt", &spec.system])
+        .env("ENABLE_TOOL_SEARCH", "false")
+        .env("MCP_TOOL_TIMEOUT", "900000")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .current_dir(&dir);
+    if let Some(token) = &spec.token {
+        let (exe, env) = mcp(token)?;
+        let cfg = json!({"mcpServers": {"pc": {"command": exe, "args": ["mcp"], "env": env.into_iter().map(|(k, v)| (k.to_string(), Value::from(v))).collect::<serde_json::Map<_, _>>()}}});
+        let path = dir.join("mcp.json");
+        crate::brain::write_private(&path, &cfg.to_string())?;
+        cli.arg("--mcp-config").arg(&path).args(["--allowedTools", "mcp__pc__*"]);
+    }
+    drive("Claude Code", Proc::spawn("claude", cli)?, Claude { halts: 0, over: spec.over.clone(), hook: spec.token.is_some() }, cmds, out);
+    Ok(())
+}
+
+struct Claude {
+    /// Interrupts so far; each needs an id.
+    halts: u32,
+    over: Arc<AtomicBool>,
+    /// It still has to be told to ask us after every tool call whether to go on.
+    hook: bool,
+}
+
+fn user(text: &str) -> Value {
+    json!({"type": "user", "message": {"role": "user", "content": text}})
+}
+
+impl Protocol for Claude {
+    fn command(&mut self, c: Cmd) -> Vec<Do> {
+        let mut out = vec![];
+        if std::mem::take(&mut self.hook) {
+            let hooks = json!({"PostToolUse": [{"matcher": "mcp__pc__.*", "hookCallbackIds": ["over"]}]});
+            out.push(Do::Send(json!({"type": "control_request", "request_id": "hooks", "request": {"subtype": "initialize", "hooks": hooks}})));
+        }
+        out.push(Do::Send(match c {
+            Cmd::User(t) => user(&t),
+            // Done inside the CLI, without a model.
+            Cmd::Clear => user("/clear"),
+            Cmd::Interrupt => {
+                self.halts += 1;
+                json!({"type": "control_request", "request_id": format!("i{}", self.halts), "request": {"subtype": "interrupt"}})
+            }
+        }));
+        out
+    }
+
+    fn message(&mut self, m: Value) -> Vec<Do> {
+        if m["type"] == "control_request" {
+            let go_on = !self.over.swap(false, Ordering::SeqCst);
+            let r = if go_on { json!({}) } else { json!({"continue": false, "stopReason": "the job is done and the user has seen it"}) };
+            return vec![Do::Send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": r}}))];
+        }
+        vec![Do::Emit(m)]
+    }
+}

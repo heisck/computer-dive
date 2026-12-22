@@ -1,0 +1,403 @@
+// Runs in an isolated world of every page the agent works in: describes what is on screen as text and finds targets by
+// name. Element numbers stay the same for as long as the element lives.
+(() => {
+  if (globalThis.__dive) return;
+  const ids = new WeakMap(), byId = new Map(), was = new Map();
+  let next = 1;
+  const idOf = (el) => { let i = ids.get(el); if (!i) { i = next++; ids.set(el, i); byId.set(i, new WeakRef(el)); } return i; };
+  // In a frame from another site: its numbers start at `base`, and `part` [left, top, right, bottom] of it can be seen.
+  /** @type {number[] | null} */
+  let part = null;
+  const at = (base, p) => { if (next === 1) next = base; part = p; };
+  const shown = () => part ? [Math.max(0, part[0]), Math.max(0, part[1]), Math.min(innerWidth, part[2]), Math.min(innerHeight, part[3])] : [0, 0, innerWidth, innerHeight];
+  const clean = (s, n = 90) => { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+  const INTERACTIVE = "a[href],button,input,textarea,select,summary,label[for],[contenteditable=''],[contenteditable=true],[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=searchbox],[role=textbox],[role=combobox],[role=treeitem],[onclick],[tabindex]:not([tabindex='-1'])";
+  const TEXTY = new Set(["textbox", "searchbox", "combobox"]);
+  const role = (el) => {
+    const r = el.getAttribute("role"); if (r) return r.split(" ")[0];
+    const t = el.localName;
+    if (t === "a") return "link"; if (t === "button" || t === "summary") return "button"; if (t === "textarea") return "textbox"; if (t === "select") return "combobox";
+    if (t === "input") { const k = el.type; return k === "checkbox" || k === "radio" ? k : k === "range" ? "slider" : ["button", "submit", "reset", "image"].includes(k) ? "button" : k === "search" ? "searchbox" : k === "file" ? "file" : "textbox"; }
+    if (el.isContentEditable) return "textbox";
+    return "item";
+  };
+  const name = (el) => {
+    const by = el.getAttribute("aria-labelledby");
+    if (by) { const t = by.split(/\s+/).map((i) => el.getRootNode().getElementById?.(i)?.textContent || "").join(" "); if (t.trim()) return clean(t); }
+    let n = el.getAttribute("aria-label"); if (n?.trim()) return clean(n);
+    if (el.labels?.length) { n = [...el.labels].map((l) => l.innerText).join(" "); if (n.trim()) return clean(n); }
+    if (el.localName === "input" && ["button", "submit", "reset"].includes(el.type) && el.value) return clean(el.value);
+    if (!["input", "textarea", "select"].includes(el.localName)) { n = el.innerText; if (n?.trim()) return clean(n); const im = el.querySelector("img[alt],svg title,[aria-label]"); n = im?.getAttribute("alt") || im?.getAttribute("aria-label") || im?.textContent; if (n?.trim()) return clean(n); }
+    return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "");
+  };
+  // Walks the page, open shadow roots and same-origin frames, giving each element's box in top-page coordinates.
+  function* walk(root, ox = 0, oy = 0) {
+    const tw = (root.ownerDocument || root).createTreeWalker(root, 1);
+    let el = tw.currentNode; if (el.nodeType !== 1) el = tw.nextNode();
+    while (el) {
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || el.localName === "script" || el.localName === "style" || el.localName === "noscript") {
+        let n = tw.nextSibling(); while (!n && tw.parentNode()) n = tw.nextSibling(); el = n; continue;
+      }
+      yield [el, ox, oy, cs];
+      if (el.shadowRoot) yield* walk(el.shadowRoot, ox, oy);
+      if (el.localName === "iframe") { try { const d = el.contentDocument; if (d?.body) { const r = el.getBoundingClientRect(); yield* walk(d.body, ox + r.x, oy + r.y); } } catch { /* another site's frame: not readable from here */ } }
+      el = tw.nextNode();
+    }
+  }
+  const box = (el, ox, oy) => { const r = el.getBoundingClientRect(); return [r.x + ox, r.y + oy, r.width, r.height]; };
+  const onScreen = (b) => { const [l, t, r, d] = shown(); return b[2] >= 3 && b[3] >= 3 && b[1] + b[3] > t && b[1] < d && b[0] + b[2] > l && b[0] < r; };
+  const hittable = (el, b) => {
+    const x = Math.min(innerWidth - 1, Math.max(0, b[0] + b[2] / 2)), y = Math.min(innerHeight - 1, Math.max(0, b[1] + b[3] / 2));
+    let t = document.elementFromPoint(x, y); while (t?.shadowRoot) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
+    if (!t || t.localName === "iframe" && el.ownerDocument !== document) return true;
+    for (let p = t; p; p = p.parentNode || /** @type {any} */ (p).host) if (p === el) return true;
+    // A styled twin drawn over the real control (custom tick boxes) shares its small wrapper.
+    const w = el.parentElement; if (w && w !== document.body && w.contains(t)) { const o = w.getBoundingClientRect(); if (o.width * o.height <= 4 * b[2] * b[3]) return true; }
+    return el.contains(t) || !!(el.labels && [...el.labels].some((l) => l.contains(t)));
+  };
+  const isPwd = (el) => el.type === "password" || /cc-|one-time-code|current-password|new-password/.test(el.autocomplete || "");
+  const value = (el) => isPwd(el) ? (el.value ? "•••" : "") : "value" in el && !["button", "submit", "checkbox", "radio"].includes(el.type) ? (el.localName === "select" ? el.selectedOptions[0]?.text : el.value) : el.isContentEditable ? el.innerText : "";
+  const state = (el) => { const s = []; if (el.disabled || el.ariaDisabled === "true") s.push("disabled"); if (el.checked || el.ariaChecked === "true") s.push("checked"); if (el.ariaSelected === "true" || (el.ariaCurrent && el.ariaCurrent !== "false")) s.push("selected"); if (el.ariaExpanded) s.push(el.ariaExpanded === "true" ? "open" : "closed"); if (el.ariaPressed === "true") s.push("on"); if (el === deepActive()) s.push("focused"); return s; };
+  const deepActive = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a; };
+  let others = 0; // frames from other sites that show; what is in them is read from outside
+  const collect = (all) => {
+    const out = []; if (!all) others = 0;
+    for (const [el, ox, oy, cs] of walk(document.documentElement)) {
+      if (!all && el.localName === "iframe" && !el.contentDocument && cs.visibility !== "hidden" && onScreen(box(el, ox, oy))) others++;
+      if (!el.matches(INTERACTIVE) && !(cs.cursor === "pointer" && el.parentElement && getComputedStyle(el.parentElement).cursor !== "pointer")) continue;
+      if (cs.visibility === "hidden" || cs.opacity === "0" && el.localName !== "input") continue;
+      const b = box(el, ox, oy); if (b[2] < 3 || b[3] < 3 || (!all && !onScreen(b))) continue;
+      out.push({ el, b });
+    }
+    return out;
+  };
+  /** The size of what shows of the page, if it has frames from other sites anywhere; what is in them is read from outside. */
+  const foreign = () => { for (const [el] of walk(document.documentElement)) if (el.localName === "iframe" && !el.contentDocument) { const r = el.getBoundingClientRect(); if (r.width >= 40 && r.height >= 16) return [innerWidth, innerHeight]; } return null; };
+  /** Whether something around it, of the same name, stands for it. */
+  const twice = (el, n, set) => { for (let p = el.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) if (set.has(p) && name(p) === n) return true; return false; };
+  const look = ({ max = 160, text = true } = {}) => {
+    const lines = [], seen = new Set(); let count = 0, more = 0;
+    const inter = collect(false), set = new Set(inter.map((x) => x.el));
+    const items = [];
+    for (const { el, b } of inter) {
+      const n = name(el), r = role(el);
+      if (!n && !TEXTY.has(r) && r !== "slider") continue;
+      if (twice(el, n, set) || !hittable(el, b)) continue;
+      seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n)]);
+      if (el.localName === "select") s.push("options: " + clean([...el.options].map((o) => o.text.trim()).join(" | "), 160));
+      items.push([b, `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`]);
+    }
+    if (text) for (const [el, ox, oy, cs] of walk(document.body || document.documentElement)) {
+      let t = ""; for (const c of el.childNodes) if (c.nodeType === 3) t += c.data; t = clean(t, 140);
+      if (t.length < 2 || cs.visibility === "hidden") continue;
+      const b = box(el, ox, oy); if (!onScreen(b)) continue;
+      let inside = false; for (let p = el; p; p = p.parentElement) if (set.has(p)) { inside = true; break; }
+      if (inside || seen.has(t)) continue; seen.add(t);
+      items.push([b, `${/^h[1-3]$/.test(el.localName) ? "#" : "-"} ${t}`]);
+    }
+    items.sort((a, c) => Math.round(a[0][1] / 12) - Math.round(c[0][1] / 12) || a[0][0] - c[0][0]);
+    for (const [, l] of items) { if (count >= max) { more++; continue; } lines.push(l); count++; }
+    if (more) lines.push(`… ${more} more`);
+    alerts();
+    const v = document.querySelector("video"), se = document.scrollingElement;
+    return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
+      media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };
+  };
+  /** Every control of the page, also what has to be scrolled to, in the order it is written; for programs. */
+  const every = () => {
+    const found = collect(true).map((x) => x.el), set = new Set(found);
+    return found.filter((el) => { const n = name(el); return n ? !twice(el, n, set) : TEXTY.has(role(el)); })
+      .map((el) => ({ id: String(idOf(el)), role: role(el), name: name(el), value: clean(value(el), 60), state: state(el).join(", "), to: el.href || undefined }));
+  };
+  const norm = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const HINT = { button: ["button", "summary", "tab", "menuitem"], link: ["link"], box: ["textbox", "searchbox", "combobox"], field: ["textbox", "searchbox", "combobox"], bar: ["searchbox", "textbox", "combobox"], input: ["textbox", "searchbox", "combobox"], tab: ["tab"], checkbox: ["checkbox", "switch"], menu: ["button", "menuitem", "combobox"], video: ["link"], icon: ["button", "link"], option: ["option", "menuitem", "radio"] };
+  const ORD = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1, "1st": 0, "2nd": 1, "3rd": 2, top: 0 };
+  // Scores how well an element fits "Subscribe", "search box", "first video"... 0 means no.
+  const score = (q, hint, n, r) => {
+    if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
+    if (!n) return 0;
+    let s = n === q ? 100 : n.startsWith(q + " ") ? 84 : (" " + n + " ").includes(" " + q + " ") ? 74 : 0;
+    if (!s) { const w = q.split(" "), nw = n.split(" "); const hit = w.filter((a) => nw.some((b) => a === b || (a.length > 3 && b.startsWith(a)) || (b.length > 4 && a.startsWith(b)))).length; if (hit === w.length) s = 64; else if (w.length > 2 && hit / w.length >= 0.7) s = 50; }
+    if (s && s < 100) s -= Math.min(10, (n.length - q.length) / 12);
+    if (s && hint) s += HINT[hint].includes(r) ? 12 : -8;
+    if (s && r === "item") s -= 6;
+    return s;
+  };
+  const parse = (on) => {
+    let q = norm(on).replace(/^(the|a|an) /, ""), ord = null, hint = null;
+    let w = q.split(" "); if (w.length > 1 && w[0] in ORD) { ord = ORD[w[0]]; w = w.slice(1); }
+    const last = w[w.length - 1]?.replace(/s$/, ""); const full = w.join(" ");
+    if (last in HINT) { hint = last; w = w.slice(0, -1); }
+    return { q: w.join(" "), full, ord, hint };
+  };
+  const isVideoLink = (el) => el.localName === "a" && /\/watch\b|\/videos?\/[\w-]{5,}|\/shorts\/\w|youtu\.be\/\w|vimeo\.com\/\d/.test(el.href);
+  const find = (on, opt = {}) => {
+    on = String(on ?? "").trim();
+    if (/^#?\d+$/.test(on)) {
+      const el = byId.get(+on.replace("#", ""))?.deref();
+      if (el?.isConnected) { const n = norm(name(el)); return { el, s: 100, n: 1, same: n ? collect(true).filter((c) => norm(name(c.el)) === n).length : 1 }; }
+      // Drawn again since: the same control, if there is just one like it.
+      const w = was.get(+on.replace("#", "")), like = w?.[1] ? collect(true).filter((c) => role(c.el) === w[0] && norm(name(c.el)) === w[1]) : [];
+      if (like.length === 1) { const el = like[0].el; byId.set(+on.replace("#", ""), new WeakRef(el)); return { el, s: 100, n: 1, same: 1 }; }
+      if (!opt.numericName) return { gone: true };
+    }
+    if (/^focused$/i.test(on)) return { el: deepActive(), s: 100, n: 1 };
+    const p = parse(on), field = opt.field;
+    const cands = [];
+    for (const all of [false, true]) {
+      for (const { el, b } of collect(all)) {
+        if (all && onScreen(b)) continue;
+        const r = role(el), n = norm(name(el));
+        if (field && !TEXTY.has(r)) continue;
+        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, n, r), score(p.q, p.hint, n, r));
+        if (p.q === "search" && r === "searchbox") s = Math.max(s, 90);
+        if (!s) continue;
+        if (!all && !hittable(el, b)) s -= 25;
+        cands.push({ el, b, s, r });
+      }
+      if (cands.some((c) => c.s >= 50) || (cands.length && !p.q)) break;
+    }
+    if (!cands.length) return null;
+    if (p.ord !== null) { const top = Math.max(...cands.map((c) => c.s)); const l = cands.filter((c) => c.s >= top - 15); l.sort((a, c) => Math.round(a.b[1] / 20) - Math.round(c.b[1] / 20) || a.b[0] - c.b[0]); const uniq = l.filter((c, i) => !l.slice(0, i).some((d) => d.el.contains(c.el) || c.el.contains(d.el) || (d.el.href && d.el.href === c.el.href))); let c = uniq.at(p.ord);
+      // A video's thumbnail and title are separate links; the title tells more.
+      if (c?.el.href) c = l.filter((d) => d.el.href === c.el.href).reduce((a, d) => (name(d.el).length > name(a.el).length ? d : a), c);
+      return c ? { el: c.el, s: c.s, n: 1 } : null; }
+    cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
+    const best = cands[0]; const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
+    return { el: best.el, s: best.s, n };
+  };
+  const topBox = (el) => { let [x, y, w, h] = box(el, 0, 0); for (let win = el.ownerDocument.defaultView; win !== window && win.frameElement; win = win.parent) { const r = win.frameElement.getBoundingClientRect(); x += r.x; y += r.y; } return [x, y, w, h]; };
+  // Screen position of the page's top-left corner (exact under X11/Windows/macOS; the core corrects it on Wayland).
+  const origin = () => [screenX + (outerWidth - innerWidth) / 2, screenY + (outerHeight - innerHeight) - (outerWidth - innerWidth) / 2];
+  // `still` = only looking, so the page must not move.
+  const describe = (f, still = false) => {
+    const el = f.el; let b = topBox(el); const seen = onScreen(b);
+    // The middle is where the click lands, so that is what has to be in view.
+    const mid = [b[0] + b[2] / 2, b[1] + b[3] / 2], [l, t, r, d] = shown();
+    if (!still && (!seen || mid[0] < l || mid[0] >= r || mid[1] < t + 4 || mid[1] > d - 4)) { el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }); b = topBox(el); }
+    let x = b[0] + b[2] / 2, y = b[1] + b[3] / 2;
+    if (el.localName === "a" && b[3] > 0) { const r = [...el.getClientRects()].find((q) => q.width > 2 && q.height > 2); if (r && el.getClientRects().length > 1) { x += r.x + r.width / 2 - (el.getBoundingClientRect().x + el.getBoundingClientRect().width / 2); y += r.y + r.height / 2 - (el.getBoundingClientRect().y + el.getBoundingClientRect().height / 2); } }
+    const o = origin(), covered = !hittable(el, b);
+    return { id: idOf(el), x, y, box: b.map(Math.round), ox: o[0], oy: o[1], role: role(el), name: name(el), href: el.href || el.closest?.("a")?.href || "", s: Math.round(f.s), n: f.n, same: f.same, seen, covered, under: covered ? cover(b) : undefined, disabled: !!(el.disabled || el.ariaDisabled === "true"), pwd: isPwd(el), form: !!el.closest?.("form"), submit: el.type === "submit", ticked: ["checkbox", "switch"].includes(role(el)) ? !!(el.checked ?? el.ariaChecked === "true") : undefined, options: el.localName === "select" ? [...el.options].map((o) => o.text.trim()) : undefined };
+  };
+  // What lies on top, in words the user would know it by.
+  const cover = (b) => {
+    let t = document.elementFromPoint(b[0] + b[2] / 2, b[1] + b[3] / 2);
+    for (let p = t; p && p !== document.body; p = p.parentElement) if (p.matches("dialog,[role=dialog],[role=alertdialog],[aria-modal]") || getComputedStyle(p).position === "fixed") t = p;
+    if (t?.localName === "iframe") { let from = ""; try { from = new URL(/** @type {any} */ (t).src).host; } catch { /* no address */ } return clean(/** @type {any} */ (t).title || (from ? "a frame from " + from : "a frame"), 60); }
+    return clean((t && (t.ariaLabel || t.querySelector?.("h1,h2,h3")?.textContent || /** @type {HTMLElement} */ (t).innerText)) || "something else", 60);
+  };
+  const target = (on, opt) => { const f = find(on, opt); return f?.gone ? { gone: true } : f ? describe(f, opt?.still) : null; };
+  const nearest = (on) => { const w = norm(on).split(" "); return collect(false).map(({ el }) => name(el)).filter(Boolean).map((n) => [w.filter((x) => norm(n).includes(x.slice(0, 4))).length, n]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]); };
+  // Resolves as soon as fn() gives something, checking on every DOM change and at least every 50 ms.
+  const until = (fn, ms) => new Promise((res) => {
+    let v = fn(); if (v) return res(v);
+    const end = performance.now() + ms; let last = performance.now(), queued = false;
+    const done = (x) => { mo.disconnect(); clearInterval(iv); res(x); };
+    const check = () => { queued = false; last = performance.now(); v = fn(); if (v) done(v); else if (last > end) done(null); };
+    const mo = new MutationObserver(() => { if (!queued && performance.now() - last > 15) { queued = true; queueMicrotask(check); } });
+    mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    const iv = setInterval(check, 50);
+  });
+  const waitTarget = async (on, ms, opt) => (await until(() => { const t = target(on, opt); return t && !t.gone && !t.covered && !t.disabled && t.s >= 45 ? t : null; }, ms)) || late(on, opt);
+  // Time is up: say what is in the way, never settle for something that only half fits.
+  const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
+  // What the page calls out by itself, each thing once: "Message sent", "Choose a date first".
+  const told = new WeakMap();
+  const alerts = () => {
+    const out = [];
+    if (location.protocol === "chrome-error:" && !told.has(document)) { out.push("(the browser) " + clean(document.body?.innerText, 200)); told.set(document, "error"); }
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[role=alert],[role=alertdialog],[aria-live=assertive]"))) {
+      const t = onScreen(box(el, 0, 0)) && getComputedStyle(el).visibility !== "hidden" ? clean(el.innerText, 300) : "";
+      if (t && told.get(el) !== t) out.push(t);
+      told.set(el, t);
+    }
+    return out;
+  };
+  const waitText = async (q, ms) => { const n = norm(q); const there = await until(() => norm(document.title).includes(n) || norm(document.body?.innerText).includes(n) || (location.href.toLowerCase().includes(q.toLowerCase())), ms); if (there) alerts(); return there; };
+  // Quiet = nothing changed for `quiet` ms (or `max` passed). Pages that never rest just use up `max`.
+  /** At rest: nothing on the screen moves, and nothing has been changed for a while. */
+  const rest = (quiet) => new Promise((res) => {
+    const moves = () => document.readyState === "loading" || document.getAnimations().some((a) => { const el = /** @type {any} */ (a.effect)?.target; return a.playState === "running" && el?.isConnected && onScreen(topBox(el)); });
+    if (moves()) return res(false);
+    const mo = new MutationObserver(() => done(false)), t = setTimeout(() => done(!moves()), quiet);
+    const done = (v) => { mo.disconnect(); clearTimeout(t); res(v); };
+    mo.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  });
+  const settle = (quiet, max) => new Promise((res) => {
+    let t = setTimeout(done, quiet); const cap = setTimeout(done, max);
+    const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(done, quiet); });
+    function done() { mo.disconnect(); clearTimeout(t); clearTimeout(cap); res(true); }
+    mo.observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  // Whether every picture in view has loaded (or failed to), waiting for them at most `ms`.
+  const pictured = (ms) => until(() => ![...document.images].some((i) => !i.complete && onScreen(box(i, 0, 0))), ms);
+  // Picks from a native drop-down directly; opening its popup would freeze the page.
+  const choose = (el, text) => {
+    const q = norm(text), o = [...el.options].filter((o) => !o.disabled), hit = o.find((o) => norm(o.text) === q || norm(o.value) === q) || o.find((o) => norm(o.text).startsWith(q)) || o.find((o) => norm(o.text).includes(q));
+    if (!q || !hit) return describe({ el, s: 100, n: 1 });
+    el.focus(); el.value = hit.value; hit.selected = true;
+    for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+    return { ...describe({ el, s: 100, n: 1 }), chose: hit.text.trim() };
+  };
+  // Date, time and slider inputs ignore typed text; they take a value in their own format.
+  const PICKER = new Set(["date", "time", "datetime-local", "month", "week", "color", "range"]);
+  const inFormat = (type, text) => {
+    const two = (n) => String(n).padStart(2, "0"), t = String(text).trim();
+    const h = /\b(\d{1,2})(?::(\d\d))?\s*([ap])\.?m\b|\b(\d{1,2}):(\d\d)\b/i.exec(t);
+    const time = h ? `${two(h[4] ?? (+h[1] % 12) + (h[3].toLowerCase() === "p" ? 12 : 0))}:${h[5] ?? h[2] ?? "00"}` : "";
+    if (type === "time") return time;
+    const d = new Date(t.replace(h?.[0] ?? "", "").replace(/(\d)(st|nd|rd|th)\b/gi, "$1").replace(/\b(at|of|on)\b/gi, " ").trim());
+    if (isNaN(+d)) return "";
+    // Without a year the next such day is meant.
+    if (!/\d{4}/.test(t)) { const now = new Date(); d.setFullYear(now.getFullYear()); if (+d < +now - 864e5) d.setFullYear(now.getFullYear() + 1); }
+    const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+    return type === "date" ? day : type === "month" ? day.slice(0, 7) : type === "datetime-local" && time ? `${day}T${time}` : "";
+  };
+  const pick = (el, text) => {
+    const d = describe({ el, s: 100, n: 1 }), was = el.value; el.focus();
+    // An unusable value leaves these empty, or for sliders in the middle.
+    const put = (v) => { el.value = v; return v !== "" && (el.type === "range" ? !isNaN(parseFloat(v)) : el.value !== ""); };
+    if (!put(String(text).trim()) && !put(inFormat(el.type, text))) { el.value = was; return { ...d, bad: el.type }; }
+    for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+    return { ...d, chose: el.value };
+  };
+  const prepType = (on, clear, text) => {
+    let el = on == null || on === "" ? deepActive() : find(on, { field: true })?.el || find(on)?.el;
+    // A button of that name is not the field; the field may still be on its way.
+    if (el && on && !TEXTY.has(role(el)) && el.localName !== "select" && !PICKER.has(el.type)) el = el.querySelector?.("input:not([type=hidden]),textarea,[contenteditable]") || null;
+    if (!el || el === document.body) el = on == null || on === "" ? collect(false).map((c) => c.el).find((e) => TEXTY.has(role(e)) && hittable(e, topBox(e))) : null;
+    if (!el) return null;
+    if (el.localName === "select") return choose(el, text);
+    if (el.disabled || el.readOnly) return null;
+    if (PICKER.has(el.type)) return pick(el, text);
+    const d = describe({ el, s: 100, n: 1 }); el.focus();
+    if (clear) { if (el.select) el.select(); else { getSelection()?.selectAllChildren(el); } }
+    else if (on) { try { if (el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length); else { const s = getSelection(); s?.selectAllChildren(el); s?.collapseToEnd(); } } catch { /* a field with no caret to move, such as an email address */ } }
+    d.focused = deepActive() === el || el.contains(deepActive()); return d;
+  };
+  // Every control with the same role and name as the one `on` finds, wherever it is on the page.
+  const clickAll = (on, set) => {
+    const first = find(on)?.el; if (!first) return 0;
+    const same = [...walk(document.body)].map(([el]) => el).filter((el) => el.matches(INTERACTIVE) && role(el) === role(first) && norm(name(el)) === norm(name(first)) && !el.disabled);
+    const todo = set == null ? same : same.filter((el) => (el.checked ?? el.ariaChecked === "true") !== set);
+    for (const el of todo) el.click(); return todo.length;
+  };
+  /** Something only the user may see is filled in somewhere on the page. */
+  const secret = () => [...document.querySelectorAll("input"), ...[...walk(document.body)].map(([el]) => el)].some((el) => "value" in el && isPwd(el) && !!el.value);
+  // What a script waits with: once the user has said stop, it never goes on.
+  let halted = 0;
+  const waits = () => {
+    watched = performance.now() + 3000;
+    const mine = halted, on = (f) => (...a) => { if (halted === mine) f(...a); };
+    return [(f, ...a) => setTimeout(on(f), ...a), (f, ...a) => setInterval(on(f), ...a), (f) => requestAnimationFrame(on(f)),
+      async (url, how) => { if (halted !== mine) await new Promise(() => {}); const r = await fetch(url, how); return halted === mine ? r : new Promise(() => {}); }];
+  };
+  const halt = () => ++halted;
+  // What a script clicks and fills in is shown by the cursor as well, though no pointer was there.
+  let watched = 0;
+  for (const kind of ["click", "input", "change"]) addEventListener(kind, (e) => {
+    const el = /** @type {Element} */ (e.composedPath()[0]), now = performance.now();
+    if (e.isTrusted || now > watched || !el.getBoundingClientRect) return;
+    watched = now + 3000;
+    const b = topBox(el), o = origin(), [l, t, r, d] = shown();
+    /** @type {any} */ (globalThis).diveSaw?.(JSON.stringify([o[0] + Math.min(r - 8, Math.max(l + 8, b[0] + b[2] / 2)), o[1] + Math.min(d - 8, Math.max(t + 8, b[1] + b[3] / 2)), kind]));
+  }, { capture: true, passive: true });
+  let pointer = [-1, -1], byHand = -1e9, steps = [];
+  addEventListener("pointermove", (e) => {
+    // Ours arrives in one jump, a hand takes many small steps.
+    const now = performance.now(), jump = Math.hypot(e.clientX - pointer[0], e.clientY - pointer[1]) > 80;
+    pointer = [e.clientX, e.clientY];
+    steps = jump ? [] : steps.filter((t) => now - t < 500);
+    if (e.isTrusted && steps.push(now) > 4) byHand = now;
+  }, { capture: true, passive: true });
+  /** What the user means by "this": what their mouse is on, unless we did something in the page since (`idle` ms ago), and the text they have selected. */
+  const pointed = (idle) => {
+    const out = [], age = performance.now() - byHand;
+    if (age < 20000 && age < idle) {
+      let el = document.elementFromPoint(pointer[0], pointer[1]); while (el?.shadowRoot) { const u = el.shadowRoot.elementFromPoint(pointer[0], pointer[1]); if (!u || u === el) break; el = u; }
+      const c = el?.closest(INTERACTIVE), n = c && name(c), t = n || el === document.body || el === document.documentElement ? "" : clean(/** @type {any} */ (el)?.alt || /** @type {any} */ (el)?.innerText, 160);
+      if (n) out.push(`their mouse is on ${idOf(c)} ${role(c)} "${n}"`); else if (t || el?.localName === "img" || el?.localName === "canvas") out.push(`their mouse is on ${t ? `"${t}"` : "a picture"} at ${pointer.map((v, i) => Math.round(v + origin()[i])).join()}`);
+    }
+    const a = /** @type {any} */ (deepActive()), t = a && isPwd(a) ? "" : clean(a && "selectionStart" in a && a.selectionEnd > a.selectionStart ? a.value.slice(a.selectionStart, a.selectionEnd) : String(getSelection() ?? ""), 600);
+    if (t) out.push(`they have selected "${t}"`);
+    return out.join("; ");
+  };
+  // Drawing apps take a paste only while the pointer is over the drawing: where it has to go for that, if anywhere.
+  const canvas = () => {
+    if (/^(textarea|input)$/.test(document.activeElement?.localName ?? "") || /** @type {HTMLElement} */ (document.activeElement)?.isContentEditable || document.elementFromPoint(pointer[0], pointer[1])?.localName === "canvas") return null;
+    const x = innerWidth / 2, y = innerHeight / 2;
+    return document.elementFromPoint(x, y)?.localName === "canvas" ? [x, y] : null;
+  };
+  // As from the clipboard, but without touching the user's: the page gets the event, and says whether it took it.
+  const paste = (text) => {
+    let el = document.activeElement || document.body;
+    while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    if (isPwd(el)) return "secret";
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    const html = /^\s*<(?!svg|\?xml)[a-z!]/i.test(text);
+    if (html) data.setData("text/html", text);
+    if (!el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }))) return "taken";
+    const rich = /** @type {HTMLElement} */ (el).isContentEditable;
+    if (rich && html && document.execCommand("insertHTML", false, text)) return "taken";
+    return rich || /^(textarea|input)$/.test(el.localName) ? "insert" : "nowhere";
+  };
+  const prose = (on) => { const el = find(on, { field: true })?.el || find(on)?.el; return el ? (el.localName === "textarea" || el.isContentEditable) && !value(el).trim() : null; };
+  const scroll = (by, to, on) => {
+    if (to != null) { if (/^(top|start)$/i.test(to)) scrollTo({ top: 0 }); else if (/^(bottom|end)$/i.test(to)) scrollTo({ top: 1e9 }); else { const f = find(to); let el = f?.el; if (!el) { const n = norm(to); for (const [e] of walk(document.body)) { let t = ""; for (const c of e.childNodes) if (c.nodeType === 3) t += c.data; if (norm(t).includes(n)) { el = e; break; } } } if (!el) return null; el.scrollIntoView({ block: "center" }); return true; } return true; }
+    let el = on ? find(on)?.el : null; for (; el && el.scrollHeight <= el.clientHeight + 4; ) el = el.parentElement;
+    if (!el || el === document.documentElement || el === document.body) { if ((document.scrollingElement?.scrollHeight ?? 0) > innerHeight + 4) { scrollBy({ top: by * innerHeight * 0.85 }); return true; } el = [...document.querySelectorAll("*")].filter((e) => e.scrollHeight > e.clientHeight + 40 && /auto|scroll/.test(getComputedStyle(e).overflowY)).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]; if (!el) return null; }
+    el.scrollBy({ top: by * el.clientHeight * 0.85 }); return true;
+  };
+  // A press by the real pointer gets here a moment after it was made; what follows it must not overtake it.
+  let felt = Promise.resolve();
+  const arm = (times) => {
+    felt = new Promise((done) => {
+      const up = () => { if (--times <= 0) { for (const t of ENDS) removeEventListener(t, up, true); setTimeout(done); } };
+      const ENDS = ["pointerup", "pointercancel", "dragend"];
+      for (const t of ENDS) addEventListener(t, up, true);
+      setTimeout(() => { times = 0; up(); }, 250);
+    });
+  };
+  const heat = () => {
+    // YouTube's "most replayed" curve: x runs 0..1000 over the video, smaller y = more replays. The first seconds are always high.
+    const d = [...document.querySelectorAll("[class*=heat-map] path,[class*=heatmap] path")].map((p) => p.getAttribute("d") || "").sort((a, b) => b.length - a.length)[0]; if (!d) return null;
+    const pts = [...d.matchAll(/(-?[\d.]+)[ ,](-?[\d.]+)/g)].map((m) => [+m[1], +m[2]]); const mx = Math.max(...pts.map((p) => p[0])); const c = pts.filter((p) => p[0] > mx * 0.03 && p[0] < mx * 0.99); if (c.length < 5 || !mx) return null;
+    const best = c.reduce((b, p) => (p[1] < b[1] ? p : b)); return best[0] / mx;
+  };
+  const media = async (op, to) => {
+    const pick = () => /** @type {HTMLMediaElement[]} */ ([...document.querySelectorAll("video,audio")]).filter((v) => v.readyState >= 1 && isFinite(v.duration)).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+    let v = await until(pick, 5000); if (!v) return { error: "no video or audio on this page" };
+    const sec = (x) => { x = String(x ?? "").trim(); if (x.endsWith("%")) return v.duration * parseFloat(x) / 100; if (x.includes(":")) return x.split(":").reduce((a, b) => a * 60 + +b, 0); return parseFloat(x); };
+    // A video that is still loading starts when it can; one the page replaces meanwhile gives way to the new one.
+    const play = async () => {
+      for (let tries = 0; tries < 3; tries++) {
+        try { return await Promise.race([v.play(), new Promise((r) => setTimeout(r, 1500))]); } catch (e) { if (/** @type {any} */ (e).name !== "AbortError") throw e; v = (await until(pick, 2000)) || v; }
+      }
+    };
+    if (op === "play") await play(); else if (op === "pause") v.pause(); else if (op === "toggle") v.paused ? await play() : v.pause();
+    else if (op === "seek") { const rel = /^[+-]/.test(String(to)); const s = sec(to); if (isNaN(s)) return { error: "seek needs a time like 1:20, 90, +10 or 50%" }; v.currentTime = Math.max(0, rel ? v.currentTime + s : s); }
+    else if (op === "rate") v.playbackRate = parseFloat(to) || 1; else if (op === "volume") { v.muted = false; v.volume = Math.min(1, Math.max(0, parseFloat(to) / (parseFloat(to) > 1 ? 100 : 1))); } else if (op === "mute") v.muted = true; else if (op === "unmute") v.muted = false;
+    else if (op === "most_replayed") { document.querySelector("#movie_player")?.dispatchEvent(new MouseEvent("mousemove", { bubbles: true })); const f = await until(heat, 2500); if (f == null) return { error: "this video has no replay data yet" }; v.currentTime = v.duration * f; }
+    return { t: Math.round(v.currentTime), d: Math.round(v.duration), paused: v.paused };
+  };
+  // Text from anywhere on the page: the lines that best fit `q` with what follows them, or the main text without a `q`.
+  const read = (q) => {
+    const main = q ? document.body : /** @type {HTMLElement | null} */ (document.querySelector("main article,article,main,[role=main]")) || document.body;
+    const lines = (main?.innerText || "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+    if (!q) return lines.join("\n").slice(0, 6000);
+    const w = norm(q).split(" ").filter((x) => x.length > 2 || /\d/.test(x)), hits = [];
+    lines.forEach((l, i) => { const n = " " + norm(l); let s = w.filter((x) => n.includes(" " + x)).length / (w.length || 1); if (s) hits.push([s + (/\d/.test(l) ? 0.1 : 0) + (l.length < 60 ? 0.1 : 0), i]); });
+    hits.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    const take = new Set(); let size = 0;
+    for (const [, i] of hits) { if (size > 1800) break; for (let j = i; j <= i + (lines[i].length < 60 ? 3 : 0) && j < lines.length; j++) if (!take.has(j)) { take.add(j); size += Math.min(400, lines[j].length); } }
+    let prev = -2; return [...take].sort((a, b) => a - b).map((i) => { const gap = i !== prev + 1 && prev >= 0 ? "…\n" : ""; prev = i; return gap + clean(lines[i], 400); }).join("\n");
+  };
+  const readSoon = (q, ms) => until(() => read(q), ms);
+  const names = () => { const o = []; for (const { el, b } of collect(false)) { const n = name(el); if (n && n.length < 40 && !o.includes(n) && hittable(el, b)) o.push(n); if (o.length >= 60) break; } return o; };
+  // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
+  const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
+  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, names, origin, focused: () => document.hasFocus() };
+})();

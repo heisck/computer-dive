@@ -1,0 +1,124 @@
+// Model-made HTML in a locked-down frame: opaque origin, no network, no popups, no navigation (the page's frame-src).
+(() => {
+  const CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
+    "media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'";
+  // Runs before the model's markup. RTCPeerConnection is removed because CSP does not cover it everywhere.
+  const PREAMBLE = `for (const k of ['RTCPeerConnection','webkitRTCPeerConnection']) { try { delete window[k]; window[k] = undefined; } catch {} }
+    window.dive = { send(data) { parent.postMessage({ dive: 'event', data }, '*'); }, close() { parent.postMessage({ dive: 'close' }, '*'); } };
+    addEventListener('DOMContentLoaded', () => {
+      const report = () => parent.postMessage({ dive: 'height', h: Math.ceil(document.body.getBoundingClientRect().height) }, '*');
+      new ResizeObserver(report).observe(document.body); report();
+    });`;
+
+  class Widgets {
+    /**
+     * @param {Element} root @param {string} kit
+     * @param {(id: string, data: unknown) => void} send @param {() => void} changed
+     */
+    constructor(root, kit, send, changed) {
+      this.root = root;
+      this.kit = kit;
+      this.send = send;
+      this.changed = changed;
+      /** @type {Map<string, any>} */
+      this.items = new Map();
+      this.keepout = [0, 0, 0, 0];
+      addEventListener('message', (event) => this.message(event));
+    }
+
+    open({ id, html, x, y, w, h, title }) {
+      id = String(id);
+      let item = this.items.get(id);
+      if (!item) {
+        const card = document.createElement('section');
+        card.className = 'widget';
+        card.innerHTML = '<header><span></span><button type="button" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></header>';
+        const head = /** @type {HTMLElement} */ (card.firstElementChild);
+        item = { card, head, frame: null, fixed: false, index: this.items.size };
+        this.items.set(id, item);
+        /** @type {HTMLButtonElement} */ (head.querySelector('button')).onclick = () => { this.close(id); this.send(id, { type: 'closed' }); };
+        this.drag(item);
+        this.root.append(card);
+      }
+      item.width = Math.max(180, Math.min(Number(w) || 380, innerWidth - 24));
+      item.fixed = Number(h) > 0;
+      /** @type {Element} */ (item.head.firstElementChild).textContent = title ? String(title).slice(0, 80) : '';
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.style.height = `${item.fixed ? Math.min(Number(h), innerHeight - 70) : item.frame?.offsetHeight || 120}px`;
+      frame.srcdoc = `<!doctype html><html data-theme="${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">` +
+        `<style>${this.kit}</style><script>${PREAMBLE}</script></head><body>${String(html ?? '')}</body></html>`;
+      if (item.frame) item.frame.replaceWith(frame); else item.card.append(frame);
+      item.frame = frame;
+      const cascade = (item.index % 6) * 28;
+      item.x = Number.isFinite(Number(x)) && x !== null ? Number(x) : item.x ?? Math.max(12, (innerWidth - item.width) / 2 - 80 + cascade);
+      item.y = Number.isFinite(Number(y)) && y !== null ? Number(y) : item.y ?? Math.max(44, innerHeight * 0.14 + cascade);
+      this.place(item);
+    }
+
+    /** The panel's rectangle: widgets move (and narrow) to stay out of it. @param {number[]} rect */
+    avoid(rect) {
+      this.keepout = rect;
+      for (const item of this.items.values()) this.place(item);
+    }
+
+    place(item) {
+      const { card } = item;
+      const [left, top, keepWidth, keepHeight] = this.keepout;
+      // It goes to whichever side of the bead has more room, narrowing if it has to.
+      const level = keepWidth > 0 && item.y < top + keepHeight + 8 && item.y + card.offsetHeight > top - 8;
+      const before = left - 16, after = innerWidth - left - keepWidth - 16;
+      const over = level && item.x < left + keepWidth + 8 && item.x + Math.min(item.width, innerWidth) > left - 8;
+      const width = over ? Math.max(180, Math.min(item.width, Math.max(before, after))) : item.width;
+      card.style.width = `${width}px`;
+      if (over) item.x = before >= after ? left - 8 - width : left + keepWidth + 8;
+      item.x = Math.max(8, Math.min(item.x, innerWidth - card.offsetWidth - 8));
+      item.y = Math.max(8, Math.min(item.y, innerHeight - Math.min(card.offsetHeight, innerHeight - 16) - 8));
+      card.style.left = `${item.x}px`;
+      card.style.top = `${item.y}px`;
+      this.changed();
+    }
+
+    drag(item) {
+      item.head.addEventListener('pointerdown', (start) => {
+        if (start.target.closest('button')) return;
+        const dx = start.clientX - item.x, dy = start.clientY - item.y;
+        item.head.setPointerCapture(start.pointerId);
+        item.head.onpointermove = (e) => { item.x = e.clientX - dx; item.y = e.clientY - dy; this.place(item); };
+        item.head.onpointerup = () => { item.head.onpointermove = null; };
+      });
+    }
+
+    close(id) {
+      const item = this.items.get(String(id));
+      if (!item) return;
+      this.items.delete(String(id));
+      item.card.remove();
+      this.changed();
+    }
+
+    message({ source, data }) {
+      if (!data || typeof data !== 'object') return;
+      for (const [id, item] of this.items) {
+        if (item.frame.contentWindow !== source) continue;
+        if (data.dive === 'height' && !item.fixed && data.h > 0) {
+          item.frame.style.height = `${Math.min(data.h, innerHeight - 100)}px`;
+          this.place(item);
+        } else if (data.dive === 'close') { this.close(id); this.send(id, { type: 'closed' }); }
+        else if (data.dive === 'event' && (item.frame.matches(':hover') || document.activeElement === item.frame)) { // by the user's hand, not by itself
+          const text = JSON.stringify(data.data ?? null);
+          if (text.length <= 16384) this.send(id, JSON.parse(text));
+        }
+      }
+    }
+
+    rects() {
+      return [...this.items.values()].map(({ card }) => {
+        const r = card.getBoundingClientRect();
+        return [Math.floor(r.x), Math.floor(r.y), Math.ceil(r.width), Math.ceil(r.height)];
+      });
+    }
+  }
+  window.Widgets = Widgets;
+})();

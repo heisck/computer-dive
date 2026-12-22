@@ -3,10 +3,11 @@
 Measured 2026-12-19 on the dev machine: Fedora 45, GNOME Shell 51.2 on Wayland, Intel i5 Raptor Lake (12 threads, Iris Xe),
 15 GB RAM, network from Ghana (Cloudflare edge: Lagos, `colo=LOS`). Every number below came from a script in `bench/`; rerun
 it to check. Single runs unless stated, so treat ±20% as noise.
+The JavaScript benches were measured under Node; the commands shown now use Bun, and the numbers were not re-measured.
 
 ## 1. The model (Claude Code CLI 2.1.353, warm stream-json worker, `--effort low`, fake MCP tools)
 
-`node bench/cli-latency.mjs <haiku|sonnet|opus> 4`. Times are from writing the user message to stdin.
+`bun bench/cli-latency.mjs <haiku|sonnet|opus> 4`. Times are from writing the user message to stdin.
 
 | Model | Process to `init` | 1st turn: first tool call | Warm turns: first tool call | Warm: tool call fully streamed | Warm: turn done (after its closing text) |
 |---|--:|--:|--:|--:|--:|
@@ -25,7 +26,7 @@ What this says:
 - **The tool call streams in over 100–450 ms** (first tool event → full input). Acting on partial tool JSON (e.g. start the
   navigation as soon as the `url` string closes) wins that back.
 
-## 2. Talking while it works (`node bench/midturn.mjs haiku`)
+## 2. Talking while it works (`bun bench/midturn.mjs haiku`)
 
 A second user message written to stdin 0.9 s into a running turn was **picked up inside the same turn**, at the next model
 step (one `result` for both). So the stock CLI already "listens while acting"; the delay is up to one model step (~1 s).
@@ -45,7 +46,7 @@ it shows a measured gain.
 
 ## 4. Reading the screen
 
-### Browser (Chromium via CDP, 1280×800, `node bench/browser-bench.mjs`, YouTube channel page)
+### Browser (Chromium via CDP, 1280×800, `bun bench/browser-bench.mjs`, YouTube channel page)
 
 | Method | Time | Size |
 |---|--:|--:|
@@ -112,6 +113,152 @@ Single runs on a logged-out fresh Playwright profile: no ads, consent pages or b
 - First load in a new environment compiles the runtime: 60 s once, then cached.
 - A synthetic espeak clip "Open YouTube." came out as "open you to you." — robot speech; to recheck with real recorded voice (T-STT-1).
 - `fermion listen` (live mic) is Apple-silicon only, so Linux/Windows need our own mic → VAD → decode loop.
+
+## 8. The built system (2026-12-22, optimised dev build, private headless GNOME, machine shared with other work)
+
+Every row is printed by the named test. Model rows are single runs unless a percentile is given.
+
+| What | Result | Test |
+|---|--:|---|
+| Click by name, in a page | p50 16–23 ms, p95 18–34 ms | `tests/acts.py` |
+| Type into a field | p50 3.3–11 ms | `tests/acts.py` |
+| Read the page as text | p50 2.2–6 ms | `tests/acts.py` |
+| Plain request → first action, no model | p50 12–32 ms | `tests/instant.py` |
+| Window moves (centre, halves, corners, maximise) | 2–64 ms | `tests/desk_control.py` |
+| Learned routine, second time | 8–35 ms, no model | `tests/learn.py` |
+| Judging live speech (Sonnet) | p50 0.9–1.1 s, p95 1.3–2.4 s, slowest with several test desktops running at once | `tests/listen.py`, `tests/ear.py` |
+| Judged wrongly | Sonnet 0 of 47 and 1 of 94; Haiku 23–38 of 94 | `tests/ear.py` |
+| First word of an objection → work halted | 1.1–2.1 s, often before the sentence ends | `tests/listen.py` |
+| Request → first action, Sonnet | 1.1–2.0 s | `tests/brain.py`, `tests/play.py` |
+| Recorded speech "open YouTube, go to MKBHD's channel, play the latest video" → last part done | 4.7–5.7 s after it was asked in three of five runs; 11.4 s and 15.9 s in the other two, whose causes (an address in the wrong field, waiting on a video being replaced) are fixed (8.4–14.6 s before pieces of a sentence were joined and the model stopped waiting for pages to rest) | `tests/voice.py` |
+| Tic-tac-toe: board / the user's mark | 1.2–1.3 s / 1.7 s, up to 3.4 s | `tests/play.py` |
+| Real-time game from screen pixels | frame → input p50 5–11 ms; falling discs 16 caught, 0 lost (mouse); 32 targets hit, 0 missed, on a quiet machine | `tests/reflex.py` |
+| Cursor message → on screen | median 21 ms with the shell extension, 43 ms without | `ui/tests/measure.py` |
+| First ink of a drawing → on screen | median 39–42 ms | `ui/tests/measure.py` |
+| Bead CPU: idle / Working / Listening | 0 / 4 / 22 % of one core (Working was 38 % with a CSS animation) | `ui/tests/measure.py` |
+| Sound starts → core knows | 23 ms | `tests/sound.py` |
+| Hand on the mouse during a run of drags → stopped | within 5 of 30 drags, 62 ms each | `tests/together.py` |
+| Calculator opened, 47 × 89 worked out and answered | 5.6 s after the words (15.4 s before a guessed field name found the only field and desktop apps were given time to react) | `tests/people.py live5` |
+| Memory (PSS) | bead and overlay 164 MB, core 7 MB, four model CLIs 187 MB, browser about 470 MB | one-off |
+
+- On the disk-space question Haiku once gave the total as the free space; Sonnet was right each time. Sonnet is the default.
+- The `claude` program streams a plain answer piece by piece (first words at 1.1 s of a 2.5 s answer), but hands over an answer that
+  follows a tool call all at once, when it is complete; the answer spreads the words out either way.
+- Speech recognition misses its own target: a finished clause arrives p50 541 ms, p95 2279 ms after it was said
+  (`voice/bench.py`, real time, target 350/600 ms).
+
+## 9. One live program instead of lists of actions (2026-12-22)
+
+The model has one tool, `go`: it writes JavaScript, and the core runs each statement the moment it is complete, while the
+model writes the next. The program can end the turn itself (`done('Sent.')`), so there is no closing model step. The earlier
+tools (`act`, `look`, `draw`, `widget`, `reflex`, `run`) are functions inside it. Seconds per part of `tests/tour.py`, Sonnet, low
+effort; each number is one run, on a machine that was also busy with other work:
+
+| Part | Lists of actions | Live program |
+|---|---|---|
+| Single commands in 2048 | 2.6–8.5, in 2–5 model steps | 1.4–2.2, in 1 step |
+| Six tabs opened, YouTube's closed, all but one closed | 12.3, 23.9 | 4.4, 4.6, 9.0, 10.5 (one more run failed under load) |
+| Talk: colour, size, erase | 8.8, 9.4 | 5.6, 6.6, 8.2 |
+| Find a face with sunglasses in a film | 19.9, and timeouts | 16.6, 17.3 |
+| Draw a diagram in Excalidraw | 12.7, 17.9, 20.2, 23.1 | 11.8, 14.8, 17.0, 17.8 |
+| Write, restyle, sign and send an email | 27.9, 38.9, 40.9 | 31.8, 40.8, 41.2, 50.8 |
+| Draw a clock, then ideas for it | 13.2, 23.7, 53.4 | 23.4, 25.3, 31.9 |
+
+- Short commands gain most: one model step instead of two or more. Long creative jobs are **not** clearly faster; there the time
+  goes into what the model writes.
+- What the model reads before the first request fell from about 7,965 tokens to 3,900–4,600.
+- `done` ends the turn in about 10 ms. For 2.4 s after it the page is watched; an error it calls out goes back to the model.
+- A program goes on while the user talks. A remark changed nothing on the screen (2 → 11 → 19 steps, no words); "how far are you?" was answered while
+  the steps went on, 19 → 27 (`tests/people.py live10`).
+
+Effort, Sonnet, same task (three runs unless fewer are given): email low 25, 30, 35 s, medium 28, 31, 32 s, high 39, 45, 48 s;
+drawing low 12, 19, 30 s, medium 19, 31 s, high 44 and over 60 s. All ended equally well, so **low** is the default.
+
+**Next to OpenAI's Skydive presentation** (theirs read off the video, ours measured; other machine, network, model and pages, so only a
+rough comparison): email about 72 s including the speaking, against ours above without it; first move in 2048 about 4 s against 5.2 s; face
+in a video about 30 s against 20–23 s; "close the YouTube tabs" 15–120 ms here, without a model.
+
+**The Password Game, second by second** (neal.fun/password-game; the request was only "beat this game"; nothing in the prompt or the core knows
+the game). Theirs is read off a public stream (`OKsbZRXRpJM`, from 18:00.6), which was edited: "video" is time on the video, "clock" the
+minutes on their Mac's menu bar. Ours are single runs of Sonnet on low effort, unedited:
+
+| Rule reached | Skydive, video | Skydive, clock | Run 1 | Run 2 |
+|---|---|---|---|---|
+| 14 | 8 s | ≤ about 1 min | – | 40 s |
+| 16 | 11 s | ≤ about 1 min | 49 s | 45 s |
+| 20 | 15 s, after a cut | 1–2 min | 131 s | 94 s |
+| 24 | 68 s, after cuts and a restart | 3–4 min | 172 s | 113 s |
+| 28 | not reached | | 303 s | 744 s |
+| 32 | not reached | | 360 s | 806 s |
+| Beaten | no: ended after 4–6 min | | stopped at 420 s | **973 s**, 101 characters |
+
+- Skydive is about four times faster over the first 16 rules, where no cut was found. There our steps take 4–5.5 s each, about 3 s of it the model
+  thinking before it writes. `MAX_THINKING_TOKENS=0` and `CLAUDE_CODE_DISABLE_THINKING=1` did not stop the thinking,
+  and asking for less of it in the prompt made no clear difference (rule 16 at 34 and 41 s against 74 and 39 s; the email 29.5 against 30.4 s), so that was left out.
+- 520 s of run 2 went into finding a YouTube video of one exact length. A search that ran over a minute was ended and its results lost;
+  since then a long command goes on, and what it has printed is kept.
+- "I'm Not a Robot": theirs reached level 26 after 18–20 min on the clock. Ours passed levels 1–3, then the site showed a real
+  Cloudflare check, which is left to the user, so there is no comparison.
+
+## 10. Going from page to page, beside a person (2026-12-22)
+
+`tests/hops.py`: jobs that open files in new tabs, small windows and dialogs, look something up there and come back, on local pages with
+80–400 ms of delay each. Names, order and places are new with every seed, and what was done is read from the pages and files. The person's
+time is worked out with the keystroke-level model (Card, Moran & Newell: pointing 1.1 s, a key 0.28 s, a decision 1.35 s) for someone who knows the way,
+reads nothing and makes no mistake; it is a low estimate, not a measurement. Sonnet, low effort, single runs from the request to the end of the turn:
+
+| Job | Ours | A practised person, estimated |
+|---|---|---|
+| File in a new tab → dialog → small window with a code → back → fill it in | 10.0, 10.9, 11.8, 12.1, 14.3, 16.3 s | 22 s |
+| Three shops, each with its delivery cost on another page; the cheapest into the basket | 8.3, 9.7, 10.3, 11.4, 12.7, 18.7 s | 41 s |
+| A number from the web into the text editor, saved by name in a folder, and back | 14.7 s last; 21.2–31.8 s on the way there | 32 s |
+
+What these runs found, all fixed: a small window opened by a page never loaded and hung everything (Chrome holds it back until it is told to go on);
+tabs went by an old title; a click below the screen's edge looked like the user taking the mouse; a script that met a page change was reported as lost
+although it hadn't begun. Guessed waits (`wait(1000)` after a click) were 79 of 798 s over the day's runs; they now end when the page is at
+rest, 0.27 s instead of 3 s in the test.
+
+Moving between apps and pages: a page opened, a tab changed or a step back from inside an app now brings the browser out from behind it (it stayed hidden, which cost
+two more model steps). A wait after Ctrl+S no longer ends because the window's name changed. A picture of the screen takes about 0.45 s instead of 1.05 s while our own
+icon is moving. Reading about something that isn't on a page gives up after 0.6 s instead of 4 s. Without the model, on an idle machine: page from inside an app 0.20 s,
+back to the app 0.11 s, new tab 0.17 s, a step back 0.20 s, Calculator opened 0.9–1.05 s, Text Editor 1.6 s (the app's own start).
+
+With two tabs open Chrome goes on calling its window active, so the program read Chrome's tab bar instead of the app in front; GNOME's own word on the window in
+front now counts. Going to an app that is already open: 0.2–0.5 s; it took 3–5 s when a page was loading behind it, because the page was asked first. `read` in an app
+also looks on the page behind it: once, finding nothing there, the model made up a returns policy.
+
+A page opened just before an app covers the whole browser stopped answering for a second or more in about 3 of 4 runs of `tests/desk_control.py`: most likely because a
+covered window may draw only about once a second. With `--disable-gpu-vsync` it didn't happen in 7 runs. The core now logs every browser call over 300 ms (`slow:`).
+
+"Listen to everything again" didn't hold: with "number one press plus" still among the last things said, a plain "press plus" was taken for talk in the room 7 of 8
+times. What was said before a rule was taken back is no longer told to the listener: 0 of 8, and the listening test passes 6 of 6.
+
+3 of 97 fresh starts lost the first click, because the window was still growing; now the start waits until it has its size, and 0 of 187 did.
+
+On real sites, Sonnet low, single runs: Hacker News, the most discussed story's poster, their profile, how long a member, and back: 11.2 and 11.1 s, both right
+by the site's own data. The first run, 9.4 s, was wrong: the script missed the name and opened the profile of a user called "undefined". Since then a value that
+wasn't found stops the program when it gets into an address, a click or an answer. Newest Python against newest Node LTS from their own sites: 17.8 s (answer not
+checked). Three trending repositories in tabs, the one with most open issues kept: 27.3 s (counts not checked).
+
+## 11. Other people's timed Skydive tasks
+
+Theirs as reported by the person who tried it, on their machine; ours single runs unless several are given:
+
+| Task | Skydive | Ours |
+|---|---|---|
+| Click-speed test, 5 s | 22.8 clicks/s ([post](https://x.com/alex_grankin/status/2132933956525765065)) | 115.4 clicks/s |
+| Wikipedia race from Cookie Monster, links only (their goal isn't stated; ours was Philosophy) | under 20 s ([post](https://x.com/finnnrmn/status/2132586378852733147)) | 23.8, 26.8 s; before the fixes above 40–48 s |
+| Draw a butterfly | about 25 s ([video](https://youtube.com/watch?v=vinrBhsbUaE), 6:49) | 4.8 s, as line drawing over the page |
+| Tic-tac-toe | lost ([video](https://youtube.com/watch?v=UJMrCTgJi0I), 21:05) | won in 18.9 s, on another site |
+
+The only public benchmark found is OpenAI's own OSWorld 2.1 figure (about 2 minutes a task, against 11 before; accuracy "similar"). No independent results were
+found for OSWorld, WebArena, WebVoyager, Online-Mind2Web or ScreenSpot.
+
+## 12. Snaps, claps, knocks, doorbells
+
+FSD50K `eval` clips the model never learned from, through the code the microphone uses (`voice/sounds/evaluate.py`): caught / false alarms on the others.
+Snap 40/48, 11/539; clap 26/40, 12/547; knock 42/48, 7/539; doorbell 13/25, 2/562. In 15 minutes of a talking, typing streamer: 2 false knocks, within one second.
+About 2 ms a judgement on one thread; 7.1 MB. No real microphone was used.
 
 ## Not measured yet
 

@@ -1,0 +1,6 @@
+// Loaded as they are by a browser or WebView: ui/web and the script the core injects into pages.
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["es2023", "dom", "dom.iterable"], "types": [] },
+  "include": ["../ui/web/**/*.js", "../core/src/**/*.js", "web.d.ts"]
+}

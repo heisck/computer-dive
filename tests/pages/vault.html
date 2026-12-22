@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf-8><title>The mill vault</title><style>body{font:20px sans-serif;margin:40px}button,input{font-size:20px;padding:8px}</style>
+<h1>The mill vault</h1><p id=out>Closed. It opens to the keepers' word.</p><p><a href="index.html">Town Hub</a></p>
+<label>Word <input id=word></label> <button onclick="const ok=word.value.trim().toLowerCase()==='candlewick';out.textContent=ok?'The vault is open.':'That is not the word.';if(ok)tell('vault','open')">Say it</button>
+<script src="log.js"></script>

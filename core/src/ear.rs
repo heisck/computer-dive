@@ -1,0 +1,217 @@
+//! Listens along with the user: a warm model of its own reads what has been said so far, while they are still talking, and
+//! judges from its meaning whether it is for us and whether what is running should halt.
+use crate::engine::{self, Cmd, Engine, Msg};
+use crate::settings::{Choice, Provider};
+use anyhow::{Result, bail};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// For us, and the running work should halt now.
+    Stop,
+    You,
+    Room,
+    More,
+}
+
+struct Worker {
+    engine: Engine,
+    out: mpsc::UnboundedReceiver<Msg>,
+    used: u32,
+}
+
+/// One utterance as it grows.
+#[derive(Default)]
+struct Utterance {
+    /// Some of it was clearly for us.
+    ours: bool,
+    id: u64,
+    /// Newest text already judged, with its verdict.
+    judged: String,
+    heard: Option<Heard>,
+}
+
+pub struct Ear {
+    choice: Arc<Choice>,
+    /// Several, so a longer version of the sentence doesn't wait for the answer about the shorter one.
+    workers: Vec<Arc<tokio::sync::Mutex<Option<Worker>>>>,
+    now: Mutex<Utterance>,
+    /// Counts what has been handed in, so words that are already outdated aren't judged.
+    asked: AtomicU64,
+    pub on: std::sync::atomic::AtomicBool,
+    pub last_ms: AtomicU64,
+    /// The last try found no listener that could answer.
+    pub down: std::sync::atomic::AtomicBool,
+}
+
+/// The engine is replaced now and then, so whatever it gathers over a long day goes with it.
+const RENEW_AFTER: u32 = 150;
+
+impl Ear {
+    pub fn new(choice: Choice) -> Ear {
+        // Each is a process of its own, and Antigravity's takes about 300 MB.
+        let n = if choice.provider == Provider::Gemini { 2 } else { 3 };
+        Ear { choice: choice.into(), workers: (0..n).map(|_| Default::default()).collect(), now: Default::default(), asked: Default::default(), on: false.into(), last_ms: Default::default(), down: false.into() }
+    }
+
+    pub async fn start(&self) -> Result<()> {
+        let all = futures_util::future::join_all((0..self.workers.len()).map(|i| self.renew(i))).await;
+        // One is enough to go on with; the others are tried again when they are needed.
+        self.on.store(true, Ordering::Relaxed);
+        let mut first = Ok(());
+        for r in all {
+            match r {
+                Ok(()) => return Ok(()),
+                e => first = first.and(e),
+            }
+        }
+        first
+    }
+
+    async fn renew(&self, i: usize) -> Result<()> {
+        *self.workers[i].lock().await = Some(open(&self.choice).await?);
+        Ok(())
+    }
+
+    /// The verdict on `text`, the words of utterance `utt` so far. None when no model is there to judge.
+    /// With `newest`, it is dropped (None) if more words arrive before its turn comes.
+    pub async fn judge(&self, utt: u64, doing: &str, text: &str, newest: bool) -> Option<Heard> {
+        if !self.on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let t = Instant::now();
+        let mine = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let msg = format!("Doing: {}\nHeard: {text}", if doing.is_empty() { "nothing" } else { doing });
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(4);
+        let mut w = loop {
+            let free = futures_util::future::select_all(self.workers.iter().map(|w| Box::pin(w.clone().lock_owned())));
+            let mut w = tokio::select! {
+                (w, ..) = free => w,
+                _ = tokio::time::sleep_until(give_up) => {
+                    self.down.store(true, Ordering::Relaxed);
+                    return None;
+                }
+            };
+            if w.is_some() {
+                break w;
+            }
+            // It failed to start; this keeps it out of the way while it is tried again.
+            let choice = self.choice.clone();
+            tokio::spawn(async move {
+                *w = open(&choice).await.ok();
+                if w.is_none() {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
+        };
+        if newest && self.asked.load(Ordering::SeqCst) != mine {
+            return None;
+        }
+        let heard = match w.as_mut() {
+            Some(x) => match tokio::time::timeout(Duration::from_secs(4), ask(x, &msg)).await {
+                Ok(h) => h.ok(),
+                Err(_) => None,
+            },
+            None => None,
+        };
+        // Each sentence is judged on its own: earlier verdicts sway later ones. The worker is made ready again
+        // after the answer is out; one that is out of step or gone is replaced, and this sentence let through.
+        let choice = self.choice.clone();
+        tokio::spawn(async move {
+            let fresh = match w.as_mut() {
+                Some(x) if heard.is_some() && x.used < RENEW_AFTER => forget(x).await,
+                _ => false,
+            };
+            if !fresh {
+                *w = open(&choice).await.ok();
+            }
+        });
+        let heard = heard?;
+        self.down.store(false, Ordering::Relaxed);
+        self.last_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let mut n = self.now.lock().unwrap();
+        // Typed words (0) come whole; there is nothing to remember about them.
+        if n.id < utt {
+            *n = Utterance { id: utt, ..Default::default() };
+        }
+        // Answers can overtake each other; the one about the longest text counts.
+        n.ours |= n.id == utt && heard == Heard::You;
+        if n.id == utt && text.len() >= n.judged.len() {
+            n.judged = text.into();
+            // "Too early to tell" about more words doesn't undo what was already clear.
+            if heard != Heard::More || n.heard.is_none() {
+                n.heard = Some(heard);
+            }
+        }
+        Some(heard)
+    }
+
+    /// The verdict on exactly these words, if they were judged while they were being said.
+    pub fn judged(&self, utt: u64, text: &str) -> Option<Heard> {
+        let n = self.now.lock().unwrap();
+        (utt > 0 && n.id == utt && n.judged == text).then_some(n.heard).flatten()
+    }
+
+    /// Whether any part of the utterance was taken for us.
+    pub fn ours(&self, utt: u64) -> bool {
+        let n = self.now.lock().unwrap();
+        n.id == utt && n.ours
+    }
+
+    /// What is already known about an utterance that is still going.
+    pub fn known(&self, utt: u64) -> Option<Heard> {
+        let n = self.now.lock().unwrap();
+        (n.id == utt).then_some(n.heard).flatten()
+    }
+}
+
+async fn open(choice: &Choice) -> Result<Worker> {
+    let (engine, out) = engine::start(engine::Spec { choice: choice.clone(), system: include_str!("ear.txt").into(), token: None, over: Default::default() }).await?;
+    let mut w = Worker { engine, out, used: 0 };
+    // The first answer opens the connection, so the first real one is quick.
+    tokio::time::timeout(Duration::from_secs(25), ask(&mut w, "Doing: nothing\nHeard: hello")).await??;
+    Ok(w)
+}
+
+/// Empties the conversation, without a model.
+async fn forget(w: &mut Worker) -> bool {
+    matches!(tokio::time::timeout(Duration::from_secs(3), send(w, Cmd::Clear)).await, Ok(Ok(_)))
+}
+
+async fn ask(w: &mut Worker, msg: &str) -> Result<Heard> {
+    w.used += 1;
+    match send(w, Cmd::User(msg.into())).await?.trim().to_lowercase().trim_end_matches('.') {
+        "stop" => Ok(Heard::Stop),
+        "you" => Ok(Heard::You),
+        "room" => Ok(Heard::Room),
+        "more" => Ok(Heard::More),
+        _ => bail!("the listener gave no verdict"),
+    }
+}
+
+/// What the engine writes in answer.
+async fn send(w: &mut Worker, c: Cmd) -> Result<String> {
+    // What is left of an answer nobody waited for is not this one.
+    while w.out.try_recv().is_ok() {}
+    w.engine.send(c)?;
+    let mut text = String::new();
+    while let Some(m) = w.out.recv().await {
+        match m {
+            Msg::Event(m) => {
+                text += m["event"]["delta"]["text"].as_str().unwrap_or_default();
+                if m["type"] == "result" {
+                    if m["is_error"] == true {
+                        bail!("the listener failed: {}", m["result"].as_str().unwrap_or("no reason given"));
+                    }
+                    return Ok(text);
+                }
+            }
+            Msg::Gone(why) => bail!("{why}"),
+            Msg::Call { .. } => bail!("the listener has no tools"),
+        }
+    }
+    bail!("the listener stopped")
+}

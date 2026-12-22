@@ -1,0 +1,12 @@
+# `bun lint` runs its default rules (ESLint recommended). These are only the names one file gets from another.
+[[lint.overrides]]
+files = ["ui/web/**"]
+globals = { Motion = "readonly", Widgets = "readonly" } # set on window by an earlier <script>
+
+[[lint.overrides]]
+files = ["shell-extension/**"]
+globals = { log = "readonly", logError = "readonly" } # GJS
+
+[[lint.overrides]]
+files = ["core/src/live.js"]
+globals = { __host = "readonly" } # set by live.rs

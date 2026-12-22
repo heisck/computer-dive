@@ -1,0 +1,69 @@
+//! Computer Dive core. `dive run` is the hub; `dive mcp` is the bridge the AI CLI starts; the rest are small clients.
+#![recursion_limit = "256"]
+mod a11y;
+mod app;
+mod brain;
+mod browser;
+mod cdp;
+mod desk;
+mod ear;
+mod engine;
+mod gate;
+mod hub;
+mod intake;
+mod keys;
+mod live;
+mod matching;
+mod mcp;
+mod paths;
+mod place;
+mod prompt;
+mod reflex;
+mod settings;
+mod skills;
+mod sound;
+mod system;
+
+/// With DIVE_DEBUG set, what happens and when, for finding out where the time goes.
+fn trace(what: &str) {
+    use std::sync::LazyLock;
+    static ON: LazyLock<Option<std::time::Instant>> = LazyLock::new(|| std::env::var_os("DIVE_DEBUG").map(|_| std::time::Instant::now()));
+    if let Some(t) = *ON {
+        eprintln!("{:>7} {}", t.elapsed().as_millis(), what.chars().take(2000).collect::<String>());
+    }
+}
+
+use anyhow::Result;
+
+const HELP: &str = "dive run [--provider claude|codex|gemini|openai] [--model NAME] [--effort LEVEL] [--url URL]
+         [--no-voice] [--no-ui] [--careful]                       start Computer Dive
+                     (--careful asks before sending, paying, deleting and running commands)
+dive models          which AIs are installed and signed in, their models, and the one in use (*)
+dive say TEXT        send a request, as if typed in the panel, and wait for the result
+dive act JSON        run actions directly, no model
+dive look            print the screen as text
+dive stop            stop everything now
+dive mcp             (used by the AI CLI)";
+
+fn main() -> Result<()> {
+    settings::take_keys();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(start())
+}
+
+async fn start() -> Result<()> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let rest = || a[1..].join(" ");
+    match a.first().map(String::as_str) {
+        Some("run") => hub::run(&a[1..]).await,
+        Some("mcp") => mcp::serve().await,
+        Some("models") => settings::models(&a[1..]).await,
+        Some("say") => hub::client(serde_json::json!({"t": "text", "text": rest()})).await,
+        Some("act") => hub::client(serde_json::json!({"t": "act", "actions": serde_json::from_str::<serde_json::Value>(&rest())?})).await,
+        Some("look") => hub::client(serde_json::json!({"t": "look"})).await,
+        Some("stop") => hub::client(serde_json::json!({"t": "stop"})).await,
+        _ => {
+            println!("{HELP}");
+            Ok(())
+        }
+    }
+}

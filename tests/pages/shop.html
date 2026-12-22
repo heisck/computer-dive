@@ -1,0 +1,26 @@
+<!doctype html><meta charset=utf-8><title>Kettle and Co — shop</title>
+<style>body{font:16px sans-serif;margin:24px}.p{display:flex;gap:16px;align-items:center;border-bottom:1px solid #ddd;padding:10px;width:760px}.p b{width:240px}.p span{width:80px}#basket{position:fixed;right:20px;top:20px;width:280px;border:2px solid #333;padding:10px;background:#fff}</style>
+<h1>Kettle and Co</h1>
+<label>Sort by <select id=sort aria-label="Sort by"><option>Featured</option><option>Price: low to high</option><option>Price: high to low</option><option>Name</option></select></label>
+<div id=list></div>
+<aside id=basket aria-label="Basket"><h2>Basket</h2><div id=items>empty</div><p id=total>Total £0.00</p></aside>
+<h2>Good to know</h2>
+<p>Returns: anything can be sent back within 28 days if you keep the receipt.</p>
+<p>Opening hours: Monday to Saturday 9am to 6pm. Sunday 11am to 4pm.</p>
+<script src="log.js"></script>
+<script>
+const P = [["Blue kettle",24.5],["Red kettle",22],["Green teapot",18.75],["White teapot",17],["Stripy mug",6.5],["Black mug",5.5],["Copper pan",31],["Oak tray",14],["Linen cloth",4.25],["Glass jug",12],["Salt cellar",7],["Pepper mill",16.5],["Bread bin",29],["Fruit bowl",19],["Wine rack",35],["Cake tin",9.5],["Egg cup",2.75],["Soup ladle",6],["Cheese board",21],["Tall mug",8],["Spoon set",11],["Whisk",3.5],["Colander",10.5],["Grater",5],["Speckled mug",3.2],["Butter dish",9],["Milk pan",15],["Tea caddy",7.75],["Apron",13],["Oven glove",6.25]];
+let order = P.map((_, i) => i); const basket = [];
+const money = (x) => "£" + x.toFixed(2);
+function show() {
+  list.innerHTML = order.map((i) => `<div class=p><b>${P[i][0]}</b><span>${money(P[i][1])}</span><button data-id="add ${P[i][0]}" data-i=${i}>Add to basket</button></div>`).join("");
+  items.innerHTML = basket.map((i, n) => `<div>${P[i][0]} ${money(P[i][1])} <button data-id="remove ${P[i][0]}" data-n=${n} aria-label="Remove ${P[i][0]}">Remove</button></div>`).join("") || "empty";
+  total.textContent = "Total " + money(basket.reduce((a, i) => a + P[i][1], 0));
+}
+list.onclick = (e) => { if (e.target.dataset.i) { basket.push(+e.target.dataset.i); show(); tell("basket", basket.map((i) => P[i][0]).join(",")); } };
+items.onclick = (e) => { if (e.target.dataset.n) { basket.splice(+e.target.dataset.n, 1); show(); tell("basket", basket.map((i) => P[i][0]).join(",")); } };
+sort.onchange = () => { const k = sort.selectedIndex; order = P.map((_, i) => i); if (k === 1) order.sort((a, b) => P[a][1] - P[b][1]); if (k === 2) order.sort((a, b) => P[b][1] - P[a][1]); if (k === 3) order.sort((a, b) => P[a][0].localeCompare(P[b][0])); show(); tell("sorted", sort.value); };
+show();
+// The boxes of a few things, so a drawing can be checked against them.
+setTimeout(() => { for (const n of ["Green teapot", "Speckled mug", "Blue kettle"]) { const b = document.querySelector(`[data-id="add ${n}"]`); tell("rect", n, { rect: where(b), row: where(b.parentElement) }); } }, 600);
+</script>

@@ -1,0 +1,361 @@
+// Page tests in Chromium (the WebKitGTK host is covered by host_test.py):  bun run test
+// Checks motion limits, message handling and the widget sandbox, and writes screenshots to ui/tests/shots/.
+import http from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const web = path.join(here, '../web'), shots = path.join(here, 'shots');
+const require = createRequire(path.join(here, '../../package.json'));
+const { chromium } = require('playwright-core');
+const { Flight, Courier, MAX_MS } = require(path.join(web, 'motion.js'));
+await mkdir(shots, { recursive: true });
+
+let passed = 0;
+const test = async (name, fn) => { try { await fn(); passed++; } catch (e) { console.error('FAIL', name, '\n', /** @type {Error} */ (e).message); process.exitCode = 1; } };
+
+await test('motion: any distance arrives within 300 ms, teleport is instant', () => {
+  const f = new Flight(0, 0);
+  f.to(4000, 2500, 999, 1000);
+  f.step(1000 + MAX_MS);
+  assert.deepEqual([f.x, f.y, f.active], [4000, 2500, false]);
+  f.to(10, 10, 0, 2000);
+  assert.deepEqual([f.x, f.y, f.active], [10, 10, false]);
+});
+await test('motion: retarget mid-flight has no jump', () => {
+  const f = new Flight(0, 0);
+  f.to(1000, 0, 180, 0);
+  f.step(90);
+  const before = [f.x, f.y], v = [f.vx, f.vy];
+  f.to(0, 800, 180, 90);
+  f.step(90.001);
+  assert.ok(Math.hypot(f.x - before[0], f.y - before[1]) < 0.1, 'position jumped');
+  assert.ok(Math.hypot(f.vx - v[0], f.vy - v[1]) < 0.5, `velocity jumped ${v} -> ${[f.vx, f.vy]}`);
+});
+await test('motion: 60 updates a second are tracked closely and smoothly', () => {
+  const f = new Flight(0, 100);
+  let prev = 0, maxStep = 0, maxLag = 0;
+  for (let i = 1; i <= 60; i++) {
+    const t = i * 16.7;
+    f.step(t);
+    maxStep = Math.max(maxStep, f.x - prev);
+    assert.ok(f.x >= prev - 0.01, 'went backwards');
+    prev = f.x;
+    if (i > 6) maxLag = Math.max(maxLag, (i - 1) * 10 - f.x);
+    f.to(i * 10, 100, 160, t);
+  }
+  assert.ok(maxStep < 25 && maxLag < 20, `step ${maxStep.toFixed(1)} lag ${maxLag.toFixed(1)}`);
+});
+
+await test('motion: every place is visited in order, faster when it falls behind, and only the oldest are skipped', () => {
+  const run = (n) => {
+    const seen = /** @type {number[]} */ ([]), c = new Courier((stop) => seen.push(stop.x));
+    let t = 0;
+    for (let i = 0; i < n; i++) c.visit({ x: 100 + i * 150, y: (i % 2) * 300, act: 'click' }, t);
+    while (c.moving && t < 5000) c.step((t += 16.7));
+    return { seen, t };
+  };
+  const three = run(3), many = run(20);
+  assert.deepEqual(three.seen, [100, 250, 400]);
+  assert.ok(three.t < 900, `${three.t} ms for three`);
+  assert.ok(many.seen.length >= 6 && many.seen.at(-1) === 100 + 19 * 150 && many.t < 1500, JSON.stringify(many));
+});
+
+// ---- pages
+const hits = [];
+const server = http.createServer(async (req, res) => {
+  const url = req.url ?? '';
+  if (url.startsWith('/leak')) { hits.push(url); return res.end(); }
+  const name = path.basename(url.split('?')[0]);
+  try {
+    const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[path.extname(name)];
+    const body = await readFile(path.join(web, name));
+    res.writeHead(200, { 'content-type': type || 'text/plain' }).end(body);
+  } catch { res.writeHead(404).end(); }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', () => r(undefined)));
+const base = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
+const root = path.join(os.homedir(), '.cache/ms-playwright');
+const browser = await chromium.launch({ executablePath: path.join(root, 'chromium-1255/chrome-linux64/chrome') });
+const errors = [];
+const open = async (name, width, height) => {
+  const page = await browser.newPage({ viewport: { width, height } });
+  page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Content Security Policy|Refused|violates|frame-src|connect-src|sandbox|404/.test(m.text())) errors.push(`${name}: ${m.text()}`); });
+  await page.goto(`${base}/${name}`);
+  await page.waitForFunction(() => /** @type {any} */ (window).dive.sent.some((m) => m.t === 'ready'));
+  return page;
+};
+const send = (page, msg) => page.evaluate((m) => /** @type {any} */ (window).dive.recv(m), msg);
+const sent = (page) => page.evaluate(() => /** @type {any} */ (window).dive.sent);
+
+// A stand-in for whatever app is underneath: half light, half dark.
+const backdrop = () => {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;inset:0;z-index:-1;background:linear-gradient(90deg,#fafafa 0 55%,#1d1f24 55%)';
+  d.innerHTML = Array.from({ length: 22 }, (_, i) => `<p style="font:14px system-ui;margin:14px 24px;color:${i % 2 ? '#9a9a9a' : '#666'}">The quick brown fox jumps over the lazy dog · Settings · Subscribe · Videos · Playlists<span style="position:absolute;left:58%;color:#c9ccd3">terminal $ cargo test --release</span></p>`).join('');
+  document.body.prepend(d);
+};
+
+const overlay = await open('overlay.html', 1280, 800);
+await overlay.evaluate(backdrop);
+await test('overlay: every shape kind draws, then erases', async () => {
+  await send(overlay, { t: 'draw', id: 'a', shapes: [
+    { k: 'circle', x: 170, y: 190, r: 70, color: 'blue' }, { k: 'rect', x: 280, y: 130, w: 200, h: 90 },
+    { k: 'arrow', x1: 520, y1: 330, x2: 420, y2: 232 }, { k: 'text', x: 500, y: 330, text: 'Hi there, click this one!', color: 'green', size: 34 },
+    { k: 'highlight', x: 24, y: 394, w: 390, h: 28 }, { k: 'step', x: 280, y: 130, n: 1 }, { k: 'step', x: 100, y: 190, n: 2 },
+    { k: 'path', d: 'M60 520 C120 460 180 580 240 520 S360 460 400 520', color: 'red' },
+    { k: 'text', x: 80, y: 600, text: 'Callout: this setting turns on dark mode for every app.', fill: true },
+    { k: 'text', x: 760, y: 100, text: 'On a dark window too: 12 × 4 = 48 → ok?', size: 30 },
+    { k: 'circle', x: 930, y: 250, r: 55, color: 'white' }, { k: 'arrow', x1: 1150, y1: 330, x2: 1000, y2: 270, color: 'yellow' },
+    { k: 'text', x: 760, y: 340, text: 'héllo wörld', size: 28 },
+  ] });
+  await overlay.waitForTimeout(2600);
+  assert.ok(await overlay.locator('#ink path').count() > 80);
+  assert.equal(await overlay.locator('.step').count(), 2);
+  await send(overlay, { t: 'predict', box: [620, 640, 150, 40], label: 'Subscribe' });
+  await send(overlay, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'move' });
+  await send(overlay, { t: 'cursor', x: 700, y: 665, ms: 160, act: 'click', label: 'Subscribe' });
+  await overlay.waitForTimeout(500);
+  await overlay.screenshot({ path: path.join(shots, 'web-overlay-ink.png') });
+  await send(overlay, { t: 'erase', id: 'a' });
+  await send(overlay, { t: 'predict', box: null });
+  await overlay.waitForTimeout(300);
+  assert.equal(await overlay.locator('#ink path').count(), 0);
+});
+
+const widgetHtml = `<div class="row between"><div><div class="big">$2,340</div><div class="muted">spent in June</div></div><span class="tag warn">+12% vs May</span></div>
+<div class="bars"><div style="--v:100"><span>Rent</span><i></i><b>$1,200</b></div><div style="--v:42"><span>Food and drink</span><i></i><b>$506</b></div><div style="--v:19"><span>Travel</span><i></i><b>$230</b></div></div>
+<div class="flow"><div class="node">Mic<small>audio</small></div><div class="node on">Core<small>plan</small></div><div class="node">Screen</div></div>
+<div class="row"><button class="primary" id="go" onclick="dive.send({pick:'export'})">Export</button><div class="seg"><button class="on">Month</button><button>Year</button></div></div>`;
+await test('widgets: sized to content, talk back, and close', async () => {
+  await send(overlay, { t: 'widget', id: 'w1', title: 'Spending', html: widgetHtml });
+  await overlay.waitForTimeout(400);
+  const box = await overlay.locator('.widget iframe').boundingBox();
+  assert.ok(box);
+  assert.ok(box.height > 200 && box.height < 500, `height ${box.height}`);
+  await overlay.frameLocator('.widget iframe').locator('#go').click();
+  await overlay.waitForTimeout(100);
+  const messages = await sent(overlay);
+  assert.deepEqual(messages.find((m) => m.msg?.t === 'widget_event')?.msg, { t: 'widget_event', id: 'w1', data: { pick: 'export' } });
+  assert.equal(messages.filter((m) => m.t === 'bounds').at(-1).rects.length, 1);
+  await overlay.screenshot({ path: path.join(shots, 'web-overlay-widget.png') });
+  await send(overlay, { t: 'widget_close', id: 'w1' });
+  assert.equal(await overlay.locator('.widget').count(), 0);
+});
+await test('widgets: no network by any route', async () => {
+  const url = `${base}/leak`;
+  await send(overlay, { t: 'widget', id: 'evil', html: `<img src="${url}-img"><link rel="stylesheet" href="${url}-css"><script src="${url}-js"></script>
+    <form action="${url}-form" id="f"></form><iframe src="${url}-frame"></iframe>
+    <script>fetch('${url}-fetch').catch(()=>{}); try{new WebSocket('${url.replace('http', 'ws')}-ws')}catch{}; navigator.sendBeacon?.('${url}-beacon');
+    try{f.submit()}catch{}; try{open('${url}-open')}catch{}; try{parent.location='${url}-parent'}catch{}; try{top.location='${url}-top'}catch{}
+    dive.send('by itself');
+    addEventListener('click', ()=>dive.send({rtc: typeof RTCPeerConnection, parent: (()=>{try{return parent.document.title}catch{return 'blocked'}})()}), {once:true});
+    setTimeout(()=>{ location.href='${url}-nav'; }, 900);</script>` });
+  await overlay.waitForTimeout(400);
+  assert.ok(!(await sent(overlay)).some((m) => m.msg?.id === 'evil'), 'a widget nobody touched spoke');
+  await overlay.locator('.widget iframe').click({ position: { x: 8, y: 8 } }); // its middle is the blocked frame
+  await overlay.waitForTimeout(1000);
+  assert.deepEqual(hits, []);
+  const event = (await sent(overlay)).find((m) => m.msg?.id === 'evil');
+  assert.deepEqual(event.msg.data, { rtc: 'undefined', parent: 'blocked' });
+  await send(overlay, { t: 'widget_close', id: 'evil' });
+});
+
+await test('ink: a small shape is drawn within a quarter of a second', async () => {
+  const longest = async (id, shapes) => {
+    await send(overlay, { t: 'draw', id, shapes });
+    const ms = await overlay.evaluate(() => Math.max(...document.getAnimations().map((a) => Number(a.effect?.getComputedTiming().endTime))));
+    await send(overlay, { t: 'erase', id });
+    await overlay.waitForTimeout(250);
+    return ms;
+  };
+  const circle = await longest('o', [{ k: 'circle', x: 300, y: 300, r: 30 }]);
+  const cross = await longest('x', [{ k: 'path', d: 'M270 270L330 330' }, { k: 'path', d: 'M330 270L270 330' }]);
+  assert.ok(circle <= 250 && cross <= 250, `circle ${circle} ms, cross ${cross} ms`);
+});
+
+// ---- what the agent says, written by its cursor
+const ANSWER = 'Your battery is at **82%**, about 5 hours left:\n\n- [Chrome](https://example.com), with `18` tabs\n- A *video call*\n\nClose it?';
+const PLAIN = 'Your battery is at 82%, about 5 hours left:\nChrome, with 18 tabs\nA video call\nClose it?';
+const written = () => overlay.evaluate(() => [...document.querySelectorAll('.note .text > div:not([hidden])')].map((l) => [...l.querySelectorAll('span:not([hidden])')].map((w) => w.firstChild?.nodeValue ?? '').join('')).join('\n'));
+const noteBox = () => overlay.locator('.note .bubble').boundingBox();
+const dot = () => overlay.evaluate(() => { const c = /** @type {HTMLElement} */ (document.querySelector('#cursor')); const m = new DOMMatrix(getComputedStyle(c).transform); return c.hidden ? null : [m.e, m.f]; });
+await test('answer: the cursor writes it where the core says, keeps up, and never shows markup', async () => {
+  await send(overlay, { t: 'host', keepout: [[614, 8, 52, 52]] });
+  await send(overlay, { t: 'state', mode: 'thinking' });
+  const sizes = [3, 11, 2, 19, 5, 7, 31, 4];
+  for (let at = 0, i = 0; at < ANSWER.length; at += sizes[i % sizes.length], i++) {
+    await send(overlay, { t: 'say_delta', text: ANSWER.slice(at, at + sizes[i % sizes.length]), start: at === 0, at: [700, 420, 420] });
+    await overlay.waitForTimeout(25);
+    assert.ok(!/[*`[\]]|https/.test(await written()), `markup showing: ${await written()}`);
+  }
+  const [x] = (await dot()) ?? [0];
+  const line = await overlay.evaluate(() => { const w = [...document.querySelectorAll('.note span:not([hidden])')].at(-1)?.getBoundingClientRect(); return w ? [w.left, w.right] : [0, 0]; });
+  assert.ok(x > line[0] - 6 && x < line[1] + 30, `the dot is at ${x}, the last word at ${line}`);
+  await overlay.screenshot({ path: path.join(shots, 'web-note-writing.png') });
+  await overlay.waitForTimeout(500);
+  assert.ok((await written()).includes('Close'), `behind: ${await written()}`);
+  await overlay.locator('.note span').first().evaluate((e) => { e.dataset.mine = '1'; });
+  await send(overlay, { t: 'say', text: ANSWER, tone: 'done' });
+  await overlay.waitForTimeout(500);
+  assert.equal((await written()).replace(/ +$/gm, ''), PLAIN);
+  assert.equal(await overlay.locator('.note span[data-mine]').count(), 1, 'the answer was redrawn');
+  const box = await noteBox();
+  assert.ok(box && Math.abs(box.x - 700) < 2 && Math.abs(box.y - 420) < 2 && box.width <= 420, JSON.stringify(box));
+  await send(overlay, { t: 'state', mode: 'idle' });
+  await overlay.waitForTimeout(1300);
+  assert.equal(await dot(), null, 'the cursor did not go home');
+});
+await test('answer: the same words again change where they stand; the next thing done wipes them', async () => {
+  const before = await noteBox();
+  await send(overlay, { t: 'state', mode: 'thinking' });
+  await overlay.waitForTimeout(400);
+  assert.ok(await overlay.locator('.note').isVisible(), 'the request may be about it');
+  await send(overlay, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 22 });
+  await overlay.waitForTimeout(900);
+  assert.equal(await overlay.locator('.note .text').evaluate((e) => getComputedStyle(e).color), 'rgb(255, 0, 0)');
+  const after = await noteBox();
+  assert.ok(before && after && after.x === before.x && after.y === before.y && after.height > before.height);
+  // The same as it really comes, piece by piece, and much bigger: still there, only wider.
+  await send(overlay, { t: 'say_delta', text: ANSWER.slice(0, 9), start: true, color: 'red', size: 34, at: [40, 500, 440] });
+  await send(overlay, { t: 'say_delta', text: ANSWER.slice(9) });
+  await overlay.waitForTimeout(100);
+  assert.deepEqual(await noteBox(), after, 'it started over');
+  await send(overlay, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 34 });
+  await overlay.waitForTimeout(900);
+  const big = await noteBox();
+  assert.ok(big && big.width > 600 && big.x <= after.x && big.x + big.width <= 1280 && Math.abs(big.y - after.y) < 200, JSON.stringify([after, big]));
+  await send(overlay, { t: 'state', mode: 'idle' });
+  await send(overlay, { t: 'state', mode: 'thinking' });
+  await send(overlay, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'click' });
+  await overlay.waitForTimeout(600);
+  assert.ok(await overlay.locator('.note').isHidden());
+  await send(overlay, { t: 'state', mode: 'idle' });
+});
+await test('answer: whole, plain, without a place: under the bead, then away by itself; a question stays', async () => {
+  await send(overlay, { t: 'say', text: 'Done.', tone: 'done', plain: true, dark: false });
+  await overlay.waitForTimeout(600);
+  const box = await overlay.locator('.note .text').boundingBox();
+  assert.ok(box && box.y > 60 && box.y < 120 && box.x > 400 && box.x < 700, JSON.stringify(box));
+  assert.ok(await overlay.locator('.note .bubble').isHidden());
+  await overlay.waitForTimeout(5400);
+  assert.ok(await overlay.locator('.note').isHidden(), 'never went');
+  await send(overlay, { t: 'say', text: 'Send it? Say yes or no.', tone: 'ask' });
+  await overlay.waitForTimeout(6500);
+  assert.ok(await overlay.locator('.note').isVisible());
+  await send(overlay, { t: 'erase' });
+  await overlay.waitForTimeout(400);
+  assert.ok(await overlay.locator('.note').isHidden());
+});
+await test('answer: a very long one stays on the screen and can be scrolled', async () => {
+  const long = 'Supercalifragilisticexpialidocious_'.repeat(8) + ' and then a very long answer that keeps going '.repeat(90);
+  await send(overlay, { t: 'say', text: long, tone: 'warn', at: [900, 600, 420] });
+  await overlay.waitForTimeout(1600);
+  const box = await noteBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height <= 800 && box.x + box.width <= 1280, JSON.stringify(box));
+  assert.equal((await sent(overlay)).filter((m) => m.t === 'bounds').at(-1).rects.length, 1, 'it takes no clicks, so it can not be scrolled');
+  await send(overlay, { t: 'erase' });
+  await overlay.waitForTimeout(400);
+});
+await test('cursor: a real action always comes before the writing', async () => {
+  await send(overlay, { t: 'state', mode: 'acting' });
+  await send(overlay, { t: 'say_delta', text: 'Working on the first of them, and then on all of the others after that, one by one', start: true, at: [100, 500, 420] });
+  await overlay.waitForTimeout(350);
+  await send(overlay, { t: 'cursor', x: 1000, y: 200, act: 'click', label: 'Save' });
+  await overlay.waitForFunction(() => { const m = new DOMMatrix(getComputedStyle(/** @type {Element} */ (document.querySelector('#cursor'))).transform); return Math.abs(m.e - 1000) < 2 && Math.abs(m.f - 200) < 2; }, null, { timeout: 1000 });
+  await send(overlay, { t: 'erase' });
+  await send(overlay, { t: 'state', mode: 'idle' });
+});
+
+const panel = await open('panel.html', 360, 132);
+await panel.evaluate(() => {
+  document.documentElement.style.background = '#e9e6e3';
+  const w = /** @type {any} */ (window), raf = window.requestAnimationFrame.bind(window);
+  w.frames_asked = 0;
+  window.requestAnimationFrame = (fn) => { w.frames_asked++; return raf(fn); };
+});
+const shot = async (name) => { await panel.waitForTimeout(400); await panel.screenshot({ path: path.join(shots, `web-panel-${name}.png`) }); };
+const mode = () => panel.locator('#orb').getAttribute('data-mode');
+const beadBox = async () => { await panel.waitForTimeout(450); return JSON.stringify(await panel.locator('#orb').boundingBox()); };
+const picture = () => panel.locator('#bead').evaluate((c) => /** @type {HTMLCanvasElement} */ (c).toDataURL());
+const animating = () => panel.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length);
+const frames = () => panel.evaluate(() => /** @type {any} */ (window).frames_asked);
+const messages = async () => (await sent(panel)).map((m) => m.msg || m);
+
+await test('bead: a circle that never moves or grows; its states show inside it, and nothing about the work', async () => {
+  await send(panel, { t: 'host', connected: true });
+  await panel.mouse.move(0, 131);
+  const still = await beadBox(), resting = await picture();
+  const { width, height } = JSON.parse(still);
+  assert.deepEqual([width, height, await panel.locator('#orb').evaluate((e) => getComputedStyle(e).borderRadius)], [52, 52, '50%']);
+  await send(panel, { t: 'state', mode: 'listening' });
+  for (let i = 0; i < 12; i++) { await send(panel, { t: 'level', v: 0.75 }); await panel.waitForTimeout(30); }
+  assert.equal(await mode(), 'listening');
+  const talking = await picture();
+  assert.notEqual(talking, resting, 'nothing moves with the voice');
+  assert.equal(await beadBox(), still);
+  await panel.screenshot({ path: path.join(shots, 'web-panel-listening.png') });
+  for (const m of ['thinking', 'acting']) {
+    await send(panel, { t: 'state', mode: m, task: 'SECRET TASK' });
+    assert.equal(await mode(), 'working');
+  }
+  await send(panel, { t: 'transcript', text: 'SECRET WORDS', final: true });
+  await panel.waitForTimeout(500);
+  const one = await picture();
+  await panel.waitForTimeout(120);
+  assert.notEqual(await picture(), one, 'the work does not show');
+  assert.equal(await beadBox(), still);
+  assert.equal((await panel.locator('body').innerText()).trim(), '');
+  await shot('working');
+  await panel.locator('#orb').click();
+  assert.ok((await messages()).some((m) => m.t === 'stop'));
+  assert.ok(await panel.locator('#ask').isHidden());
+  await send(panel, { t: 'state', mode: 'idle' });
+  await shot('idle');
+});
+await test('bead: idle does nothing at all', async () => {
+  await panel.mouse.move(0, 131);
+  await panel.waitForTimeout(900);
+  const before = await frames();
+  await send(panel, { t: 'level', v: 0.9 });
+  await panel.waitForTimeout(400);
+  assert.equal(await animating(), 0);
+  assert.equal(await frames(), before, 'frames are being requested');
+});
+await test('bead: end of speech brings it to rest', async () => {
+  await send(panel, { t: 'vad', speaking: true });
+  await send(panel, { t: 'state', mode: 'listening' });
+  await send(panel, { t: 'vad', speaking: false });
+  await panel.waitForTimeout(800);
+  assert.equal(await mode(), 'idle');
+});
+await test('bead: a click opens the field; microphone and quit are there', async () => {
+  assert.ok(await panel.locator('#input').isHidden());
+  await panel.locator('#orb').click();
+  await panel.keyboard.type('draw a circle around the save button');
+  await shot('typing');
+  await panel.keyboard.press('Enter');
+  assert.deepEqual((await messages()).find((m) => m.t === 'text'), { t: 'text', text: 'draw a circle around the save button' });
+  assert.ok(await panel.locator('#input').isHidden());
+  await panel.locator('#orb').click();
+  await panel.locator('#mic').click();
+  assert.ok((await messages()).some((m) => m.t === 'mic' && m.on === false));
+  await shot('muted');
+  await panel.keyboard.press('Escape');
+  await panel.locator('#orb').click({ button: 'right' });
+  assert.equal((await messages()).filter((m) => m.t === 'mic').at(-1).on, true);
+  await panel.locator('#orb').click();
+  await panel.locator('#quit').click();
+  await panel.waitForTimeout(400);
+  assert.ok((await messages()).some((m) => m.t === 'quit'));
+});
+
+await test('no page errors', () => assert.deepEqual(errors, []));
+await browser.close();
+server.close();
+console.log(`${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

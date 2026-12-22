@@ -1,0 +1,8 @@
+# The speech venv is stt/.venv (Python 3.12):  uv venv stt/.venv && uv pip install --python stt/.venv/bin/python -r voice/requirements.txt
+# torch is the CPU build (https://download.pytorch.org/whl/cpu); fermion pulls what else it needs.
+fermion-research==0.2.22
+torch==2.16.0
+numpy==2.5.5
+soundfile==0.14.0
+onnxruntime==1.32.0
+pytest==9.2.0

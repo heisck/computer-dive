@@ -1,0 +1,43 @@
+/* Clean glass without the see-through: opaque (any transparency let page text ghost behind answers, and GNOME can't
+   blur a rounded shape), crisp white with a dark twin, a hairline ring, a fine inner highlight, one soft shadow. The blue is only
+   for work in progress and ink. Shared by the panel and the overlay; widgets use kit.css, which repeats these values. */
+:root {
+  --surface: #ffffff;
+  --solid: #ffffff;
+  --ink: #101114;
+  --ink-2: #5b5f69;
+  --ink-3: #8a8e98;
+  --ring: rgba(12, 16, 28, .11);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 -1px 0 rgba(12, 16, 28, .035);
+  --line: rgba(12, 16, 28, .08);
+  --fill: rgba(12, 16, 28, .05);
+  --accent: #2f6bff;
+  --red: #c93a3a;
+  --amber: #a8650a;
+  --shadow: 0 10px 28px -12px rgba(10, 16, 36, .30), 0 2px 8px -4px rgba(10, 16, 36, .14);
+  --font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "Adwaita Sans", sans-serif;
+  color-scheme: light;
+}
+/* The host says which scheme the desktop uses (WebKitGTK doesn't follow GNOME's by itself); elsewhere the media query does. */
+:root[data-theme="dark"] {
+  --surface: #1e1f23;
+  --solid: #1e1f23;
+  --ink: #f2f3f5;
+  --ink-2: #a8acb6;
+  --ink-3: #7c808a;
+  --ring: rgba(255, 255, 255, .18);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .07);
+  --line: rgba(255, 255, 255, .09);
+  --fill: rgba(255, 255, 255, .08);
+  --accent: #7ba4ff;
+  --red: #ff8a80;
+  --amber: #f0b866;
+  --shadow: 0 14px 34px -12px rgba(0, 0, 0, .65), 0 0 0 1px rgba(0, 0, 0, .35);
+  color-scheme: dark;
+}
+.glass { background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--sheen), var(--shadow); }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: transparent; color: var(--ink); font-family: var(--font); overflow: hidden; }
+body { -webkit-user-select: none; user-select: none; cursor: default; -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+button, input { font: inherit; color: inherit; }

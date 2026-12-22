@@ -1,0 +1,38 @@
+/* The bead, and nothing else until it is clicked: then a text field opens beside it. */
+#dock { position: fixed; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#dock > * { pointer-events: auto; }
+#dock[data-v="top"] { top: 8px; }
+#dock[data-v="bottom"] { bottom: 10px; flex-direction: column-reverse; }
+#dock[data-h="right"] { right: 12px; align-items: flex-end; }
+#dock[data-h="left"] { left: 12px; align-items: flex-start; }
+#dock[data-h="center"] { left: 0; right: 0; }
+
+button { border: 0; background: none; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+#orb { flex: none; width: 52px; height: 52px; border-radius: 50%; box-shadow: var(--shadow); transition: transform .22s cubic-bezier(.2, 1.5, .4, 1); }
+#orb:hover { transform: scale(1.05); }
+#orb:active { transform: scale(.93); transition-duration: .07s; }
+#bead { display: block; border-radius: 50%; }
+#orb.arrive { animation: arrive .42s cubic-bezier(.2, 1.35, .35, 1); }
+@keyframes arrive { from { opacity: 0; transform: translateY(var(--from, -34px)) scale(.4); } 45% { opacity: 1; } }
+#dock[data-v="bottom"] #orb { --from: 34px; }
+#orb.leave { animation: leave .2s ease-in forwards; }
+@keyframes leave { to { opacity: 0; transform: translateY(var(--from, -34px)) scale(.4); } }
+#orb.dragging { cursor: grabbing; transform: scale(1.08); }
+
+#ask { display: flex; align-items: center; gap: 2px; width: 336px; max-width: calc(100vw - 24px); padding: 5px; border-radius: 23px; animation: unfold .24s cubic-bezier(.2, 1.25, .35, 1); transform-origin: 50% -34px; }
+#dock[data-v="bottom"] #ask { transform-origin: 50% calc(100% + 34px); }
+#dock[data-h="left"] #ask { transform-origin: 26px -34px; }
+#dock[data-h="right"] #ask { transform-origin: calc(100% - 26px) -34px; }
+@keyframes unfold { from { opacity: 0; transform: scale(.25, .4); } }
+#mic, #quit { flex: none; width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; }
+#mic:hover, #quit:hover { background: var(--fill); }
+#ask svg { width: 20px; height: 20px; fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; }
+#mic .slash { display: none; }
+#mic[aria-pressed="false"] .slash { display: inline; }
+#mic[aria-pressed="false"] svg { stroke: var(--red); }
+#input { flex: 1; min-width: 0; height: 36px; border: 0; outline: none; background: none; padding: 0 6px; font-size: 14px; caret-color: var(--accent); -webkit-user-select: text; user-select: text; }
+#input::placeholder { color: var(--ink-3); }
+
+@media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }

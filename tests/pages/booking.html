@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>Book a table — The Lantern</title>
+<style>body{font:16px sans-serif;margin:24px}label{display:block;margin:6px}textarea{width:420px;height:48px}</style>
+<h1>Book a table at The Lantern</h1>
+<form id=f>
+<label>Your name <input name=who aria-label="Your name"></label>
+<label>Date <input type=date name=date></label>
+<label>Time <select name=time><option value="">Choose a time</option><option>17:00</option><option>17:30</option><option>18:00</option><option>18:30</option><option>19:00</option><option>19:30</option><option>20:00</option><option>20:30</option></select></label>
+<label>Guests <select name=guests><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></label>
+<fieldset><legend>Seating</legend><label><input type=radio name=seat value=Indoor checked> Indoor</label><label><input type=radio name=seat value=Outdoor> Outdoor</label></fieldset>
+<label><input type=checkbox name=news checked> Send me the newsletter</label>
+<label>Special requests <textarea name=notes placeholder="Anything we should know?"></textarea></label>
+<button>Book table</button>
+</form>
+<p id=done></p>
+<script src="log.js"></script>
+<script>f.onsubmit = (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(f)); d.news = f.news.checked; tell("booked", "", { form: d }); done.textContent = `Booking confirmed for ${d.who}, ${d.guests} guests, ${d.date} at ${d.time}, ${d.seat}.`; };</script>

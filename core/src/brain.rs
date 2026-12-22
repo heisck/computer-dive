@@ -1,0 +1,923 @@
+//! The model: one warm engine (an AI CLI, or a server) that keeps the conversation. Actions start while it is still writing them.
+use crate::app::{App, Out};
+use crate::engine::{self, Cmd, Engine, Msg};
+use crate::live::{Code, Done, Live};
+use crate::prompt;
+use crate::settings::Choice;
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::sync::{mpsc, watch};
+
+/// One program: fed by the token stream, finished when its actions are.
+struct Run {
+    feed: mpsc::UnboundedSender<Value>,
+    parser: Mutex<Code>,
+    so_far: Arc<Done>,
+    done: watch::Receiver<Option<Value>>,
+}
+
+#[derive(Default)]
+struct Turn {
+    asked: Option<Instant>,
+    first_act: Option<f64>,
+    acts: Vec<Value>,
+    text: String,
+    /// How much of `text` the user has been shown.
+    shown: usize,
+    ok: bool,
+    /// Messages from the user that went into it, and whether the last one was a finished sentence.
+    asks: u32,
+    /// The program itself ended it.
+    over: bool,
+    /// Times the model was asked.
+    steps: u32,
+    /// How many of the messages it had when it was last asked.
+    heard: u32,
+    /// Something new from the user came with this step, so its words may be the answer.
+    new: bool,
+    whole: bool,
+    /// Something other than `act` was part of it, which a replay couldn't repeat.
+    mixed: bool,
+    /// The page it started on.
+    page: String,
+}
+
+pub struct Brain {
+    app: Arc<App>,
+    pub choice: Choice,
+    token: String,
+    engine: Mutex<Option<Engine>>,
+    runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// Keeps parallel `act` calls in the order they were written.
+    order: Arc<tokio::sync::Mutex<()>>,
+    turn: Mutex<Turn>,
+    pub busy: watch::Sender<bool>,
+    notes: Mutex<Vec<String>>,
+    /// The same, for what quotes pages and apps, whose words must not pass for the user's.
+    done: Mutex<Vec<String>>,
+    history: Mutex<Vec<(String, String)>>,
+    /// How much of it was said before the last rule about listening was taken back.
+    ruled: AtomicUsize,
+    generation: AtomicU64,
+    context: AtomicU64,
+    halting: AtomicBool,
+    /// The model has the current request (before that, only we are busy with it).
+    sent: AtomicBool,
+    /// Something was said to it while a turn was running.
+    added: AtomicBool,
+    /// The engine is running.
+    alive: AtomicBool,
+    /// The user said more while an action was running: the model should hear it now, not after the page has come to rest.
+    more: tokio::sync::Notify,
+    /// Runs the model's programs.
+    live: std::sync::OnceLock<Live>,
+    /// The last program ended the job itself, so the engine needn't ask the model again.
+    over: Arc<AtomicBool>,
+    /// Programs that go on by themselves while the model listens to the user.
+    going: Mutex<Vec<Arc<Run>>>,
+    /// How many programs are running now, and the sounds one of them has yet to see to.
+    programs: AtomicUsize,
+    sounds: Mutex<Vec<String>>,
+    pub snap: tokio::sync::Notify,
+    /// The model has something to answer.
+    open: AtomicBool,
+    pub log: tokio::sync::broadcast::Sender<Value>,
+}
+
+/// Longest conversation kept before a fresh one starts with a summary; long contexts answer more slowly.
+const ROTATE_AT: u64 = 60_000;
+
+impl Brain {
+    pub fn new(app: Arc<App>, choice: Choice, token: String) -> Arc<Brain> {
+        Arc::new(Brain {
+            app,
+            choice,
+            token,
+            engine: Default::default(),
+            runs: Default::default(),
+            order: Default::default(),
+            turn: Default::default(),
+            busy: watch::channel(false).0,
+            notes: Default::default(),
+            done: Default::default(),
+            history: Default::default(),
+            ruled: Default::default(),
+            generation: AtomicU64::new(0),
+            context: AtomicU64::new(0),
+            halting: Default::default(),
+            sent: Default::default(),
+            added: Default::default(),
+            alive: Default::default(),
+            more: Default::default(),
+            live: Default::default(),
+            over: Default::default(),
+            going: Default::default(),
+            programs: Default::default(),
+            sounds: Default::default(),
+            snap: Default::default(),
+            open: AtomicBool::new(false),
+            log: tokio::sync::broadcast::channel(256).0,
+        })
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Result<()> {
+        let n = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.runs.lock().unwrap().clear();
+        self.going.lock().unwrap().clear();
+        // The old one goes first.
+        *self.engine.lock().unwrap() = None;
+        self.alive.store(false, Ordering::SeqCst);
+        let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system: prompt::system(), token: Some(self.token.clone()), over: self.over.clone() }).await?;
+        *self.engine.lock().unwrap() = Some(engine);
+        self.alive.store(true, Ordering::SeqCst);
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut why = "The AI stopped".to_string();
+            while let Some(m) = out.recv().await {
+                match m {
+                    Msg::Event(m) => me.event(&m).await,
+                    Msg::Call { name, args, id, reply } => {
+                        let me = me.clone();
+                        tokio::spawn(async move {
+                            let _ = reply.send(me.call("lead", &name, &args, &id).await);
+                        });
+                    }
+                    Msg::Gone(w) => why = w,
+                }
+            }
+            if me.generation.load(Ordering::SeqCst) == n {
+                me.alive.store(false, Ordering::SeqCst);
+                if me.busy.send_replace(false) {
+                    me.app.show(json!({"t": "state", "mode": "idle"}));
+                    me.app.say(&why, "warn", &Value::Null);
+                    let _ = me.log.send(json!({"t": "turn", "reply": "", "acts": [], "ok": false, "halted": false, "error": why}));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn write(&self, c: Cmd) -> Result<()> {
+        let g = self.engine.lock().unwrap();
+        let Some(e) = g.as_ref() else { bail!("the AI is not running") };
+        if matches!(c, Cmd::User(_)) {
+            self.open.store(true, Ordering::SeqCst);
+        }
+        e.send(c)
+    }
+
+    /// Fills the prompt cache and opens the connection, so the user's first request isn't the slow one.
+    pub async fn warm(&self) -> Result<()> {
+        self.busy.send_replace(true);
+        self.sent.store(true, Ordering::SeqCst);
+        self.write(Cmd::User("Starting up. Reply with just `-`.".into()))?;
+        let mut b = self.busy.subscribe();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(25), b.wait_for(|x| !x)).await;
+        Ok(())
+    }
+
+    /// Something for the model to know with the next request, in our own words.
+    fn note(&self, n: String) {
+        self.notes.lock().unwrap().push(n);
+    }
+
+    /// Something that already happened without the model, told to it with the next request.
+    pub fn did(&self, n: String) {
+        self.done.lock().unwrap().push(n);
+    }
+
+    pub fn working(&self) -> bool {
+        *self.busy.borrow()
+    }
+
+    /// Whether a program is running, also one the model knows nothing of any more: after a sound, or when the model failed.
+    pub fn acting(&self) -> bool {
+        self.programs.load(Ordering::SeqCst) > 0
+    }
+
+    /// What we are in the middle of, or just did with the user, in their words.
+    pub fn doing(&self) -> String {
+        let h = self.history.lock().unwrap();
+        let Some((ask, reply)) = h.last() else { return String::new() };
+        let before = h.iter().skip(self.ruled.load(Ordering::Relaxed)).rev().nth(1).map(|x| format!("{}; then ", x.0)).unwrap_or_default();
+        if self.working() || self.acting() { format!("{before}{ask}") } else { format!("nothing; just finished: {before}{ask}{}", if matches!(reply.as_str(), "" | "-") { String::new() } else { format!(" → {reply}") }) }
+    }
+
+    /// `unfinished` = the user is still talking.
+    pub async fn ask(self: &Arc<Self>, text: &str, unfinished: bool) -> Result<()> {
+        let t0 = Instant::now();
+        // Not the user's words but ours about something that happened.
+        let ours = text.starts_with('(');
+        if self.halting.load(Ordering::SeqCst) {
+            // Halted work ends within a few milliseconds; what comes next starts clean, with a fresh screen.
+            let mut busy = self.busy.subscribe();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), busy.wait_for(|b| !b)).await;
+            if self.added.swap(false, Ordering::SeqCst) {
+                // The CLI may still open a turn for what was added before the halt, and that one is halted too.
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), busy.wait_for(|b| !b)).await;
+            }
+            self.halting.store(false, Ordering::SeqCst);
+            self.note("the user halted what you were doing; don't report on it, and if this message asks for nothing new, reply with just `-`".into());
+        }
+        let epoch = self.app.epoch.load(Ordering::SeqCst);
+        let running = self.working();
+        let died = self.generation.load(Ordering::SeqCst) > 0 && !self.alive.load(Ordering::SeqCst);
+        if died || !running && self.context.load(Ordering::Relaxed) > ROTATE_AT {
+            self.rotate().await?;
+        }
+        let mut msg = String::new();
+        let notes = std::mem::take(&mut *self.notes.lock().unwrap());
+        if !notes.is_empty() {
+            msg += &format!("({})\n", notes.join("; "));
+        }
+        let done = std::mem::take(&mut *self.done.lock().unwrap());
+        if !done.is_empty() {
+            msg += &format!("<done>\n{}\n</done>\n", prompt::outside(&done.join("\n")));
+        }
+        msg += text;
+        if unfinished {
+            msg += " …";
+        }
+        // Mid-task the model already has a fresh screen from its last action, unless it left its program to it.
+        if running && !self.open.load(Ordering::SeqCst) {
+            let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+            msg += &format!("\n\n(Your program is still running.)\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+        }
+        if !running {
+            // Said during a turn that ended without another action: nothing left to hurry.
+            let _ = futures_util::FutureExt::now_or_never(self.more.notified());
+            crate::trace("looking");
+            self.sent.store(false, Ordering::SeqCst);
+            self.added.store(false, Ordering::SeqCst);
+            self.busy.send_replace(true);
+            self.app.show(json!({"t": "state", "mode": "thinking"}));
+            self.app.watch_screen();
+            let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+            let this = if ours { String::new() } else { self.app.pointed().await };
+            if !this.is_empty() {
+                screen += &format!("\n({this})");
+            }
+            msg += &format!("\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+            *self.turn.lock().unwrap() = Turn { asked: Some(t0), ok: true, page: self.app.page(), ..Default::default() };
+            if self.app.epoch.load(Ordering::SeqCst) != epoch {
+                // Halted before the model heard of it.
+                *self.notes.lock().unwrap() = notes;
+                *self.done.lock().unwrap() = done;
+                let _ = self.log.send(json!({"t": "turn", "ask": text, "reply": "", "acts": [], "ok": false, "halted": true}));
+                self.busy.send_replace(false);
+                self.app.show(json!({"t": "state", "mode": "idle"}));
+                return Ok(());
+            }
+        }
+        {
+            let mut t = self.turn.lock().unwrap();
+            t.asks += 1;
+            self.going.lock().unwrap().iter().for_each(|r| r.so_far.asks.store(t.asks, Ordering::Relaxed));
+            t.whole = !unfinished;
+            t.mixed |= ours;
+        }
+        if !ours {
+            self.history.lock().unwrap().push((text.into(), String::new()));
+        }
+        crate::trace(&format!("asked: {text}"));
+        self.sent.store(true, Ordering::SeqCst);
+        let r = self.write(Cmd::User(msg));
+        if running {
+            self.added.store(true, Ordering::SeqCst);
+            self.more.notify_one();
+        }
+        if r.is_err() {
+            self.busy.send_replace(false);
+        }
+        r
+    }
+
+    async fn rotate(self: &Arc<Self>) -> Result<()> {
+        let recap: Vec<String> = {
+            let h = self.history.lock().unwrap();
+            h.iter().rev().take(8).rev().map(|(q, a)| format!("- \"{q}\"{}", if a.is_empty() { String::new() } else { format!(" → {a}") })).collect()
+        };
+        self.start().await?;
+        self.context.store(0, Ordering::Relaxed);
+        self.did(format!("earlier in this conversation: {}", recap.join(" ")));
+        Ok(())
+    }
+
+    pub async fn interrupt(&self) {
+        let told = self.working() && self.sent.load(Ordering::SeqCst) && self.open.load(Ordering::SeqCst);
+        if told {
+            // First, so that nothing the model still writes gets started.
+            self.halting.store(true, Ordering::SeqCst);
+        }
+        self.app.stop();
+        self.runs.lock().unwrap().clear();
+        if told {
+            self.cancel().await;
+        }
+    }
+
+    async fn cancel(&self) {
+        let _ = self.write(Cmd::Interrupt);
+    }
+
+    async fn event(self: &Arc<Self>, m: &Value) {
+        if m["type"] != "stream_event" {
+            crate::trace(&format!("cli {} {}{}", m["type"], m["message"]["content"], m["result"]));
+        } else if matches!(m["event"]["type"].as_str(), Some("message_start" | "content_block_start" | "content_block_stop" | "message_stop")) {
+            crate::trace(&format!("cli {} {}", m["event"]["type"], m["event"]["content_block"]["type"]));
+        }
+        match m["type"].as_str().unwrap_or_default() {
+            // Something added just as a turn ended gets a turn of its own from the CLI.
+            "system" if m["subtype"] == "init" && self.working() => self.open.store(true, Ordering::SeqCst),
+            "system" if m["subtype"] == "init" => {
+                self.open.store(true, Ordering::SeqCst);
+                self.sent.store(true, Ordering::SeqCst);
+                *self.turn.lock().unwrap() = Turn { asked: Some(Instant::now()), ok: true, page: self.app.page(), ..Default::default() };
+                self.busy.send_replace(true);
+                if self.halting.load(Ordering::SeqCst) {
+                    self.cancel().await;
+                } else {
+                    self.app.show(json!({"t": "state", "mode": "thinking"}));
+                }
+            }
+            "stream_event" => {
+                let e = &m["event"];
+                match e["type"].as_str().unwrap_or_default() {
+                    "content_block_start" if e["content_block"]["type"] == "tool_use" => {
+                        let b = &e["content_block"];
+                        let name = b["name"].as_str().unwrap_or_default();
+                        if name.rsplit("__").next() == Some("go") {
+                            // Words followed by more work were about the work, which isn't for them to read.
+                            let talk = {
+                                let mut t = self.turn.lock().unwrap();
+                                !t.new && std::mem::take(&mut t.shown) > 0
+                            };
+                            if talk {
+                                self.app.unsay();
+                            }
+                            let r = self.begin();
+                            let mut g = self.runs.lock().unwrap();
+                            g.insert(b["id"].as_str().unwrap_or_default().into(), r.clone());
+                            g.insert(format!("#{}", e["index"]), r);
+                        }
+                    }
+                    "content_block_delta" => match e["delta"]["type"].as_str().unwrap_or_default() {
+                        "input_json_delta" => {
+                            let r = self.runs.lock().unwrap().get(&format!("#{}", e["index"])).cloned();
+                            if let Some(r) = r {
+                                let piece = e["delta"]["partial_json"].as_str().unwrap_or_default();
+                                let mut c = r.parser.lock().unwrap();
+                                for s in c.feed(piece) {
+                                    let _ = r.feed.send(json!({"code": s}));
+                                }
+                                if let Some(a) = c.writing() {
+                                    let _ = r.feed.send(json!({"partial": a}));
+                                }
+                            }
+                        }
+                        "text_delta" => {
+                            let mut t = self.turn.lock().unwrap();
+                            t.text += e["delta"]["text"].as_str().unwrap_or_default();
+                            // A lone `-` means "nothing to say", so wait for the second character.
+                            if t.text.trim().len() > 1 {
+                                self.app.say_more(&t.text[t.shown..], t.shown == 0, &Value::Null);
+                                t.shown = t.text.len();
+                            }
+                        }
+                        _ => {}
+                    },
+                    "content_block_stop" => {
+                        if let Some(r) = self.runs.lock().unwrap().remove(&format!("#{}", e["index"])) {
+                            let rest = r.parser.lock().unwrap().rest().unwrap_or_default();
+                            let _ = r.feed.send(json!({"code": rest, "last": true}));
+                            let _ = r.feed.send(Value::Null);
+                        }
+                    }
+                    "message_start" => {
+                        // The answers to everything the last message asked for are in, so what is left of it was cut off.
+                        self.runs.lock().unwrap().clear();
+                        {
+                            let mut t = self.turn.lock().unwrap();
+                            t.text.clear();
+                            t.shown = 0;
+                            t.steps += 1;
+                            t.new = t.steps > 1 && t.asks > t.heard;
+                            t.heard = t.asks;
+                        }
+                        let u = &e["message"]["usage"];
+                        let n: u64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
+                        self.context.store(n, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+            "result" => {
+                // An action cut off while it was being written never gets its end, and would hold up every later one.
+                self.runs.lock().unwrap().clear();
+                self.open.store(false, Ordering::SeqCst);
+                let halted = self.halting.load(Ordering::SeqCst);
+                if halted || m["is_error"] == true {
+                    self.going.lock().unwrap().drain(..).for_each(|r| r.so_far.end());
+                }
+                if self.going.lock().unwrap().is_empty() {
+                    self.finish(m, halted);
+                    return;
+                }
+                // It has heard the user and leaves its program to it.
+                let text = {
+                    let mut t = self.turn.lock().unwrap();
+                    t.shown = 0;
+                    std::mem::take(&mut t.text)
+                };
+                let text = text.trim().trim_matches('`');
+                if !text.is_empty() && text != "-" {
+                    self.app.say(text, "done", &Value::Null);
+                }
+                self.app.show(json!({"t": "state", "mode": "acting"}));
+                tokio::spawn(self.clone().see_out(m.clone(), self.now()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Waits for the programs the model left running, then ends the turn, or tells the model how they went.
+    async fn see_out(self: Arc<Self>, m: Value, epoch: u64) {
+        let Some(last) = self.going.lock().unwrap().last().cloned() else { return };
+        let _ = last.done.clone().wait_for(|v| v.is_some()).await;
+        let runs = {
+            let mut g = self.going.lock().unwrap();
+            // The model is at it again, or has started more: whoever comes last sees to it.
+            if self.open.load(Ordering::SeqCst) || !g.last().is_some_and(|r| Arc::ptr_eq(r, &last)) {
+                return;
+            }
+            std::mem::take(&mut *g)
+        };
+        if self.moved_on(epoch) {
+            return self.finish(&m, true);
+        }
+        let (log, failed) = ended(&runs);
+        let r = last.done.borrow().clone().unwrap_or_default();
+        if r["over"] == true && !failed {
+            self.turn.lock().unwrap().over = true;
+            return self.finish(&m, false);
+        }
+        self.app.settle().await;
+        let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+        if self.moved_on(epoch) {
+            return self.finish(&m, true);
+        }
+        let picture = if r["picture"].is_null() { "" } else { " For the picture, take it again." };
+        let _ = self.write(Cmd::User(format!("(Your program has ended.{picture})\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+    }
+
+    /// The turn is over.
+    fn finish(self: &Arc<Self>, m: &Value, halted: bool) {
+        let t = std::mem::take(&mut *self.turn.lock().unwrap());
+        self.busy.send_replace(false);
+        let text = t.text.trim().trim_matches('`').to_string();
+        if let Some(h) = self.history.lock().unwrap().last_mut() {
+            h.1 = text.chars().take(200).collect();
+        }
+        if !text.is_empty() && text != "-" {
+            self.app.say(&text, "done", &Value::Null);
+        } else if m["is_error"] == true && !halted {
+            let why: String = m["result"].as_str().or(m["subtype"].as_str()).unwrap_or("no reason given").chars().take(160).collect();
+            self.app.say(&format!("The AI didn't answer: {why}"), "warn", &Value::Null);
+        }
+        self.app.show(json!({"t": "state", "mode": "idle"}));
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if let Some(d) = me.app.desk.as_ref().filter(|_| !me.working()) {
+                d.rest().await;
+            }
+        });
+        let ask = self.history.lock().unwrap().last().map(|h| h.0.clone()).unwrap_or_default();
+        let ms = t.asked.map(|a| a.elapsed().as_secs_f64() * 1000.0);
+        // Pieces of a sentence and changes of mind don't show which words led to which step.
+        // Neither does a replay run commands, draw, or give an answer.
+        let lesson = t.ok && !halted && t.asks == 1 && t.whole && !t.mixed && matches!(text.as_str(), "" | "-") && m["is_error"] != true && !self.history.lock().unwrap().is_empty();
+        if lesson {
+            crate::skills::learn(&ask, &t.acts, &t.page);
+        }
+        if t.over && !halted {
+            tokio::spawn(self.clone().aftermath(ask.clone(), t.acts.clone()));
+        }
+        let _ = self.log.send(json!({"t": "turn", "ask": ask, "reply": text, "first_act_ms": t.first_act.map(f64::round), "done_ms": ms.map(f64::round), "acts": t.acts, "ok": t.ok, "halted": halted, "steps": t.steps, "wrote": m["usage"]["output_tokens"], "context": self.context.load(Ordering::Relaxed), "error": if m["is_error"] == true { m["result"].clone() } else { Value::Null }}));
+    }
+
+    /// Carries out one action and notes it. `had`: how much of its text went in while it was being written.
+    async fn step(&self, a: &Value, had: usize, epoch: u64) -> Result<String> {
+        let r = if a["do"] == "type" && had > 0 {
+            let mut rest = a.clone();
+            rest["text"] = a["text"].as_str().and_then(|t| t.get(had..)).unwrap_or_default().into();
+            rest["append"] = true.into();
+            self.app.act(&rest, epoch).await
+        } else {
+            self.app.act(a, epoch).await
+        };
+        let mut t = self.turn.lock().unwrap();
+        let at = t.asked.map_or(0, |x| x.elapsed().as_millis() as u64);
+        t.ok &= r.is_ok();
+        t.acts.push(match &r {
+            Ok(r) => {
+                let mut x = json!({"a": a, "r": r, "ms": at});
+                if self.app.vague.swap(false, Ordering::Relaxed) {
+                    x["vague"] = true.into();
+                }
+                x
+            }
+            Err(e) => json!({"a": a, "failed": format!("{e:#}"), "ms": at}),
+        });
+        r
+    }
+
+    /// A program that ended the job didn't wait to see what came of it. What the page calls out right after, the model hears.
+    fn aftermath(self: Arc<Self>, ask: String, acts: Vec<Value>) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let epoch = self.now();
+            for _ in 0..12 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if self.working() || self.moved_on(epoch) {
+                    return;
+                }
+                let news = self.app.news().await;
+                if !news.is_empty() && !self.working() {
+                    crate::skills::forget(&ask, &acts);
+                    self.did(format!("right after that, the page said: \"{}\"", news.join("\"; \"")));
+                    let _ = self.ask("(That is not from me. Put it right if it means something went wrong; if not, reply with just `-`.)", false).await;
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Whether the work of `epoch` has been stopped.
+    pub fn moved_on(&self, epoch: u64) -> bool {
+        self.app.epoch.load(Ordering::SeqCst) != epoch
+    }
+
+    /// Starts a program: its statements run in order as they are written, and the first error ends it.
+    fn begin(self: &Arc<Self>) -> Arc<Run> {
+        self.over.store(false, Ordering::SeqCst);
+        self.start_program(self.now(), Done::default())
+    }
+
+    fn start_program(self: &Arc<Self>, epoch: u64, d: Done) -> Arc<Run> {
+        let (feed, mut rx) = mpsc::unbounded_channel::<Value>();
+        let (tx, done) = watch::channel(None);
+        let (me, d) = (self.clone(), Arc::new(d));
+        d.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
+        let so_far = d.clone();
+        tokio::spawn(async move {
+            let first = me.fed(&mut rx, epoch).await;
+            if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| c.trim_start().starts_with("cancel(")) {
+                me.going.lock().unwrap().iter().for_each(|r| r.so_far.end());
+            }
+            let order = me.order.clone();
+            let turn = order.lock().await;
+            me.programs.fetch_add(1, Ordering::SeqCst);
+            let live = me.live.get_or_init(Live::start);
+            let (mut failed, mut prose, mut held, mut next) = (false, None, String::new(), first);
+            while let Some(a) = next.take() {
+                if failed || d.quit.load(Ordering::Relaxed) {
+                    next = me.fed(&mut rx, epoch).await;
+                    continue;
+                }
+                me.app.show(json!({"t": "state", "mode": "acting"}));
+                let r = if a["partial"].is_object() && !held.is_empty() {
+                    // Part of a longer statement, such as an `if`, which may decide against it.
+                    Ok(true)
+                } else if a["partial"].is_object() {
+                    let mut given = *d.given.lock().unwrap();
+                    let r = me.give(&a["partial"], &mut given, &mut prose, epoch).await;
+                    *d.given.lock().unwrap() = given;
+                    if given > 0 {
+                        me.began();
+                    }
+                    r.map(|_| true).map_err(|e| format!("{e:#}"))
+                } else {
+                    prose = None;
+                    held += a["code"].as_str().unwrap_or_default();
+                    live.run(held.clone(), a["last"] == true, epoch, me.clone(), d.clone()).await
+                };
+                match r {
+                    Ok(true) if a["partial"].is_null() => held.clear(),
+                    Ok(_) => {}
+                    Err(e) => {
+                        failed = true;
+                        d.end_with(if d.quit.load(Ordering::Relaxed) { "ended by `cancel`".into() } else { format!("FAILED {e}; nothing after it was run") });
+                    }
+                }
+                next = me.fed(&mut rx, epoch).await;
+            }
+            if me.moved_on(epoch) {
+                failed = true;
+                d.end_with("stopped by the user".into());
+            }
+            if d.read.load(Ordering::Relaxed) && !d.aside {
+                me.turn.lock().unwrap().mixed = true;
+            }
+            let picture = d.picture.lock().unwrap().map(|p| json!(p.map_or(json!([]), |a| json!(a)))).unwrap_or_default();
+            let log = folded(&d.log.lock().unwrap());
+            // More was said meanwhile: that has to be answered, with a fresh look at the screen.
+            let over = !failed && picture.is_null() && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
+            let _ = tx.send(Some(json!({"log": log, "failed": failed, "picture": picture, "over": over})));
+            me.programs.fetch_sub(1, Ordering::SeqCst);
+            drop(turn);
+            // Sounds that came too late for it to see to.
+            for s in std::mem::take(&mut *me.sounds.lock().unwrap()) {
+                me.heard(s);
+            }
+        });
+        Arc::new(Run { feed, parser: Default::default(), so_far, done })
+    }
+
+    /// A sound a program waits for: what it is to do then runs without the model, in the middle of a program that is waiting.
+    pub fn heard(self: &Arc<Self>, sound: String) {
+        if self.acting() {
+            self.sounds.lock().unwrap().push(sound);
+            self.snap.notify_one();
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let run = me.start_program(me.app.epoch.load(Ordering::SeqCst), Done { aside: true, ..Default::default() });
+            let _ = run.feed.send(json!({"code": format!("__heard({})", json!(sound)), "last": true}));
+            let _ = run.feed.send(Value::Null);
+            let r = run.done.clone().wait_for(|v| v.is_some()).await.map(|v| v.clone().unwrap_or_default()).unwrap_or_default();
+            me.seen_to(&sound, r["log"].as_str().unwrap_or_default(), r["failed"] == true);
+            if !me.working() {
+                me.app.show(json!({"t": "state", "mode": "idle"}));
+            }
+        });
+    }
+
+    pub fn next_sound(&self) -> Option<String> {
+        let mut s = self.sounds.lock().unwrap();
+        (!s.is_empty()).then(|| s.remove(0))
+    }
+
+    /// What was to be done after a sound is done, or failed.
+    pub fn seen_to(&self, sound: &str, log: &str, failed: bool) {
+        let _ = self.log.send(json!({"t": "sound", "sound": sound, "did": log, "failed": failed}));
+        if failed && !log.contains("stopped by the user") {
+            let why = log.lines().last().unwrap_or_default().trim_start_matches("FAILED ").trim_end_matches("; nothing after it was run");
+            self.app.say(&format!("After the {sound}: {why}"), "warn", &Value::Null);
+        }
+    }
+
+    /// What a program asks of the computer.
+    pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
+        if self.moved_on(epoch) {
+            bail!("stopped by the user");
+        }
+        if d.quit.load(Ordering::Relaxed) {
+            bail!("ended");
+        }
+        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over") {
+            self.began();
+        }
+        if !matches!(what, "act" | "log" | "over") {
+            d.read.store(true, Ordering::Relaxed);
+        }
+        // What a guessed wait waits for: the last thing it did to the page or app, if nothing else came between.
+        let acted = if matches!(what, "log" | "picture") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
+        Ok(match what {
+            "act" => {
+                let had = std::mem::take(&mut *d.given.lock().unwrap());
+                let r = if d.aside { self.app.act(&a, epoch).await? } else { self.step(&a, had, epoch).await? };
+                d.add(r.clone());
+                r.into()
+            }
+            "read" => {
+                let r = self.app.act(&json!({"do": "read", "text": a["on"]}), epoch).await?;
+                r.trim_start_matches("<page>\n").trim_end_matches("\n</page>").into()
+            }
+            "see" => match if a["all"] == true && a["window"].is_null() { self.app.every().await? } else { None } {
+                Some(all) => all,
+                None => self.app.look_at("program", true, 400, a["window"].as_str()).await?.into(),
+            },
+            "page" => {
+                self.app.act(&json!({"do": "script", "text": a["code"], "ms": 30_000}), epoch).await?;
+                self.app.returned()
+            }
+            "run" => {
+                let r = tokio::select! {
+                    r = self.app.run(a["command"].as_str().unwrap_or_default()) => r?,
+                    _ = d.ended() => bail!("ended"),
+                };
+                match r.strip_prefix("exit 0\n") {
+                    Some(t) => t.trim_end().into(),
+                    None => bail!("{r}"),
+                }
+            }
+            "over" => {
+                d.over.store(true, Ordering::Relaxed);
+                Value::Null
+            }
+            "log" => {
+                d.add(a["text"].as_str().unwrap_or_default().chars().take(6000).collect());
+                Value::Null
+            }
+            "picture" => {
+                *d.picture.lock().unwrap() = Some(area(&a["area"]));
+                Value::Null
+            }
+            "draw" => {
+                let h = &a["o"];
+                self.app.erase_same(h);
+                let id = self.app.drawing_id(h);
+                for s in a["shapes"].as_array().into_iter().flatten() {
+                    self.app.stroke(&id, s.clone(), &h["ttl"]).await?;
+                }
+                id.into()
+            }
+            "erase" => {
+                self.app.erase(a["id"].as_str());
+                Value::Null
+            }
+            "widget" => {
+                let mut v = a;
+                v["t"] = if v["html"].is_null() { "widget_close" } else { "widget" }.into();
+                self.app.show(v);
+                Value::Null
+            }
+            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32).await?.into(),
+            "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
+            "listen" => {
+                let rule = a["rule"].as_str().unwrap_or_default().trim().to_string();
+                write_private(&crate::paths::data().join("listen.txt"), &rule)?;
+                if rule.is_empty() {
+                    // Else the listener goes on expecting what they had to say first.
+                    self.ruled.store(self.history.lock().unwrap().len().saturating_sub(1), Ordering::Relaxed);
+                }
+                *self.app.rule.lock().unwrap() = rule;
+                Value::Null
+            }
+            "sleep" => {
+                let stop = self.app.stopped.notified();
+                tokio::select! {
+                    _ = self.app.pause(std::time::Duration::from_millis(a["ms"].as_u64().unwrap_or(0).min(60_000)), acted.filter(|_| a["rest"] == true)) => {}
+                    _ = stop => bail!("stopped by the user"),
+                    _ = d.ended() => bail!("ended"),
+                }
+                Value::Null
+            }
+            _ => bail!("there is no {what}"),
+        })
+    }
+
+    /// Shows or types what there is so far of a text the model is still writing.
+    async fn give(&self, a: &Value, given: &mut usize, prose: &mut Option<bool>, epoch: u64) -> Result<()> {
+        let text = a["text"].as_str().unwrap_or_default();
+        let Some(new) = text.get(*given..).filter(|n| !n.is_empty()) else { return Ok(()) };
+        match a["do"].as_str() {
+            Some("say") => {
+                if *given == 0 {
+                    self.app.act(&json!({"do": "say", "partial": true}), epoch).await?;
+                }
+                self.app.say_more(new, *given == 0, a);
+            }
+            // Only running text, and only once there is enough of it: a name or a search goes in whole.
+            Some("type") if new.len() >= 24 && *prose != Some(false) => {
+                let Some(on) = a["on"].as_str() else { return Ok(()) };
+                if prose.is_none() {
+                    *prose = self.app.takes_prose(on).await;
+                }
+                if *prose != Some(true) {
+                    return Ok(());
+                }
+                self.app.act(&json!({"do": "type", "on": on, "text": new, "append": *given > 0 || a["append"] == true}), epoch).await?;
+            }
+            _ => return Ok(()),
+        }
+        *given = text.len();
+        Ok(())
+    }
+
+    /// The next action the model has written; None at the end of the list, or once halted, when the end may never come.
+    async fn fed(&self, rx: &mut mpsc::UnboundedReceiver<Value>, epoch: u64) -> Option<Value> {
+        let stop = self.app.stopped.notified();
+        if self.app.epoch.load(Ordering::SeqCst) != epoch {
+            return None;
+        }
+        tokio::select! {
+            a = rx.recv() => a.filter(|a| !a.is_null()),
+            _ = stop => None,
+        }
+    }
+
+    /// The epoch new work belongs to. Work the model writes after being halted belongs to none, so it never runs.
+    fn now(&self) -> u64 {
+        if self.halting.load(Ordering::SeqCst) { u64::MAX } else { self.app.epoch.load(Ordering::SeqCst) }
+    }
+
+    fn began(&self) {
+        let mut t = self.turn.lock().unwrap();
+        if t.first_act.is_none() {
+            t.first_act = t.asked.map(|x| x.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// A tool call arriving over MCP.
+    pub async fn call(self: &Arc<Self>, who: &str, name: &str, args: &Value, use_id: &str) -> Result<Out> {
+        if self.halting.load(Ordering::SeqCst) {
+            bail!("stopped by the user");
+        }
+        if name != "go" {
+            bail!("unknown tool {name}");
+        }
+        let started = self.runs.lock().unwrap().remove(use_id);
+        let run = started.unwrap_or_else(|| {
+            // It wasn't seen being written (another CLI, or it was cut): run it from the finished arguments.
+            let r = self.begin();
+            let all = Code::whole(args["code"].as_str().unwrap_or_default());
+            for (i, s) in all.iter().enumerate() {
+                let _ = r.feed.send(json!({"code": s, "last": i + 1 == all.len()}));
+            }
+            let _ = r.feed.send(Value::Null);
+            r
+        });
+        crate::trace(&format!("go: {}", args["code"].as_str().unwrap_or_default()));
+        let mut done = run.done.clone();
+        let through = async { done.wait_for(|v| v.is_some()).await.map(drop) };
+        tokio::select! {
+            r = through => r?,
+            _ = async {
+                self.more.notified().await;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            } => {
+                // The user spoke: the model hears it now, and the program goes on.
+                run.so_far.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
+                let log = folded(&std::mem::take(&mut *run.so_far.log.lock().unwrap()));
+                self.going.lock().unwrap().push(run.clone());
+                let screen = self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string());
+                return Ok(Out::Text(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
+with just the answer. A new program waits for this one to end, unless its first statement is `cancel()`, which ends this one at once.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+            }
+        }
+        let mut r = run.done.borrow().clone().unwrap_or_default();
+        let before = std::mem::take(&mut *self.going.lock().unwrap());
+        if !before.is_empty() {
+            let (log, failed) = ended(&before);
+            r["log"] = format!("{log}\n{}", r["log"].as_str().unwrap_or_default()).into();
+            if failed {
+                r["over"] = false.into();
+            }
+        }
+        crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
+        let done = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
+        if r["over"] == true {
+            self.over.store(true, Ordering::SeqCst);
+            self.turn.lock().unwrap().over = true;
+            return Ok(Out::Text(done));
+        }
+        let seen = async {
+            self.app.settle().await;
+            self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string())
+        };
+        let screen = tokio::select! {
+            s = seen => s,
+            _ = async {
+                self.more.notified().await;
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            } => "(the page is still loading)".into(),
+        };
+        let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+        if r["picture"].is_null() {
+            return Ok(Out::Text(text));
+        }
+        self.app.still().await;
+        let (n, j) = self.app.screenshot(area(&r["picture"])).await?;
+        Ok(Out::Image(format!("{text}\n{n}"), j))
+    }
+}
+
+/// What a program did, line by line; the same thing done over and over takes one line.
+fn folded(log: &[String]) -> String {
+    log.chunk_by(|a, b| a == b).map(|c| if c.len() > 2 { format!("{} (×{})", c[0], c.len()) } else { c.join("\n") }).collect::<Vec<_>>().join("\n")
+}
+
+/// What programs did since the model last heard of them, and whether one failed.
+fn ended(runs: &[Arc<Run>]) -> (String, bool) {
+    let all: Vec<Value> = runs.iter().filter_map(|r| r.done.borrow().clone()).collect();
+    (all.iter().filter_map(|r| r["log"].as_str()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), all.iter().any(|r| r["failed"] == true))
+}
+
+fn area(v: &Value) -> Option<[i32; 4]> {
+    v.as_array()?.iter().map(|v| v.as_f64().map(|f| f as i32)).collect::<Option<Vec<_>>>()?.try_into().ok()
+}
+
+pub fn write_private(p: &std::path::Path, s: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(p)?;
+    f.write_all(s.as_bytes())?;
+    Ok(())
+}

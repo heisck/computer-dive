@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>Setup wizard</title><style>body{font:20px sans-serif;margin:40px}button{font-size:20px;padding:10px}</style>
+<p id=out>Step 0 of 40</p><button id=next>Next step</button> <button id=back>Start over</button> <label>Nickname <input aria-label="Nickname"></label>
+<script src="log.js"></script>
+<script>let n = 0; const show = () => out.textContent = `Step ${n} of 40`;
+next.onclick = () => { n++; show(); tell("step", String(n)); if (location.search.includes("hide")) { next.style.display = "none"; setTimeout(() => next.style.display = "", 700); } else { next.disabled = true; setTimeout(() => next.disabled = false, 700); } };
+back.onclick = () => { n = 0; show(); tell("step", "0"); };</script>

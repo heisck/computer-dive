@@ -1,0 +1,300 @@
+"""The streaming state machine: audio blocks and decode results in, protocol messages out.
+
+No threads and no model here. The caller provides `vad(frame) -> probability` and `submit(job)`; decode results come
+back through `on_result()`. Stream time is seconds since the first sample fed; `now()` is the same clock in real time.
+"""
+from __future__ import annotations
+
+import sys
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+from dive_text import FILLER, Committer, Word, clause_text, endpoint_silence, find_boundary, strip_lead
+
+SR = 16000
+FRAME = 512                      # 32 ms, what Silero expects at 16 kHz
+#: quiet put in front of a trimmed window: without it the model now and then returns nothing for a window that starts
+#: mid-sentence
+CUT_PAD = np.zeros(int(0.3 * SR), np.float32)
+
+
+@dataclass
+class Job:
+    utt: int
+    audio: np.ndarray
+    start: int                   # absolute sample index of audio[0]
+    end: int
+
+
+@dataclass
+class Config:
+    left_context_s: float = 1.0  # committed audio kept in front of the unconfirmed words
+    min_window_s: float = 1.0    # trim only when the window is longer than left_context_s + this
+    preroll_s: float = 0.35
+    first_decode_s: float = 0.18 # voiced audio before the first decode
+    min_new_s: float = 0.10      # new audio needed for another decode
+    hold_s: float = 0.3          # newest words stay unconfirmed
+    agree_span_s: float = 0.35   # the two agreeing decodes are at least this far apart in audio
+    speech_on: float = 0.5
+    speech_off: float = 0.35
+    speech_on_ducked: float = 0.85
+    start_frames: int = 2
+    max_utt_s: float = 120.0
+    max_window_s: float = 10.0   # steady noise or music commits nothing; decode cost must still stay bounded
+
+
+class Session:
+    def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None):
+        self.emit, self.vad, self.submit, self.now = emit, vad, submit, now
+        self.gate = gate                                 # dive_gate.Gate, or None: messages go out without it
+        self.doing = ""                                  # what the core says it is doing
+        self.cfg = config or Config()
+        self.pos = 0                                     # samples fed
+        self.ducked = False                              # something is playing aloud
+        self.settled = False                             # and it is being taken out of the audio
+        self.near = True                                 # the audio holds more than leftovers of it
+        self.utt = 0
+        self._rest = np.zeros(0, np.float32)
+        self._preroll: deque = deque(maxlen=int(self.cfg.preroll_s * SR / FRAME) + 1)
+        self._level_acc: list = []
+        self._level_due = 0
+        self._busy = False
+        self._reset()
+
+    def _reset(self):
+        self.active = False
+        self._speaking = False
+        self._onset = 0
+        self._chunks: list = []
+        self._audio = np.zeros(0, np.float32)
+        self._base = 0                                   # absolute index of _audio[0]
+        self._first = 0                                  # where the utterance's audio begins
+        self._win = 0                                    # absolute index where the next decode starts
+        self._utt_start = 0
+        self._last_voiced = 0
+        self._req_end = 0                                # end of the newest submitted window
+        self._covered = 0                                # end of the newest decoded window
+        self._commit = Committer(self.cfg.hold_s, self.cfg.agree_span_s)
+        self._sent = 0                                   # words already sent as clauses
+        self._seq = 0
+
+    def abort(self):
+        """Mic off: forget the utterance without sending anything for it."""
+        if self.active and self._speaking:
+            self.emit({"t": "vad", "speaking": False})
+        self._reset()
+        self._preroll.clear()
+        self._rest = np.zeros(0, np.float32)
+
+    # ------------------------------------------------------------ audio in
+    def feed(self, block: np.ndarray) -> None:
+        data = np.concatenate([self._rest, block]) if self._rest.size else block
+        n = len(data) // FRAME
+        for i in range(n):
+            self._frame(data[i * FRAME:(i + 1) * FRAME])
+        self._rest = data[n * FRAME:].copy()
+        self._maybe_decode()
+        self._maybe_finish()
+
+    def pending(self) -> bool:
+        return self.active or self._busy
+
+    def _frame(self, frame: np.ndarray) -> None:
+        self.pos += FRAME
+        self._level_acc.append(float(np.mean(frame * frame)))
+        self._level_due += FRAME
+        if self._level_due >= SR // 20:                         # 20 per second on average
+            self._level_due -= SR // 20
+            rms = float(np.sqrt(np.mean(self._level_acc)))
+            self._level_acc.clear()
+            db = 20 * np.log10(rms + 1e-6)
+            self.emit({"t": "level", "v": round(float(np.clip((db + 55) / 45, 0, 1)), 3)})
+
+        p = self.vad(frame)                              # always: it follows the sound over time
+        if not self.near:
+            p = 0.0
+        wary = self.ducked and not self.settled
+        on = self.cfg.speech_on_ducked if wary else self.cfg.speech_on
+        if not self.active:
+            self._preroll.append(frame.copy())
+            self._onset = self._onset + 1 if p >= on else 0
+            if self._onset >= self.cfg.start_frames + (2 if wary else 0):
+                self._start()
+            return
+        self._chunks.append(frame.copy())
+        voiced = p >= (on if not self._speaking else min(on, self.cfg.speech_off))
+        if voiced:
+            self._last_voiced = self.pos
+            if not self._speaking:
+                self._speaking = True
+                self.emit({"t": "vad", "speaking": True})
+        elif self._speaking and self.pos - self._last_voiced >= 0.25 * SR:
+            self._speaking = False
+            self.emit({"t": "vad", "speaking": False})
+
+    def _start(self):
+        self.utt += 1
+        pre = list(self._preroll)
+        self._preroll.clear()
+        onset = self._onset
+        self._reset()
+        self.active = self._speaking = True
+        self._chunks = pre
+        self._base = self._win = self._first = self.pos - len(pre) * FRAME
+        self._utt_start = self.pos - onset * FRAME
+        self._last_voiced = self.pos
+        self._req_end = self._covered = self._base
+        self.emit({"t": "vad", "speaking": True})
+
+    def _window(self) -> np.ndarray:
+        if self._chunks:
+            self._audio = np.concatenate([self._audio, *self._chunks])
+            self._chunks = []
+        if self._win > self._base:
+            self._audio = self._audio[self._win - self._base:]
+            self._base = self._win
+        return self._audio.copy()
+
+    # ------------------------------------------------------------ decoding
+    def _silent_for(self) -> float:
+        return (self.pos - self._last_voiced) / SR
+
+    def _maybe_decode(self) -> None:
+        if not self.active or self._busy:
+            return
+        if self.pos - self._utt_start < self.cfg.first_decode_s * SR:
+            return
+        if self._silent_for() >= 0.06:
+            # in a pause only one decode matters: the first one that has all the speech plus a little quiet
+            if self._covered >= self._last_voiced + 0.06 * SR:
+                return
+        elif self.pos - self._req_end < self.cfg.min_new_s * SR:
+            return
+        if self.pos - self._win > self.cfg.max_window_s * SR:
+            self._win = self.pos - int(0.8 * self.cfg.max_window_s * SR)
+        audio, start = self._window(), self._win
+        if start > self._first:
+            audio, start = np.concatenate([CUT_PAD, audio]), start - len(CUT_PAD)
+        self._busy = True
+        self._req_end = self.pos
+        self.submit(Job(self.utt, audio, start, self.pos))
+
+    def on_result(self, job: Job, words: list[Word]) -> None:
+        """`words` have times relative to the job's audio."""
+        self._busy = False
+        if not self.active or job.utt != self.utt:
+            self._maybe_decode()
+            return
+        off = job.start / SR
+        for w in words:
+            w.start += off
+            w.end += off
+        self._covered = job.end
+        quiet = job.end - self._last_voiced >= 0.25 * SR
+        self._commit.update(words, job.end / SR, quiet_tail=quiet)
+        self._publish(job.end)
+        self._split()
+        self._trim(job.end)
+        self._maybe_finish()
+        self._maybe_decode()
+
+    def _publish(self, end: int) -> None:
+        allw = self._commit.all()
+        if not strip_lead(allw):
+            return
+        text = " ".join(w.text for w in allw if w.text)
+        stable = " ".join(w.text for w in self._commit.words if w.text)
+        msg = {"t": "partial", "utt": self.utt, "text": text, "stable": stable,
+               "audio_ms": int((end - self._utt_start) / SR * 1000)}
+        self.emit(self._judged(msg, allw[self._sent:] or allw, allw[:self._sent] if allw[self._sent:] else []))
+
+    def _judged(self, msg: dict, words: list[Word], earlier: list[Word]) -> dict:
+        """`msg` with the gate's opinion of `words`, the part of the utterance not yet sent."""
+        verdict = self._judge(words, earlier, sure=True)
+        if verdict:
+            msg["gate"] = verdict
+        return msg
+
+    def _judge(self, words: list[Word], earlier: list[Word], sure: bool = False) -> dict | None:
+        if not self.gate or not words:
+            return None
+        try:
+            said = " ".join(w.text for w in words), self.doing, " ".join(w.text for w in earlier)
+            verdict = self.gate.judge(*said)
+            return {**verdict, "sure": self.gate.sure(*said)} if sure else verdict
+        except Exception as exc:                         # noqa: BLE001  (speech goes on; the core asks its listener)
+            print(f"dive-gate: off, judging failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            self.gate = None
+            return None
+
+    def _clause(self, words: list[Word], final: bool, end_at: float | None = None) -> None:
+        text = clause_text(words)
+        if not text or all(w.norm in FILLER for w in words):
+            return
+        end = words[-1].end if end_at is None else end_at
+        msg = {"t": "clause", "utt": self.utt, "seq": self._seq, "text": text, "final": final,
+               "end_ms": int(max(0.0, end - self._utt_start / SR) * 1000)}
+        msg = self._judged(msg, words, self._commit.all()[:self._sent])
+        msg["lag_ms"] = int(max(0.0, self.now() - end) * 1000)      # after judging: that time is part of the lag
+        self.emit(msg)
+        self._seq += 1
+
+    def _split(self) -> None:
+        while True:
+            allw = self._commit.all()
+            cut = find_boundary(allw, self._sent, len(self._commit.words))
+            if cut is None:
+                return
+            self._clause(allw[self._sent:cut], False)
+            self._sent = cut
+
+    def _trim(self, end: int) -> None:
+        """Move the decode window forward past committed words, keeping some context in front."""
+        cfg = self.cfg
+        done = self._commit.words
+        if not done or end - self._win <= (cfg.left_context_s + cfg.min_window_s) * SR:
+            return
+        nxt = self._commit.tail[0].start if self._commit.tail else done[-1].end
+        target = nxt - cfg.left_context_s
+        cut = None
+        for i in range(len(done) - 1, -1, -1):
+            if done[i].start <= target:
+                cut = done[i].start - 0.08
+                break
+        if cfg.left_context_s <= 0:
+            cut = min(nxt, done[-1].end + 0.08)
+        if cut is not None:
+            self._win = max(self._win, int(cut * SR))
+
+    # ------------------------------------------------------------ end of utterance
+    def _maybe_finish(self) -> None:
+        if not self.active:
+            return
+        quiet = self._silent_for()
+        pending = self._commit.all()[self._sent:]
+        have_all = self._covered >= self._last_voiced + 0.04 * SR
+        verdict = self._judge(pending, self._commit.all()[:self._sent]) if quiet >= 0.06 and have_all else None
+        need = endpoint_silence(pending, self.gate.sure_whole(verdict["whole"]) if verdict else None)
+        if not self._commit.all() and self._sent == 0:
+            need = 0.6
+        # on a busy machine a decode can take seconds: ending before it arrives would lose the last words
+        if (quiet >= need and have_all) or quiet >= 8.0 \
+                or (self.pos - self._utt_start) / SR >= self.cfg.max_utt_s:
+            self.finish()
+
+    def finish(self) -> None:
+        if not self.active:
+            return
+        self._commit.flush()
+        self._publish(self.pos)
+        self._split()
+        rest = self._commit.all()[self._sent:]
+        if rest:
+            voice_end = self._last_voiced / SR
+            # the model's word ends run early; in front of silence the VAD knows better
+            self._clause(rest, True, max(rest[-1].end, voice_end) if voice_end - rest[-1].end < 0.6 else rest[-1].end)
+        if self._speaking:
+            self.emit({"t": "vad", "speaking": False})
+        self._reset()

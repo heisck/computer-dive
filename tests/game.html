@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><title>game</title><style>body{margin:0;background:#101418;overflow:hidden}canvas{display:block}</style><canvas id=c width=1000 height=600></canvas>
+<script>
+// ?targets : a red disc appears somewhere at random; click it. The page times appear -> click with its own clock.
+// ?catch   : discs fall faster and faster; move the blue bar with the arrow keys or mouse to catch them. ?catch&keys = keys only.
+const x=c.getContext('2d'),q=location.search,R=Math.random;let now=performance.now();
+if(q.includes('targets')){let t=null,times=[],miss=0;const spawn=()=>{t={x:40+R()*920,y:40+R()*520,at:0}};setTimeout(spawn,600);
+ (function f(){x.fillStyle='#101418';x.fillRect(0,0,1000,600);if(t){x.fillStyle='#ff3b30';x.beginPath();x.arc(t.x,t.y,16,0,7);x.fill();if(!t.at)t.at=performance.now()}requestAnimationFrame(f)})();
+ onmousedown=e=>{if(t&&Math.hypot(e.clientX-t.x,e.clientY-t.y)<18){times.push(performance.now()-t.at);t=null;setTimeout(spawn,120+R()*200)}else miss++;times.sort((a,b)=>a-b);const p=k=>times.length?times[Math.min(times.length-1,times.length*k|0)].toFixed(1):0;document.title=`hits ${times.length} miss ${miss} p50 ${p(.5)} p95 ${p(.95)}`}}
+else{let bar=450,ds=[],got=0,lost=0,last=now,next=0,k={},t0=now,speed=260;const keys=q.includes('keys');onkeydown=e=>k[e.key]=1;onkeyup=e=>k[e.key]=0;if(!keys)onmousemove=e=>bar=Math.max(0,Math.min(880,e.clientX-60));
+ (function f(){now=performance.now();const dt=(now-last)/1000;last=now;speed=260+(now-t0)/1000*45;if(k.ArrowLeft)bar=Math.max(0,bar-1400*dt);if(k.ArrowRight)bar=Math.min(880,bar+1400*dt);
+ if(now>next){ds.push({x:30+R()*940,y:-10});next=now+Math.max(260,900-(now-t0)/1000*25)}
+ for(const d of ds)d.y+=speed*dt;for(const d of ds)if(d.y>556){d.y>0&&(d.x>bar-12&&d.x<bar+132?got++:lost++);d.done=1}ds=ds.filter(d=>!d.done);
+ x.fillStyle='#101418';x.fillRect(0,0,1000,600);x.fillStyle='#ffcc00';for(const d of ds){x.beginPath();x.arc(d.x,d.y,11,0,7);x.fill()}x.fillStyle='#2f80ff';x.fillRect(bar,560,120,16);document.title=`caught ${got} lost ${lost} speed ${speed|0}`;requestAnimationFrame(f)})()}
+</script>

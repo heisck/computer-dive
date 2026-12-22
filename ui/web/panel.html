@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' dive: file:; script-src 'self' dive: file:; style-src 'self' 'unsafe-inline' dive: file:; img-src 'self' data: dive: file:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Dive</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<div id="dock" data-v="top" data-h="center">
+  <button id="orb" type="button" data-mode="idle" aria-label="Type a request"><canvas id="bead" aria-hidden="true"></canvas></button>
+  <form id="ask" class="glass" autocomplete="off" hidden>
+    <button id="mic" type="button" aria-pressed="true" aria-label="Turn microphone off">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.25" y="3" width="5.5" height="9" rx="2.75"/><path d="M5 9.5a5 5 0 0 0 10 0M10 14.5V17"/><path class="slash" d="M4 4l12 12"/></svg>
+    </button>
+    <input id="input" type="text" placeholder="Type a request" spellcheck="false" maxlength="2000" aria-label="Type a request">
+    <button id="quit" type="button" aria-label="Quit Computer Dive">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v6M6.4 5.6a5.8 5.8 0 1 0 7.2 0"/></svg>
+    </button>
+  </form>
+</div>
+<script src="bridge.js"></script>
+<script src="orb.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

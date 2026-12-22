@@ -1,5 +1,5 @@
 // Measures Claude Code CLI latency: process start, warm-turn first token, first tool call, turn end.
-// Usage: node bench/cli-latency.mjs <model> <turns>
+// Usage: bun bench/cli-latency.mjs <model> <turns>
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ const model = process.argv[2] ?? "haiku";
 const turns = Number(process.argv[3] ?? 3);
 const effort = process.argv[4] ?? "low";
 const mcpPath = join(here, ".fake-mcp.json");
-writeFileSync(mcpPath, JSON.stringify({ mcpServers: { cu: { command: "node", args: [join(here, "fake-mcp.mjs")] } } }));
+writeFileSync(mcpPath, JSON.stringify({ mcpServers: { cu: { command: process.execPath, args: [join(here, "fake-mcp.mjs")] } } }));
 
 const prompts = [
   "Open youtube.com.",
@@ -31,7 +31,7 @@ const child = spawn("claude", [
 let stderr = ""; child.stderr.on("data", (d) => (stderr += d));
 const rl = createInterface({ input: child.stdout });
 let turn = -1, sent = 0, marks = {}, results = [];
-let initAt = null;
+let initAt = /** @type {number | null} */ (null);
 function sendTurn() {
   turn++; marks = {}; sent = t();
   child.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: prompts[turn % prompts.length] } }) + "\n");

@@ -1,0 +1,159 @@
+"""The session with a scripted recogniser and an energy VAD: no model needed."""
+import numpy as np
+
+from dive_session import FRAME, SR, Session
+from dive_text import make_word
+
+BLOCK = 320
+
+
+def run(script, speech, total_s, ducked=False, gate=None, doing=""):
+    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio."""
+    audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in speech:
+        audio[int(a * SR):int(b * SR)] = 0.3
+    out, jobs = [], []
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR,
+                      gate=gate)
+    session.ducked, session.doing = ducked, doing
+    for i in range(0, len(audio), BLOCK):
+        session.feed(audio[i:i + BLOCK])
+        while jobs:
+            job = jobs.pop()
+            lo, hi = job.start / SR, job.end / SR
+            words = [make_word(w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi]
+            session.on_result(job, words)
+    session.finish()
+    return out
+
+
+def of(out, kind):
+    return [m for m in out if m["t"] == kind]
+
+
+YOUTUBE = [("Open", 0.5, 0.7), ("YouTube", 0.8, 1.2), ("and", 1.3, 1.4), ("go", 1.5, 1.7), ("to", 1.8, 1.9),
+           ("MKBHD's", 2.0, 2.6), ("channel,", 2.7, 3.0), ("then", 3.1, 3.3), ("play", 3.4, 3.6),
+           ("it.", 3.7, 3.9)]
+
+
+def test_clauses_go_out_while_still_talking():
+    out = run(YOUTUBE, [(0.5, 3.9)], 6.0)
+    clauses = of(out, "clause")
+    assert [c["text"] for c in clauses] == ["Open YouTube", "go to MKBHD's channel", "play it"]
+    assert [c["seq"] for c in clauses] == [0, 1, 2]
+    assert [c["final"] for c in clauses] == [False, False, True]
+    assert {c["utt"] for c in clauses} == {1}
+    # the first clause left before the speaker was done
+    assert out.index(clauses[0]) < next(i for i, m in enumerate(out) if m["t"] == "vad" and not m["speaking"])
+    assert clauses[0]["lag_ms"] < 800
+
+
+def test_stable_is_a_growing_prefix_of_text():
+    partials = of(run(YOUTUBE, [(0.5, 3.9)], 6.0), "partial")
+    previous = ""
+    for p in partials:
+        assert p["text"].startswith(p["stable"]) and p["stable"].startswith(previous)
+        previous = p["stable"]
+
+
+def test_trimmed_windows_keep_their_times():
+    """Trimmed windows get quiet in front; the words must still land at the right place."""
+    script = [(f"w{i}", 0.5 + 0.3 * i, 0.7 + 0.3 * i) for i in range(20)]
+    out = run(script, [(0.5, 6.5)], 9.0)
+    assert " ".join(c["text"] for c in of(out, "clause")).split() == [w for w, _, _ in script]
+
+
+def test_stop_alone_is_quick():
+    out = run([("Stop.", 0.5, 0.8)], [(0.5, 0.8)], 2.0)
+    (clause,) = of(out, "clause")
+    assert clause["text"] == "Stop" and clause["final"]
+    assert clause["lag_ms"] <= 250
+
+
+def test_hanging_clause_waits_through_a_pause():
+    script = [("Open", 0.5, 0.7), ("the", 0.8, 0.9), ("downloads", 2.0, 2.5), ("folder.", 2.6, 3.0)]
+    out = run(script, [(0.5, 0.9), (2.0, 3.0)], 5.0)
+    assert [c["text"] for c in of(out, "clause")] == ["Open the downloads folder"]
+
+
+def test_two_utterances():
+    script = [("Play", 0.5, 0.7), ("it.", 0.8, 1.0), ("No,", 2.0, 2.2), ("that.", 2.3, 2.6)]
+    out = run(script, [(0.5, 1.0), (2.0, 2.6)], 4.0)
+    assert [(c["utt"], c["seq"], c["text"]) for c in of(out, "clause")] == [(1, 0, "Play it"), (2, 0, "No that")]
+
+
+def test_noise_and_fillers_send_nothing():
+    assert of(run([], [(0.5, 1.5)], 3.0), "clause") == []
+    assert of(run([], [], 2.0), "vad") == []
+    out = run([("Um.", 0.5, 0.8)], [(0.5, 0.8)], 3.0)
+    assert of(out, "clause") == [] and of(out, "partial") == []
+
+
+def test_decode_window_stays_bounded():
+    sizes = []
+    session = Session(lambda m: None, lambda f: 1.0, lambda job: sizes.append(len(job.audio)), lambda: 0.0)
+    block = np.full(320, 0.3, np.float32)
+    for _ in range(30 * 50):                       # 30 s of steady noise that never yields a word
+        session.feed(block)
+        if session._busy:
+            session.on_result(type("J", (), {"utt": session.utt, "start": 0, "end": session.pos})(), [])
+    assert max(sizes) <= (10.0 + 0.4) * SR
+
+
+def test_level_rate():
+    out = run([], [], 2.0)
+    assert 38 <= len(of(out, "level")) <= 41
+
+
+def test_abort_drops_the_utterance():
+    out = []
+    session = Session(out.append, lambda f: 1.0, lambda job: None, lambda: 0.0)
+    session.feed(np.full(FRAME * 4, 0.3, np.float32))
+    session.abort()
+    assert not session.active and out[-1] == {"t": "vad", "speaking": False}
+    assert of(out, "clause") == []
+
+
+class SureGate:
+    """A gate that is certain: whole when the words are `whole`, unfinished otherwise."""
+
+    def __init__(self, whole=""):
+        self.whole, self.calls = whole, []
+
+    def judge(self, text, doing="", earlier=""):
+        self.calls.append((text, doing, earlier))
+        return {"me": 1.0, "whole": float(text == self.whole), "halt": 0.0}
+
+    def sure_whole(self, p):
+        return p >= 0.5
+
+    def sure(self, text, doing="", earlier=""):
+        return "you" if text == self.whole else None
+
+
+def test_partials_and_clauses_carry_the_gate():
+    gate = SureGate()
+    out = run(YOUTUBE, [(0.5, 3.9)], 6.0, gate=gate, doing="playing music")
+    assert all(set(m["gate"]) == {"me", "whole", "halt", "sure"} for m in of(out, "partial") + of(out, "clause"))
+    assert all(doing == "playing music" for _, doing, _ in gate.calls)
+    # only the unsent part is judged; what already went is context
+    assert ("and go to MKBHD's channel", "playing music", "Open YouTube") in gate.calls
+
+
+def test_an_unfinished_instruction_waits_through_a_pause():
+    script = [("Open", 0.5, 0.7), ("downloads.", 0.8, 1.2), ("folder.", 1.8, 2.2)]
+    speech = [(0.5, 1.2), (1.8, 2.2)]
+    utterances = lambda gate: {c["utt"] for c in of(run(script, speech, 5.0, gate=gate), "clause")}     # noqa: E731
+    assert utterances(None) == {1, 2}           # the full stop the recogniser added ends it after 0.2 s
+    assert utterances(SureGate()) == {1}
+
+
+def test_a_broken_gate_is_dropped_with_one_line(capsys):
+    class Broken(SureGate):
+        def judge(self, *a):
+            raise RuntimeError("no model")
+
+    out = run(YOUTUBE, [(0.5, 3.9)], 6.0, gate=Broken())
+    assert [c["text"] for c in of(out, "clause")] == ["Open YouTube", "go to MKBHD's channel", "play it"]
+    assert not any("gate" in m for m in out)
+    assert capsys.readouterr().err.count("dive-gate: off") == 1

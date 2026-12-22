@@ -1,0 +1,105 @@
+/* Computer Dive widget kit: injected into every widget, so plain HTML already looks like it belongs. See ../KIT.md. */
+:root { --paper: #fff; --ink: #101114; --ink-2: #5b5f69; --ink-3: #8a8e98; --line: rgba(12, 16, 28, .09); --tint: #f4f5f7;
+  --accent: #2f6bff; --red: #c93a3a; --green: #17834a; --amber: #a8650a; --good-bg: #e7f6ee; --warn-bg: #fdf0da; --bad-bg: #fdeaea;
+  --c1: #2f6bff; --c2: #9aa3b2; --c3: #101114; --c4: #18a058; --c5: #e5484d; --on-ink: #fff; color-scheme: light; }
+:root[data-theme="dark"] { --paper: #1e1f23; --ink: #f2f3f5; --ink-2: #a8acb6; --ink-3: #7c808a; --line: rgba(255, 255, 255, .1); --tint: #2a2b30;
+  --accent: #7ba4ff; --red: #ff8a80; --green: #5fd09a; --amber: #f0b866; --good-bg: #17352a; --warn-bg: #3a2e18; --bad-bg: #3d2224;
+  --c1: #7ba4ff; --c2: #6b7280; --c3: #f2f3f5; --c4: #5fd09a; --c5: #ff8a80; --on-ink: #101114; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--paper); }
+body { padding: 14px 16px 16px; display: flow-root; color: var(--ink); background: var(--paper); overflow-wrap: break-word;
+  font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", "Adwaita Sans", Inter, sans-serif; -webkit-font-smoothing: antialiased; }
+body > * + * { margin-top: 12px; }
+
+h1 { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -.015em; }
+h2 { font-size: 15px; line-height: 1.3; font-weight: 650; }
+h3 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+h1 + p, h2 + p { margin-top: 4px; }
+.big { font-size: 34px; line-height: 1.1; font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.small { font-size: 12px; }
+a { color: var(--accent); }
+ul, ol { padding-left: 18px; }
+li + li { margin-top: 3px; }
+li::marker { color: var(--ink-3); }
+hr { border: 0; border-top: 1px solid var(--line); }
+code { font: 12.5px ui-monospace, monospace; background: var(--tint); padding: 1px 5px; border-radius: 5px; }
+pre { font: 12px/1.5 ui-monospace, monospace; background: var(--tint); padding: 10px 12px; border-radius: 10px; overflow: auto; }
+
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row > .grow, .col > .grow { flex: 1; min-width: 0; }
+.between { justify-content: space-between; }
+.col { display: flex; flex-direction: column; gap: 8px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.card.tint, .tint { background: var(--tint); border-color: transparent; border-radius: 12px; padding: 12px; }
+.card > * + * { margin-top: 8px; }
+.stat .value { display: block; font-size: 22px; line-height: 1.2; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.stat .label { display: block; font-size: 12px; color: var(--ink-2); }
+.tag { display: inline-block; font-size: 11.5px; font-weight: 600; line-height: 1.6; padding: 0 8px; border-radius: 6px; background: var(--tint); color: var(--ink-2); }
+.tag.good { background: var(--good-bg); color: var(--green); }
+.tag.warn { background: var(--warn-bg); color: var(--amber); }
+.tag.bad { background: var(--bad-bg); color: var(--red); }
+
+button { height: 32px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 600 13px system-ui, sans-serif; cursor: pointer; }
+button:hover { background: var(--tint); }
+button.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+button.quiet { border-color: transparent; color: var(--ink-2); }
+button.danger { background: var(--red); border-color: var(--red); color: #fff; }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--tint); border-radius: 10px; }
+.seg button { height: 28px; border: 0; background: none; color: var(--ink-2); }
+.seg button.on, .seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(10, 16, 36, .18); }
+input[type="range"] { width: 100%; accent-color: var(--ink); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 15px; height: 15px; vertical-align: -3px; margin-right: 6px; }
+select { height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 0 8px; font: inherit; }
+label { font-size: 13px; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-size: 11.5px; font-weight: 600; color: var(--ink-2); padding: 0 8px 6px 0; border-bottom: 1px solid var(--line); }
+td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th:last-child, td:last-child { padding-right: 0; }
+.num { text-align: right; }
+
+.meter { height: 8px; border-radius: 4px; background: var(--tint); overflow: hidden; }
+.meter > i { display: block; height: 100%; border-radius: 4px; background: var(--c1); }
+/* horizontal bars: <div class="bars"><div style="--v:72"><span>Name</span><i></i><b>72</b></div></div> */
+.bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: 7px 10px; align-items: center; }
+.bars > div { display: contents; }
+.bars span { font-size: 12.5px; color: var(--ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bars i { display: block; height: 10px; border-radius: 3px; background: linear-gradient(to right, var(--c, var(--c1)) calc(var(--v) * 1%), var(--tint) 0); }
+.bars b { font-size: 12.5px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+/* columns: <div class="cols"><div style="--v:40" data-label="Mon"></div>…</div> */
+.cols { display: flex; align-items: stretch; gap: 8px; height: 130px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.cols > div { flex: 1; min-width: 0; position: relative; }
+.cols > div::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--v) * 1%); background: var(--c, var(--c1)); border-radius: 4px 4px 0 0; }
+.cols > div::after { content: attr(data-label); position: absolute; top: calc(100% + 4px); left: -4px; right: -4px; text-align: center; font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; }
+/* line charts: <svg class="chart" viewBox="0 0 300 120"> with .grid, .area, .line, .dot, text */
+svg.chart { width: 100%; height: auto; overflow: visible; }
+.chart .grid { stroke: var(--line); stroke-width: 1; fill: none; }
+.chart .line { stroke: var(--c, var(--c1)); stroke-width: 2; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.chart .area { fill: var(--c, var(--c1)); opacity: .1; stroke: none; }
+.chart .dot { fill: var(--c, var(--c1)); stroke: var(--paper); stroke-width: 1.5; }
+.chart text { fill: var(--ink-2); font-size: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; background: var(--c, var(--c1)); margin-right: 6px; }
+
+/* flow diagram: <div class="flow"><div class="node">A</div><div class="node on">B</div></div>; arrows are drawn for you */
+.flow { display: flex; flex-wrap: wrap; align-items: stretch; row-gap: 10px; }
+.flow.down { flex-direction: column; align-items: stretch; }
+.node { display: flex; flex-direction: column; justify-content: center; position: relative; border: 1px solid var(--line); background: var(--tint); border-radius: 10px; padding: 8px 12px; text-align: center; font-weight: 600; }
+.node small { display: block; font-weight: 400; color: var(--ink-2); font-size: 11.5px; }
+.node.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.node.on small { color: var(--on-ink); opacity: .7; }
+.flow > .node + .node { margin-left: 26px; }
+.flow > .node + .node::before { content: "→"; position: absolute; right: 100%; top: 50%; width: 26px; transform: translateY(-50%); text-align: center; color: var(--ink-3); font-weight: 400; }
+.flow.down > .node + .node { margin-left: 0; margin-top: 14px; }
+.flow.down > .node + .node::before { content: "↓"; right: 0; left: 0; top: auto; bottom: 100%; width: auto; line-height: 24px; transform: none; }
+/* numbered steps: <ol class="steps"><li>…</li></ol> */
+ol.steps { list-style: none; padding: 0; counter-reset: s; }
+ol.steps li { position: relative; padding: 0 0 12px 34px; counter-increment: s; }
+ol.steps li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: var(--on-ink); font-size: 11.5px; font-weight: 650; display: grid; place-items: center; }
+ol.steps li:not(:last-child)::after { content: ""; position: absolute; left: 10.5px; top: 23px; bottom: 2px; width: 1px; background: var(--line); }
+ol.steps li:last-child { padding-bottom: 0; }

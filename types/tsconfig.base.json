@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noImplicitAny": false, // the code is unannotated JavaScript; null and shape errors are still reported
+    "target": "es2023",
+    "module": "preserve",
+    "moduleDetection": "auto"
+  }
+}

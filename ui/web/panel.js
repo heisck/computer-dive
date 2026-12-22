@@ -1,0 +1,178 @@
+// The bead: resting, listening or working, all inside the circle. Click it to type (or to stop the work), right-click to
+// turn the microphone off or on, drag it anywhere along the edges. Answers are written on the screen itself (note.js).
+(() => {
+  /** Every id used here is in this page's HTML. @returns {any} */
+  const $ = (id) => document.getElementById(id);
+  const dock = $('dock'), orb = $('orb'), ask = $('ask'), input = $('input'), mic = $('mic');
+  const Dive = window.dive;
+  const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52); // orb.js
+  const s = { mode: 'idle', connected: true, mic: true, typing: false };
+
+  function render() {
+    const mode = s.connected ? s.mode : 'offline';
+    orb.dataset.mode = mode;
+    bead.set(mode === 'idle' && !s.mic ? 'muted' : mode);
+    orb.setAttribute('aria-label', mode === 'offline' ? 'Offline' : mode === 'working' ? 'Working. Stop' : mode === 'listening' ? 'Listening' : 'Type a request');
+    mic.setAttribute('aria-pressed', String(s.mic));
+    mic.setAttribute('aria-label', s.mic ? 'Turn microphone off' : 'Turn microphone on');
+    ask.hidden = !s.typing;
+    bounds();
+  }
+
+  let quietVoice = 0;
+  function setMode(mode) {
+    clearTimeout(quietVoice);
+    if (mode === s.mode) return;
+    s.mode = mode;
+    render();
+  }
+
+  // -- the core's states ---------------------------------------------------------------------------------------------
+  Dive.on('state', (m) => setMode(m.mode === 'thinking' || m.mode === 'acting' ? 'working' : m.mode === 'listening' ? 'listening' : 'idle'));
+  // The core says when listening starts; the end of speech comes from the microphone itself.
+  Dive.on('vad', (m) => {
+    if (m.speaking) { if (s.mode === 'listening') clearTimeout(quietVoice); return; }
+    if (s.mode === 'listening') { clearTimeout(quietVoice); quietVoice = setTimeout(() => setMode('idle'), 600); }
+  });
+  Dive.on('level', (m) => { if (s.mic && s.mode === 'listening') bead.level(Math.min(1, Math.max(0, +m.v || 0))); });
+
+  // -- the controls --------------------------------------------------------------------------------------------------
+  function setMic(on) {
+    s.mic = on;
+    Dive.core({ t: 'mic', on });
+    Dive.host({ t: 'sound', name: on ? 'on' : 'off' });
+    if (!on && s.mode === 'listening') s.mode = 'idle';
+    render();
+  }
+  orb.onclick = () => {
+    if (s.mode === 'working') { Dive.core({ t: 'stop' }); Dive.host({ t: 'sound', name: 'stop' }); return; }
+    if (s.typing) closeInput(); else openInput();
+  };
+  orb.oncontextmenu = (e) => { e.preventDefault(); setMic(!s.mic); };
+  mic.onclick = () => { setMic(!s.mic); input.focus(); };
+  $('quit').onclick = () => {
+    closeInput();
+    orb.classList.add('leave');
+    Dive.host({ t: 'sound', name: 'close' });
+    setTimeout(() => Dive.core({ t: 'quit' }), 260);
+  };
+
+  // The host gives the window the keyboard only while the user is typing, so the app being controlled keeps focus.
+  let openedAt = 0;
+  function openInput() {
+    s.typing = true;
+    openedAt = performance.now();
+    render();
+    Dive.host({ t: 'focus', on: true });
+    input.focus();
+  }
+  function closeInput() {
+    if (!s.typing) return;
+    s.typing = false;
+    input.value = '';
+    input.blur();
+    Dive.host({ t: 'focus', on: false });
+    render();
+  }
+  input.onclick = () => Dive.host({ t: 'focus', on: true }); // the window may have given the keyboard back
+  input.onblur = () => { if (performance.now() - openedAt > 400 && !input.value.trim() && !ask.matches(':hover')) closeInput(); };
+  ask.onkeydown = (e) => { if (e.key === 'Escape') closeInput(); };
+  ask.onsubmit = (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    Dive.core({ t: 'text', text });
+    closeInput();
+  };
+
+  // -- dragging: the host moves the window; a press that hasn't moved is still a click --------------------------------
+  /** @type {{x: number, y: number, id: number} | null} */
+  let press = null;
+  let dragging = false, dragged = false, moving = 0;
+  orb.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    press = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    dragged = false;
+  });
+  // On the window: the pointer can leave the small bead before it has moved far enough to count as a drag.
+  addEventListener('pointermove', (e) => {
+    if (!press || !(e.buttons & 1)) return;
+    if (!dragging) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 5) return;
+      dragging = dragged = true;
+      orb.setPointerCapture(press.id);
+      orb.classList.add('dragging');
+      closeInput();
+      Dive.host({ t: 'drag', phase: 'start', x: press.x, y: press.y });
+    }
+    if (!moving) moving = requestAnimationFrame(() => { moving = 0; if (dragging) Dive.host({ t: 'drag', phase: 'move' }); });
+  });
+  const release = () => {
+    press = null;
+    if (!dragging) return;
+    dragging = false;
+    orb.classList.remove('dragging');
+    Dive.host({ t: 'drag', phase: 'end' });
+  };
+  addEventListener('pointerup', release);
+  addEventListener('pointercancel', release);
+  orb.addEventListener('click', (e) => { if (dragged) { e.stopImmediatePropagation(); e.preventDefault(); dragged = false; } }, true);
+
+  // -- the host ------------------------------------------------------------------------------------------------------
+  const arrive = () => { orb.classList.remove('arrive', 'leave'); void orb.offsetWidth; orb.classList.add('arrive'); };
+  Dive.on('host', (m) => {
+    if ('dark' in m) { document.documentElement.dataset.theme = m.dark ? 'dark' : 'light'; bead.theme(!!m.dark); }
+    if (m.anchor) {
+      const moved = dock.dataset.h !== m.anchor.h || dock.dataset.v !== m.anchor.v;
+      dock.dataset.h = m.anchor.h;
+      dock.dataset.v = m.anchor.v;
+      if (m.anchor.settle || moved) arrive();
+    }
+    if ('measure' in m) { measure = !!m.measure; if (measure) report(); }
+    // The window was just swapped for one that can (or can no longer) take keys.
+    if ('typing' in m) { if (m.typing) input.focus(); else if (!input.value.trim()) closeInput(); }
+    if ('connected' in m) {
+      if (m.connected && !s.connected) arrive();
+      s.connected = !!m.connected;
+      if (!s.connected) setMode('idle');
+      else if (!s.mic) Dive.core({ t: 'mic', on: false }); // the core restarted: it must not listen again on its own
+    }
+    render();
+  });
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => bead.scale(devicePixelRatio));
+
+  // The host limits its window to what is really there, so clicks around the bead reach the app beneath.
+  let sent = '';
+  function bounds() {
+    bead.scale(devicePixelRatio);
+    const rects = [orb, ask].filter((el) => !el.hidden).map((el) => {
+      // offset* ignores the animations' transforms, so the rect is right from the first frame
+      const x = el.offsetLeft + dock.offsetLeft, y = el.offsetTop + dock.offsetTop;
+      return [x, y, el.offsetWidth, el.offsetHeight];
+    });
+    const key = JSON.stringify(rects);
+    if (key === sent) return;
+    sent = key;
+    Dive.host({ t: 'bounds', rects });
+    if (measure) report();
+  }
+  // Test runs only: where the controls ended up, so a real pointer can click them.
+  let measure = false, reporting = 0;
+  function report() {
+    clearTimeout(reporting);
+    reporting = setTimeout(() => {
+      const at = {};
+      for (const id of ['orb', 'mic', 'input', 'quit']) {
+        const r = $(id).getBoundingClientRect();
+        if (r.width) at[id] = [r.x + r.width / 2, r.y + r.height / 2];
+      }
+      Dive.host({ t: 'layout', at });
+    }, 200);
+  }
+  const watch = new ResizeObserver(bounds);
+  for (const el of [orb, ask, dock]) watch.observe(el);
+  addEventListener('resize', bounds);
+  arrive();
+  render();
+  Dive.host({ t: 'ready', page: 'panel' });
+})();

@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>Table booking</title>
+<style>body{font:17px sans-serif;margin:40px;max-width:520px}label{display:block;margin:14px 0}#toast{position:fixed;bottom:30px;left:40px;background:#222;color:#fff;padding:12px 18px;border-radius:8px}#toast:empty{display:none}</style>
+<h1>Book a table</h1>
+<label>Name <input id=who></label><label>Time <select id=at><option>18:00<option>19:00<option>20:00</select></label>
+<button onclick="setTimeout(()=>{if(!ok.checked){more.hidden=false;toast.textContent='Not booked yet: tick that the table is held for 15 minutes'}else{document.title='Booked: '+who.value+' '+at.value;toast.textContent='Booked'}setTimeout(()=>toast.textContent='',4000)},900)">Book</button>
+<label id=more hidden><input type=checkbox id=ok> I know the table is held for 15 minutes</label>
+<div id=toast role=alert></div>

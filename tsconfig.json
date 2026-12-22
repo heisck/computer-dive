@@ -1,0 +1,5 @@
+// `bun check` type-checks plain JavaScript through JSDoc. Three projects because each runtime has its own globals.
+{
+  "files": [],
+  "references": [{ "path": "./types/tsconfig.web.json" }, { "path": "./types/tsconfig.bun.json" }, { "path": "./types/tsconfig.gjs.json" }]
+}

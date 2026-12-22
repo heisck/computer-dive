@@ -21,7 +21,7 @@ const cdp = await ctx.newCDPSession(page);
 const describe = () => page.evaluate(() => {
   const sel = "a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[role=slider],[role=searchbox],h1,h2,h3,yt-formatted-string#video-title";
   const lines = []; const seen = new Set();
-  for (const el of document.querySelectorAll(sel)) {
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(sel))) {
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
     const name = (el.getAttribute("aria-label") || el.innerText || el.getAttribute("title") || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 70);
@@ -44,10 +44,10 @@ out.claudeImageTokens1280x800 = Math.round(1280 * 800 / 750);
 
 // Execution floor: latest video -> wait for player -> most replayed point from YouTube's heat map -> seek.
 a = t();
-const first = await page.$eval("ytd-rich-item-renderer a.ytLockupMetadataViewModelTitle", (el) => ({ href: el.href, title: el.getAttribute("title") || el.innerText }));
+const first = await page.$eval("ytd-rich-item-renderer a.ytLockupMetadataViewModelTitle", (node) => { const el = /** @type {HTMLAnchorElement} */ (node); return { href: el.href, title: el.getAttribute("title") || el.innerText }; });
 await page.locator("ytd-rich-item-renderer a.ytLockupMetadataViewModelTitle").nth(Number(process.env.NTH ?? 0)).click();
 await page.waitForSelector("video", { timeout: 20000 });
-await page.waitForFunction(() => document.querySelector("video")?.readyState >= 1 && isFinite(document.querySelector("video").duration), null, { timeout: 20000 });
+await page.waitForFunction(() => /** @type {HTMLVideoElement} */ (document.querySelector("video"))?.readyState >= 1 && isFinite(/** @type {HTMLVideoElement} */ (document.querySelector("video")).duration), null, { timeout: 20000 });
 out.openLatestVideoMs = ms(a); out.latestVideo = first.title?.trim();
 a = t();
 await page.hover("#movie_player").catch(() => {}); await page.mouse.move(640, 300); await page.waitForTimeout(50);
@@ -63,9 +63,9 @@ if (heat) {
   const maxX = Math.max(...pts.map((p) => p[0]));
   // The opening seconds are always replayed; YouTube's own "Most replayed" label skips them, so skip the first 3%.
   const best = pts.filter((p) => p[0] > maxX * 0.03).reduce((b, p) => (p[1] < b[1] ? p : b));
-  const seekTo = await page.evaluate((frac) => { const v = document.querySelector("video"); v.currentTime = v.duration * frac; return v.currentTime; }, best[0] / maxX);
+  const seekTo = await page.evaluate((frac) => { const v = /** @type {HTMLVideoElement} */ (document.querySelector("video")); v.currentTime = v.duration * frac; return v.currentTime; }, best[0] / maxX);
   out.mostReplayedSeekSec = Math.round(seekTo); out.heatMapPoints = pts.length;
-} else out.mostReplayed = "heat map not found"; out.heatDebug = await page.evaluate(() => [...document.querySelectorAll("[class*=heat]")].map((e) => e.className.baseVal ?? e.className).slice(0, 8));
+} else out.mostReplayed = "heat map not found"; out.heatDebug = await page.evaluate(() => [...document.querySelectorAll("[class*=heat]")].map((e) => /** @type {any} */ (e.className).baseVal ?? e.className).slice(0, 8));
 out.findAndSeekMostReplayedMs = ms(a);
 console.log(JSON.stringify(out, null, 1));
 await ctx.close();

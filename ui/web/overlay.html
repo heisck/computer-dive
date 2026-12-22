@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- frame-src 'none' also stops a widget from navigating its own frame to a server. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' dive: file:; script-src 'self' 'unsafe-inline' dive: file:; style-src 'self' 'unsafe-inline' dive: file:; img-src 'self' data: blob: dive: file:; connect-src 'self' dive: file:; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Computer Dive overlay</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+<!-- everything model-made lives in the stage, which is cut away where the panel is -->
+<div id="stage">
+<i class="ring"></i><i class="ring two"></i>
+<div id="ghost" hidden><span></span></div>
+<svg id="ink" xmlns="http://www.w3.org/2000/svg"></svg>
+<div id="notes"></div>
+<div id="widgets"></div>
+<div id="answers"></div>
+<div id="cursor" hidden>
+  <svg class="art" width="44" height="60" viewBox="-22 -15 44 60" aria-hidden="true">
+    <defs>
+      <linearGradient id="smoke" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="#4a4e59"/><stop offset=".55" stop-color="#24262d"/><stop offset="1" stop-color="#15161a"/></linearGradient>
+    </defs>
+    <path class="edge"/><path class="rim"/><path class="body"/>
+  </svg>
+  <span class="mode"></span>
+  <span class="tag" hidden></span>
+</div>
+</div>
+<script src="bridge.js"></script>
+<script src="motion.js"></script>
+<script src="drop.js"></script>
+<script src="note.js"></script>
+<script src="hand.js"></script>
+<script src="ink.js"></script>
+<script src="widgets.js"></script>
+<script src="overlay.js"></script>
+</body>
+</html>

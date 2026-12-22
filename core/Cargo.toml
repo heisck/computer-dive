@@ -1,0 +1,31 @@
+[package]
+name = "dive"
+version = "0.1.0"
+edition = "2024"
+description = "Computer Dive core: reads the screen as text, acts in milliseconds, and drives your own AI CLI"
+
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
+libc = "0.2"
+memmap2 = "0.9"
+regex = "1"
+# Model servers: async, so dropping a request stops the model; rustls, so no system OpenSSL is needed.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+rquickjs = { version = "0.12", features = ["macro"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+# Development builds stay fast to run (timings are tested) and quick to rebuild.
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+lto = "thin"
+strip = true
