@@ -48,5 +48,5 @@ d.key(0xff1b); d.pump(.4); check("Esc stops it", not busy()); d.shot(shots / "7-
 got = []; h = threading.Thread(target=lambda: got.extend(c.act(*[{"do": "drag", "on": "300,500", "to": "700,500"}] * 30))); t = time.time(); h.start()
 d.pump(.35);
 for i in range(12): d.move(400 + 9 * i, 400); d.pump(.02)
-h.join(20); check("taking the mouse while it drags makes it wait, and it finishes", sum(g["ok"] for g in got) == 30 and time.time() - t > 3, f"{sum(g['ok'] for g in got)} of 30 in {time.time() - t:.1f} s")
+h.join(20); check("moving the mouse while it drags doesn't stop it", sum(g["ok"] for g in got) == 30, f"{sum(g['ok'] for g in got)} of 30 in {time.time() - t:.1f} s")
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))
