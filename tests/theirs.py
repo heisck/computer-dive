@@ -13,7 +13,7 @@ def odd(name):
     if name == "dl1": return "<p><button onclick=\"document.title='got one'\">Download</button></p>"
     if name == "dl2": return "<p><button onclick=\"document.title='got the trap'\">Cancel</button></p><p>a</p><p>b</p><p>c</p><p><button onclick=\"document.title='got two'\">Download</button></p>"
     if name == "pinned": return "<style>p{width:200px}</style>" + filler + "<button style='position:fixed;top:40%;left:35%;width:30%;height:20%'>Stays put</button>"
-    if name == "smooth": return "<style>html{scroll-behavior:smooth}</style><script>addEventListener('scroll', () => document.title = 'at ' + Math.round(scrollY))</script>" + filler + "<p><button onclick=\"document.title='pressed far down'\">Far down</button></p>" + filler
+    if name == "smooth": return "<style>html{scroll-behavior:smooth}</style><script>addEventListener('scroll', () => document.title = (window.done || 'at ') + Math.round(scrollY))</script>" + filler + "<p><button onclick=\"document.title = window.done = 'pressed far down '\">Far down</button></p>" + filler
     if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
     if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
     return None
