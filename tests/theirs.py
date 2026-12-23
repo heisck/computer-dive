@@ -1,15 +1,27 @@
 """Addresses open in the user's own browser, and it is worked there: tabs, whole pages, scrolling, typing. No model. A browser with a profile made for this.
    theirs.py chrome|firefox"""
-import http.server, threading, urllib.parse
+import http.server, signal, threading, urllib.parse
 from chain import *
 which = sys.argv[1] if len(sys.argv) > 1 else "chrome"; bad = 0; run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); home = run.parent / "home"
 def check(name, ok, said=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "" if ok else f"| {str(said)[:600]}".replace("\n", " / "), flush=True)
 got = []
+def odd(name):
+    """Pages for what goes wrong between a look and a click."""
+    filler = "".join(f"<p>Line {i} of much text that goes on and on.</p>" for i in range(80))
+    if name == "list": return "".join(f"<p>Person {i} <button onclick=\"(window.g = window.g || []).push({i}); document.title = 'gone ' + g.join(' '); this.parentNode.remove()\">Unfollow</button></p>" for i in range(1, 8))
+    if name == "dl1": return "<p><button onclick=\"document.title='got one'\">Download</button></p>"
+    if name == "dl2": return "<p><button onclick=\"document.title='got the trap'\">Cancel</button></p><p>a</p><p>b</p><p>c</p><p><button onclick=\"document.title='got two'\">Download</button></p>"
+    if name == "pinned": return "<style>p{width:200px}</style>" + filler + "<button style='position:fixed;top:40%;left:35%;width:30%;height:20%'>Stays put</button>"
+    if name == "smooth": return "<style>html{scroll-behavior:smooth}</style><script>addEventListener('scroll', () => document.title = 'at ' + Math.round(scrollY))</script>" + filler + "<p><button onclick=\"document.title='pressed far down'\">Far down</button></p>" + filler
+    if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
+    if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
+    return None
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); got.append(self.path); name = u.path.strip("/") or "start"
         body = "".join(f"<h2>Part {i}</h2><p>Words of part {i}, worth {i * 7} coins. <a href='/to{i}'>link {i}</a> <button onclick=\"this.textContent='done {i}'\">Follow</button></p>" for i in range(60)) if name == "long" else "<p>Little to see.</p>"
+        body = odd(name) or body
         out = f"<title>{name} page</title><body><h1>{name}</h1><label>Your name <input id=n></label> <label>Remarks <textarea oninput=\"document.title='said '+this.value\"></textarea></label>{body}".encode()
         self.send_response(200); self.send_header("content-type", "text/html"); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
@@ -20,7 +32,8 @@ if which == "firefox":
     (prof / "user.js").write_text("".join(f'user_pref("{k}",{v});' for k, v in {"browser.aboutwelcome.enabled": "false", "datareporting.policy.dataSubmissionEnabled": "false", "browser.shell.checkDefaultBrowser": "false", "termsofuse.acceptedVersion": "999", "browser.preonboarding.enabled": "false"}.items()))
     entry, name, line = "org.mozilla.firefox.desktop", "Firefox", f"firefox --profile {prof} %u"
 else: entry, name, line = "google-chrome.desktop", "Google Chrome", f"{shutil.which('google-chrome')} --user-data-dir={prof} --no-first-run --no-default-browser-check --password-store=basic %U"
-(apps / entry).write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec={line}\nStartupWMClass={'org.mozilla.firefox' if which == 'firefox' else 'google-chrome'}\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n")
+(run / "launch").write_text(f'#!/bin/sh\n[ -e {run}/slow ] && sleep 1.5\nexec {line.rsplit(" ", 1)[0]} "$@"\n'); (run / "launch").chmod(0o700)
+(apps / entry).write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec={run}/launch %u\nStartupWMClass={'org.mozilla.firefox' if which == 'firefox' else 'google-chrome'}\nMimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n")
 pathlib.Path(os.environ["XDG_CONFIG_HOME"], "mimeapps.list").write_text(f"[Default Applications]\nx-scheme-handler/http={entry}\nx-scheme-handler/https={entry}\ntext/html={entry}\n")
 c = Core("--no-model", "--no-ui", "--no-voice", env={"DIVE_WEB": "", "HOME": str(home), "MOZ_ENABLE_WAYLAND": "1"})
 def go(code):
@@ -45,4 +58,62 @@ import socket as so; free = so.socket(); free.bind(('127.0.0.1', 0)); shut = fre
 r = go(f"open('http://127.0.0.1:{shut}/')"); check("a page that doesn't load is told of", "did not load" in r or "has not come up" in r, r)
 r = go(f"open('{base}/ours', {{own: true}})"); check("our own only when asked for", "FAILED" not in r and "ours page" in r and own(), (r, own()))
 r = step("and the user's again without saying so", f"open('{base}/three')", f"in the user's {name}")
+
+def title_of(): return next((w["title"] for w in windows() if w["focused"]), "")
+def soon(ok, secs=8):
+    end = time.time() + secs
+    while not ok() and time.time() < end: time.sleep(.1)
+    return ok()
+def head(): return c.look()["r"].split("\n")[0]
+# What the page calls out stays for the model, also after the core has looked for itself.
+go(f"open('{base}/pay', {{own: true}})"); c.say("click pay now"); time.sleep(2.5); r = c.look()["r"]
+check("a message box is still told after the core's own look", "Card declined" in r, r[-400:])
+# A list that shifts under numbers from one look.
+step("a list", f"open('{base}/list')", f"in the user's {name}")
+r = go("for (const x of see('Unfollow').slice(0, 3)) click(x)"); check(f"numbers from one look, clicked while the list shifts ({go.ms:.0f} ms)", soon(lambda: "gone 1 2 3 " in title_of() + " ", 3), (title_of(), r[:300]))
+r = go(f"open('{base}/dl1'); log(read('')); open('{base}/dl2'); wait(500); click('download')"); check("a name that starts with d is looked for in the page there is", soon(lambda: "got two" in title_of(), 3), (title_of(), r[:300]))
+step("scrolling past what stays put", f"open('{base}/pinned'); scroll(1)", "scrolled 1.0")
+r = go(f"open('{base}/smooth'); click('far down')"); check(f"a click after a smooth scroll lands ({go.ms:.0f} ms)", soon(lambda: "pressed far down" in title_of(), 3), (title_of(), r[:300]))
+# The page scrolls smoothly: once the scrolling is told of, it is over.
+r = go("scroll(-2)"); was = title_of(); time.sleep(1.2); check(f"a scroll is over when it says so ({go.ms:.0f} ms)", "scrolled -2.0" in r and was == title_of(), (was, title_of(), r[:120]))
+# The new tab is slow to come, and the old one moves on by itself meanwhile.
+(run / "slow").touch()
+r = go(f"open('{base}/hop'); open('{base}/slowly', {{new: true}})"); (run / "slow").unlink(); h = head()
+check("the new tab, not the old one that moved on", "slowly page" in h, (r[:300], h))
+
+# A second window of the same browser.
+argv = [str(run / "launch")]; env = {**os.environ, "HOME": str(home), "MOZ_ENABLE_WAYLAND": "1"}
+def browser(*a): subprocess.Popen([*argv, *a], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def window(part): return next((w for w in windows() if part in w["title"] and "Testing" not in w["app"] and "Chromium" not in w["app"]), None)
+def raise_(part):
+    subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(window(part)["id"])], capture_output=True)
+    soon(lambda: part in title_of()); time.sleep(.5)
+browser("--new-window", base + "/left"); assert soon(lambda: window("left page"), 20), windows()
+time.sleep(.5); browser(base + "/right"); assert soon(lambda: window("right page"), 20), windows()
+raise_("slowly page"); go("log(read(''))"); raise_("right page")
+r = go("tab('close')"); ok = soon(lambda: window("left page") and window("slowly page"), 3)
+check(f"closing closes a tab of the window in use, not of the one looked at before ({go.ms:.0f} ms)", "closed 1 tab" in r and ok, (r, [w["title"] for w in windows()]))
+raise_("slowly page"); go("log(read(''))"); raise_("left page")
+r = go("tab('slowly page')"); check(f"a tab in the other window comes to the front ({go.ms:.0f} ms)", "switched to slowly page" in r and soon(lambda: "slowly page" in title_of(), 3), (r, title_of()))
+
+# A window that can't be read comes to the front, where the browser goes on saying its window is the active one.
+said = []; p = subprocess.Popen([sys.executable, str(REPO / "tests/pages/unreadable.py")], env={**env, "GTK_A11Y": "none"}, stdout=subprocess.PIPE, text=True)
+threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
+assert soon(lambda: "unreadable" in title_of(), 20), windows(); time.sleep(.5)
+r = go("hover('640,400'); scroll(2)"); check("what can't be read is scrolled with the wheel", "FAILED" not in r and soon(lambda: any(l.startswith("at ") and int(l[3:]) > 0 for l in said), 3), (r, said[-3:]))
+r = go("tab('close')"); time.sleep(.5); keys = [l for l in said if l.startswith("key")]
+check("a browser shortcut is not typed into another window", not keys and "closed 1 tab" in r, (r, keys))
+p.kill()
+
+# Players: one that says nothing of its position moving, and one that hangs.
+def player(*a):
+    q = subprocess.Popen([sys.executable, str(REPO / "tests/pages/player.py"), *a], stdout=subprocess.PIPE, text=True); assert q.stdout.readline() == "ready\n"; return q
+song = player("song"); vols = []; threading.Thread(target=lambda: vols.extend(song.stdout), daemon=True).start()
+step("seeking in a player", "media('seek', '+30')", "", "stayed at"); step("twice, from where it is now", "media('seek', '+30')", "", "stayed at")
+r = go("media('volume', 30); media('mute'); media('unmute')"); check("unmuting goes back to the level it had", soon(lambda: vols[-1:] == ["volume 0.3\n"], 2), (r, vols))
+hung = player("aaa"); hung.send_signal(signal.SIGSTOP)
+r = go("media('pause')"); check(f"a player that hangs does not hold up another ({go.ms:.0f} ms)", "FAILED" not in r and go.ms < 6000, r)
+song.kill(); song.wait()
+r = go("media('play')"); check(f"and alone it is told of ({go.ms:.0f} ms)", "does not answer" in r and go.ms < 6000, r)
+hung.kill(); hung.wait()
 c.close(); srv.shutdown(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
