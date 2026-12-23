@@ -31,6 +31,8 @@ export class Hand {
     /** @type {any} */
     _device = null;
     _busy = false;
+    /** When what is under way is done. @type {Promise<void> | null} */
+    _over = null;
     /** How far we have moved the pointer away from where the user has it. @type {[number, number]} */
     _off = [0, 0];
     /** @type {number[]} */
@@ -64,6 +66,8 @@ export class Hand {
     _ours = 0;
     /** How many presses of it are still to come by. */
     _due = 0;
+    /** The user has pressed theirs right before ours. */
+    _spoilt = false;
     _grabbed = 0;
     /** @type {any} */
     _grab = null;
@@ -254,7 +258,7 @@ export class Hand {
                 else if (trip.there && away <= off)
                     this._arrived();
             }
-            if (!this._isThere() && !trip?.there) {
+            if (!this._isThere() && !trip?.there && !this._down && !this._lifting) {
                 // GNOME has the pointer where it is, so what the user did meanwhile can go on to where they did it.
                 this._posed = false;
                 this._late.push(...this._kept.map(e => (e.put(), name(e))));
@@ -271,12 +275,18 @@ export class Hand {
             return;
         }
         const button = type === SCROLL ? 0 : event.get_button();
-        if (this._lifting && button === this._ours) {
+        // Not there yet, so this can't be ours: the user was a moment quicker, and ours won't come at all while they hold the button.
+        const home = !this._seenOff[0] && !this._seenOff[1];
+        const early = type === BUTTON_PRESS && (trip ? !trip.there : this._down && this._due > 0 && home);
+        if (early && this._down)
+            this._spoilt = true;
+        const away = trip ? trip.there : (this._down || this._lifting) && !home;
+        if (this._lifting && away && button === this._ours) {
             // Ours is up already if this is a press, so it is a new one of the user's; `_letUp` sees that they hold it.
             this._caught ||= type === BUTTON_PRESS;
             if (this._caught)
                 this._stop();
-        } else if (this._down || this._lifting || trip?.there) {
+        } else if (away) {
             // The pointer itself is with the agent, so this one has the wrong place.
             if (type === SCROLL)
                 return;
@@ -298,7 +308,7 @@ export class Hand {
             this._late.push(name(event));
             event.copy().put();
             this._stop();
-        } else if (this._posed || this._kept.length) {
+        } else if (this._posed || this._kept.length || early) {
             // An app is told of a press without its place: it takes it to be where the pointer last moved. So GNOME has to learn of that first.
             if (!this._kept.length)
                 this._wake();
@@ -321,8 +331,24 @@ export class Hand {
         this._grab = null;
     }
 
+    /** Returns once all that was kept of what the user did is on its way. It never stays behind, or all that they do next would too. */
+    async _settle() {
+        for (let i = 0; this._device && !this._down && (this._kept.length || this._late.length); i++) {
+            if (i === 40) {
+                this._kept = [];
+                this._late = [];
+                this._watching();
+                return;
+            }
+            if (this._kept.length)
+                this._wake();
+            await sleep(3);
+        }
+    }
+
     /** What the user pressed meanwhile, where they have the pointer. */
     async _giveBack() {
+        await this._settle();
         const buttons = this._stray.splice(0);
         if (!buttons.length)
             return;
@@ -388,6 +414,7 @@ export class Hand {
      * @param {number} x @param {number} y @param {number} ours @param {number} presses how often `what` presses it @param {() => void} what
      */
     async _there(x, y, ours, presses, what) {
+        await this._turn();
         if (!this._mayI())
             return false;
         this._busy = true;
@@ -399,23 +426,45 @@ export class Hand {
         if (!stays)
             this._drop();
         this._picture.keep();
-        try {
-            let went = false;
-            const there = await this._go(x, y, () => (went = true, what()));
-            if (!went)
-                return false;
-            if (stay || stays)
-                this._pose(there);
-            if (this._device && stay) {
-                await sleep(stay);
-                this._wake();
+        let went = false;
+        const trip = this._go(x, y, () => (went = true, what()));
+        this._over = (async () => {
+            try {
+                let there = await trip;
+                // GNOME went there but left our press out: the user was quicker with theirs. Once more, when they are done.
+                while (went && there && this._due === presses && presses && this._device) {
+                    if (this._theirs()) {
+                        await sleep(5);
+                    } else {
+                        this._due = presses;
+                        there = await this._go(x, y, what);
+                    }
+                }
+                if (went && (stay || stays))
+                    this._pose(there);
+                if (went && this._device && stay) {
+                    await sleep(stay);
+                    this._wake();
+                }
+            } finally {
+                await this._giveBack();
+                // One that is done must not be waited for: it would be over at once, again and again, and GNOME would stand still.
+                this._over = null;
+                this._busy = false;
+                this._watching();
             }
-        } finally {
-            await this._giveBack();
-            this._busy = false;
-            this._watching();
-        }
-        return true;
+        })();
+        // The click is on its way by now, and what comes next waits for its turn.
+        if (stay)
+            await this._over;
+        return went;
+    }
+
+    /** Returns once nothing else is under way. */
+    async _turn() {
+        while (this._busy)
+            await (this._over ?? sleep(3));
+        await this._settle();
     }
 
     /** @param {number} x @param {number} y @param {keyof typeof BUTTONS} button @param {number} count */
@@ -441,6 +490,7 @@ export class Hand {
 
     /** Along the way at a speed that apps can follow. @param {[number, number][]} path */
     async drag(path) {
+        await this._turn();
         if (!this._mayI())
             return false;
         this._busy = true;
@@ -455,6 +505,8 @@ export class Hand {
                 await sleep(5);
                 if (!this._device)
                     return true;
+                if (this._spoilt)
+                    return false;
                 i = Math.max(i + 1, Math.min(path.length - 1, Math.floor((now() - start) / whole * path.length)));
                 this._to(...path[i]);
             }
@@ -465,8 +517,10 @@ export class Hand {
                 await this._letUp(...last);
             }
         } finally {
-            if (this._device && this._down)
+            if (this._device && this._down) {
                 this._back();
+                this._wake();
+            }
             // Before anything else of ours: what is pressed while our button is down is lost.
             await this._giveBack();
             this._busy = false;
@@ -484,6 +538,7 @@ export class Hand {
             return false;
         }
         this._due = 1;
+        this._spoilt = false;
         this._home = this._now = this._at();
         this._off = [0, 0];
         this._seenOff = [0, 0];
@@ -501,6 +556,7 @@ export class Hand {
      * @param {number} x @param {number} y
      */
     async point(x, y) {
+        await this._turn();
         if (!this._mayI())
             return false;
         this._until = now() + HELD_MS * 1000;
@@ -554,6 +610,7 @@ export class Hand {
 
     /** The left button where the pointer is staying; false if it isn't. @param {boolean} down */
     async press(down) {
+        await this._turn();
         if (!this._held || !down && !this._down)
             return !!this._held;
         if (down === this._down)
@@ -585,8 +642,9 @@ export class Hand {
     }
 
     /** GNOME goes by the user's pointer again. */
-    rest() {
-        if (this._busy || !this._held && !this._down)
+    async rest() {
+        await this._turn();
+        if (!this._device || !this._held && !this._down)
             return;
         this._drop();
         this._wake();
