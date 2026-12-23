@@ -1440,42 +1440,43 @@ with just the answer. A new program waits for this one to end, unless its first 
         }
         let looked = Instant::now();
         crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
-        let (places, still) = self.app.unmoved().await;
-        let mut done = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
-        if !still.is_empty() {
-            done += &format!("\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; "));
-        }
+        let log = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
+        let told = |still: &[String]| if still.is_empty() { log.clone() } else { format!("{log}\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; ")) };
+        // Who works by places has to see what came of it, and so has who is told little by a window.
+        let shot = (!r["picture"].is_null() || self.app.by_place() || self.app.blind.load(Ordering::Relaxed)).then(|| area(&r["picture"]));
         // Pressed, and nothing came of it: that isn't done, whatever the program thought.
-        if r["over"] == true && still.is_empty() {
+        let first = if r["over"] == true { Some(self.app.unmoved().await) } else { None };
+        if first.as_ref().is_some_and(|s| s.is_empty()) {
             self.over.store(true, Ordering::SeqCst);
             self.turn.lock().unwrap().over = true;
-            return Ok(Out::Text(done));
+            return Ok(Out::Text(log));
         }
         let seen = async {
-            self.app.settle().await;
-            self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string())
+            let still = async { match first { Some(s) => s, None => self.app.unmoved().await } };
+            let ((screen, picture), still) = tokio::join!(self.app.outcome(who, 90, shot), still);
+            (screen.unwrap_or_else(|e| e.to_string()), picture, still)
         };
-        let screen = tokio::select! {
+        let (screen, mut picture, still) = tokio::select! {
             s = seen => s,
             _ = async {
                 self.more.notified().await;
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            } => "(the page is still loading)".into(),
+            } => ("(the page is still loading)".into(), None, vec![]),
         };
+        let mut done = told(&still);
         if let Some(a) = self.advice() {
             done += &a;
         }
         self.job.lock().unwrap().add(format!("[the screen now: {}]", head(&screen)));
         self.glance();
         let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
-        // Who works by places has to see what came of it.
-        if r["picture"].is_null() && !(places || self.app.blind.load(Ordering::Relaxed)) {
-            self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
-            return Ok(Out::Text(text));
+        if picture.is_none() && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
+            self.app.still().await;
+            picture = Some(self.app.screenshot(shot.flatten()).await);
         }
-        self.app.still().await;
-        let (n, j) = self.app.screenshot(area(&r["picture"])).await?;
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
+        let Some(picture) = picture else { return Ok(Out::Text(text)) };
+        let (n, j) = picture?;
         Ok(Out::Image(format!("{text}\n{n}"), j))
     }
 }

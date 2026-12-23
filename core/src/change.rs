@@ -1,7 +1,9 @@
 //! What changed on the screen, from its frames: whether a click did anything, and when things have come to rest. Works for
 //! every app, also one that tells nothing about itself.
 use crate::desk::Frames;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// Every so many pixels across and down one is looked at.
 const STEP: usize = 6;
@@ -21,7 +23,7 @@ impl Glance {
         Self::of(px, w, dense)
     }
 
-    fn of(px: &[u8], w: usize, dense: f64) -> Glance {
+    pub fn of(px: &[u8], w: usize, dense: f64) -> Glance {
         let at = px.chunks_exact(w.max(1) * 4).step_by(STEP).flat_map(|r| r.as_chunks::<4>().0.iter().step_by(STEP).map(|p| [p[0], p[1], p[2]])).collect();
         Glance { w: w.div_ceil(STEP), gap: STEP as f64 / dense, at }
     }
@@ -47,27 +49,103 @@ impl Glance {
     }
 }
 
-/// Returns once the screen is different from `before` and has stayed as it is for a moment. Only the caller knows how long that is worth waiting for.
-pub async fn rest(f: &Frames, dense: f64, before: &Glance, except: impl Fn() -> Vec<[f64; 4]>) {
-    let (mut px, mut seq) = (vec![], f.seq.clone());
-    let (mut last, mut since) = (before.clone(), Instant::now());
-    loop {
-        seq.mark_unchanged();
-        let now = Glance::take(f, dense, &mut px);
-        let ours = except();
-        // A cursor that blinks or a clock that ticks is not movement.
-        if now.moved(&last, &ours) > 0.0004 {
-            (last, since) = (now.clone(), Instant::now());
+/// How little of the screen may be different for it to count as the same: a cursor that blinks or a clock that ticks is not movement.
+const SAME: f64 = 0.0004;
+/// From here on it is a new view. Something smaller may only be the button that was pressed.
+pub const NEW: f64 = 0.02;
+
+/// What the screen has done since an action.
+#[derive(Clone, Copy)]
+pub struct Moved {
+    /// How much of it is different now.
+    pub far: f64,
+    /// When it last moved.
+    pub since: Instant,
+}
+
+/// Follows the screen from an action on, so that by the time somebody asks it is known since when it has been at rest.
+pub struct Watch {
+    now: watch::Receiver<Moved>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Watch {
+    /// `before`: the screen before the action. The capture may be ended meanwhile; a watch doesn't hold on to it.
+    pub fn start(f: &Arc<Frames>, dense: f64, before: Glance, except: impl Fn() -> Vec<[f64; 4]> + Send + 'static) -> Watch {
+        let began = Instant::now();
+        let (tx, now) = watch::channel(Moved { far: 0.0, since: began });
+        let (f, mut seq) = (Arc::downgrade(f), f.seq.clone());
+        let task = tokio::spawn(async move {
+            let (mut px, mut last) = (vec![], before.clone());
+            loop {
+                seq.mark_unchanged();
+                {
+                    let Some(f) = f.upgrade() else { return };
+                    let (now, ours) = (Glance::take(&f, dense, &mut px), except());
+                    let since = if now.moved(&last, &ours) > SAME { Instant::now() } else { tx.borrow().since };
+                    if since != tx.borrow().since {
+                        last = now.clone();
+                    }
+                    tx.send_replace(Moved { far: now.moved(&before, &ours), since });
+                }
+                // The clock is looked at now and then too: our own windows move without the rest of the screen.
+                match tokio::time::timeout(Duration::from_millis(60), seq.changed()).await {
+                    Ok(Err(_)) => return,
+                    // Not more often than the eye would.
+                    Ok(Ok(())) => tokio::time::sleep(Duration::from_millis(12)).await,
+                    Err(_) => {}
+                }
+            }
+        });
+        Watch { now, task }
+    }
+
+    pub fn now(&self) -> Moved {
+        *self.now.borrow()
+    }
+
+    /// Whether it still follows: the capture may have ended.
+    pub fn lives(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Returns once what was done, and was over at `done`, has come to something that is at rest. Only the caller knows how long that is worth waiting for.
+    pub async fn rest(&self, done: Instant) {
+        loop {
+            let m = self.now();
+            let quiet = if m.far > NEW { 180 } else { 600 };
+            if m.far > SAME && m.since.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(12)).await;
         }
-        let far = now.moved(before, &ours);
-        // A new view is what was waited for. Something small may only be the button that was pressed.
-        let quiet = if far > 0.02 { 180 } else { 600 };
-        if far > 0.0004 && since.elapsed() >= Duration::from_millis(quiet) {
-            return;
+    }
+
+    /// The same for who only wants to see what came of it, if anything: where nothing has moved for this long, nothing will. False if it doesn't come to rest.
+    pub async fn calm(&self, done: Instant, max: Duration) -> bool {
+        let end = Instant::now() + max;
+        loop {
+            let m = self.now();
+            let (from, quiet) = match m.far > SAME {
+                false => (done, 450),
+                // What moved before the action was over may have been the way to it, such as scrolling there.
+                true if m.since < done => (done, 300),
+                true => (m.since, if m.far > NEW { 150 } else { 300 }),
+            };
+            if from.elapsed() >= Duration::from_millis(quiet) {
+                return true;
+            }
+            if !self.lives() || Instant::now() > end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(8)).await;
         }
-        let _ = tokio::time::timeout(Duration::from_millis(60), seq.changed()).await;
-        // Not more often than the eye would.
-        tokio::time::sleep(Duration::from_millis(12)).await;
     }
 }
 

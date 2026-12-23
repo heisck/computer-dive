@@ -35,7 +35,7 @@ fn trace(what: &str) {
 }
 
 /// The same for what the session log has in another form.
-fn debug(what: &str) {
+pub fn debug(what: &str) {
     use std::sync::LazyLock;
     static ON: LazyLock<Option<std::time::Instant>> = LazyLock::new(|| std::env::var_os("DIVE_DEBUG").map(|_| std::time::Instant::now()));
     if let Some(t) = *ON {
