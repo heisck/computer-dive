@@ -8,28 +8,30 @@ import St from 'gi://St';
 
 const WATCH_MS = 300; // after something was done, this is how long an app may take to change the picture for it
 const SETTLE_MS = 60;
+const ROOM = 256; // the largest pointer it has room for
 /** For tests, which can only look at pictures of the screen. */
 const EVERYWHERE = !!GLib.getenv('DIVE_SHOW_POINTER');
 const now = () => GLib.get_monotonic_time() / 1000;
 
 // Drawn over everything on the stage, but not in the pictures that the agent gets of the screen, where the pointer isn't either.
-const Drawn = GObject.registerClass(class ComputerDivePointer extends Clutter.Effect {
+const Sprite = GObject.registerClass({Implements: [Clutter.Content]}, class ComputerDivePointer extends GObject.Object {
     /** @type {any} */
     texture = null;
     /** This is for the screen itself, and not for a picture that someone takes of it. */
     onScreen = false;
-    /** @type {[number, number, number, number]} */
-    box = [0, 0, 0, 0];
 
-    /** @param {any} node @param {any} context @param {any} flags */
-    vfunc_paint(node, context, flags) {
-        super.vfunc_paint(node, context, flags);
+    size = [0, 0];
+
+    vfunc_get_preferred_size() {
+        return [false, 0, 0];
+    }
+
+    /** @param {any} _actor @param {any} node @param {any} _context */
+    vfunc_paint_content(_actor, node, _context) {
         if (!this.texture || !this.onScreen && !EVERYWHERE)
             return;
-        this.onScreen = false;
-        const [x, y, w, h] = this.box;
         const picture = new Clutter.TextureNode(this.texture, null, Clutter.ScalingFilter.LINEAR, Clutter.ScalingFilter.LINEAR);
-        picture.add_rectangle(new Clutter.ActorBox({x1: x, y1: y, x2: x + w, y2: y + h}));
+        picture.add_rectangle(new Clutter.ActorBox({x1: 0, y1: 0, x2: this.size[0], y2: this.size[1]}));
         node.add_child(picture);
     }
 });
@@ -52,8 +54,11 @@ export class Picture {
         this._place = place;
         this._tracker = global.backend.get_cursor_tracker();
         this._changes = this._tracker.connect('cursor-changed', () => this._changed());
-        this._drawn = new Drawn();
-        this._paints = global.stage.connect('paint-view', () => (this._drawn.onScreen = this._standing));
+        this._sprite = new Sprite();
+        this._actor = new Clutter.Actor({content: this._sprite, visible: false, reactive: false, width: ROOM, height: ROOM});
+        global.stage.add_child(this._actor);
+        this._paints = [global.stage.connect('paint-view', () => (this._sprite.onScreen = true)),
+            global.stage.connect('after-paint', () => (this._sprite.onScreen = false))];
     }
 
     /** From now on it is to look as it does. */
@@ -87,9 +92,11 @@ export class Picture {
         this._seat = global.stage.get_context().get_backend().get_default_seat();
         // Without this apps would lose the pointer while it is hidden.
         this._seat.inhibit_unfocus();
-        this._drawn.texture = this._was.texture;
+        this._sprite.texture = this._was.texture;
+        this._sprite.invalidate();
+        global.stage.set_child_above_sibling(this._actor, null);
         this._draw();
-        global.stage.add_effect(this._drawn);
+        this._actor.show();
         this._tracker.inhibit_cursor_visibility();
     }
 
@@ -99,9 +106,8 @@ export class Picture {
         this._standing = false;
         this._tracker.uninhibit_cursor_visibility();
         this._seat.uninhibit_unfocus();
-        global.stage.remove_effect(this._drawn);
-        this._drawn.texture = null;
-        global.stage.queue_redraw();
+        this._actor.hide();
+        this._sprite.texture = null;
     }
 
     _changed() {
@@ -132,8 +138,9 @@ export class Picture {
         // It is as large as it is in the screen's own pixels, and begins on a whole one of them, as the real one does.
         const own = global.display.get_monitor_scale(global.display.get_current_monitor()) / St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [x, y] = this._at.map((v, i) => Math.round(v * own - hot[i] * scale) / own);
-        this._drawn.box = [x, y, texture.get_width() * scale / own, texture.get_height() * scale / own];
-        global.stage.queue_redraw();
+        this._sprite.size = [texture.get_width() * scale / own, texture.get_height() * scale / own];
+        // Not its position: that takes a new layout, and for one frame it would be seen where it stood the last time.
+        this._actor.set({translation_x: x, translation_y: y});
     }
 
     /** Shows the real one again once the user has moved it and its picture has come to rest. */
@@ -154,6 +161,7 @@ export class Picture {
             GLib.source_remove(this._timer);
         this._hide();
         this._tracker.disconnect(this._changes);
-        global.stage.disconnect(this._paints);
+        this._paints.forEach(id => global.stage.disconnect(id));
+        this._actor.destroy();
     }
 }

@@ -13,8 +13,8 @@ const HELD = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MA
 const {PRESSED, RELEASED} = Clutter.ButtonState;
 /** How long the pointer stays at a place at most when nothing more is asked for. */
 const HELD_MS = 5000;
-/** By then the compositor's input thread has done a move that we asked for. */
-const LANDS_US = 4000;
+/** By then the compositor's input thread has done a move that we asked for, however busy the computer is. */
+const LANDS_US = 100000;
 const now = () => GLib.get_monotonic_time();
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = ms => new Promise(done => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, () => (done(), GLib.SOURCE_REMOVE)));
@@ -27,9 +27,9 @@ export class Hand {
     _off = [0, 0];
     /** @type {number[]} */
     _home = [0, 0];
-    /** When we last moved it. The compositor's input thread does it a moment later. */
-    _movedAt = 0;
-    /** Where it is staying for the agent, until the user moves it. @type {[number, number] | null} */
+    /** How far it was a moment ago. @type {{off: [number, number], until: number}[]} */
+    _were = [];
+    /** While it is staying somewhere for the agent, where the user had it then. @type {number[] | null} */
     _held = null;
     _down = false;
     _until = 0;
@@ -54,13 +54,16 @@ export class Hand {
         return [x, y];
     }
 
-    /** Where the user has the pointer. Just after we moved it, it can't be told yet whether that is done, so it is what it was. */
+    /**
+     * Where the user has the pointer. The compositor's input thread moves it some time after we ask, so what is read may be from
+     * before that: of the ways it could have been away by then, it is the one that has the user nearest to where they just were.
+     */
     _place() {
-        if (now() - this._movedAt > LANDS_US) {
-            const [x, y] = this._at();
-            this._home = [x - this._off[0], y - this._off[1]];
-        }
-        return this._home;
+        const [x, y] = this._at(), [wasX, wasY] = this._home;
+        this._were = this._were.filter(w => w.until > now());
+        const homes = [this._off, ...this._were.map(w => w.off)].map(([dx, dy]) => [x - dx, y - dy]);
+        const far = (/** @type {number[]} */ h) => Math.hypot(h[0] - wasX, h[1] - wasY);
+        return this._home = homes.reduce((best, h) => far(h) < far(best) ? h : best);
     }
 
     /**
@@ -70,8 +73,8 @@ export class Hand {
     _by(dx, dy) {
         const [x, y] = this._place();
         this._takeover.expect(x + this._off[0] + dx, y + this._off[1] + dy);
+        this._were.push({off: this._off, until: now() + LANDS_US});
         this._off = [this._off[0] + dx, this._off[1] + dy];
-        this._movedAt = now();
         // Where GNOME counts in the screen's own pixels, it makes a distance longer by the scale.
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         this._device.notify_relative_motion(now(), dx / scale, dy / scale);
@@ -100,8 +103,8 @@ export class Hand {
 
     /** The pointer has moved. If it was the user, they get it back where it stays for the agent. */
     _seen() {
-        if (this._held && !this._busy && now() - this._movedAt > LANDS_US) {
-            const [x, y] = this._at();
+        if (this._held && !this._busy) {
+            const [x, y] = this._place();
             if (Math.hypot(x - this._held[0], y - this._held[1]) > 0.5)
                 this._back();
         }
@@ -194,6 +197,9 @@ export class Hand {
                 this._to(...place);
             }
             await sleep(5);
+            // The user may have moved it meanwhile, and it is to be let go at the very place.
+            if (this._device)
+                this._to(...path[path.length - 1]);
         } finally {
             this._busy = false;
             if (this._device)
@@ -215,7 +221,7 @@ export class Hand {
             this._picture.stand();
         }
         this._to(x, y);
-        this._held = [x, y];
+        this._held = this._home;
         this._until = now() + HELD_MS * 1000;
         this._timer ||= GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
             if (now() < this._until)
