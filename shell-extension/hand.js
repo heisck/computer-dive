@@ -20,8 +20,6 @@ const DRAG_MS = 60;
 const STILL_MS = 80;
 /** No trip there and back takes this long, unless the screen was just locked or the like. */
 const LOST_MS = 300;
-/** By then the compositor's input thread has done a move that we asked for, however busy the computer is. */
-const LANDS_US = 100000;
 const now = () => GLib.get_monotonic_time();
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = ms => new Promise(done => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, () => (done(), GLib.SOURCE_REMOVE)));
@@ -37,8 +35,12 @@ export class Hand {
     _off = [0, 0];
     /** @type {number[]} */
     _home = [0, 0];
-    /** How far it was a moment ago. @type {{off: [number, number], until: number}[]} */
-    _were = [];
+    /** The same as far as GNOME has got, and what it still has to do. @type {number[]} */
+    _seenOff = [0, 0];
+    /** @type {number[][]} */
+    _ways = [];
+    /** @type {number[]} */
+    _now = [0, 0];
     /** Where it is to stay for the agent. @type {[number, number] | null} */
     _held = null;
     _until = 0;
@@ -92,21 +94,27 @@ export class Hand {
         return [x, y];
     }
 
-    /**
-     * Where the user has the pointer. The compositor's input thread moves it some time after we ask, so what is read may be from
-     * before that: of the ways it could have been away by then, it is the one that has the user nearest to where they just were.
-     */
+    /** Where the user has the pointer. While it is away for the agent that is what its motions add up to without ours. */
     _place() {
-        const [x, y] = this._at(), [wasX, wasY] = this._home;
-        this._were = this._were.filter(w => w.until > now());
-        const homes = [this._off, ...this._were.map(w => w.off)].map(([dx, dy]) => [x - dx, y - dy]);
-        const far = (/** @type {number[]} */ h) => Math.hypot(h[0] - wasX, h[1] - wasY);
-        const home = homes.reduce((best, h) => far(h) < far(best) ? h : best);
+        return this._down || this._lifting ? this._home : this._home = this._at();
+    }
+
+    /** It has moved while it is away; by us, if by just as much as is next. @param {number[]} at */
+    _counted([x, y]) {
+        const [dx, dy] = [x - this._now[0], y - this._now[1]], next = this._ways[0];
+        this._now = [x, y];
+        if (next && Math.abs(next[0] - dx) < 0.1 && Math.abs(next[1] - dy) < 0.1) {
+            this._ways.shift();
+            this._seenOff = [this._seenOff[0] + next[0], this._seenOff[1] + next[1]];
+        }
+        const home = [x - this._seenOff[0], y - this._seenOff[1]];
         // Pushed against an edge, it stays there, however far away the pointer itself could still go.
         const [w, h] = global.display.get_size();
-        const inside = [Math.max(0, Math.min(home[0], w - 1)), Math.max(0, Math.min(home[1], h - 1))];
-        this._off = [this._off[0] + home[0] - inside[0], this._off[1] + home[1] - inside[1]];
-        return this._home = inside;
+        this._home = [Math.max(0, Math.min(home[0], w - 1)), Math.max(0, Math.min(home[1], h - 1))];
+        const past = [home[0] - this._home[0], home[1] - this._home[1]];
+        this._seenOff = [this._seenOff[0] + past[0], this._seenOff[1] + past[1]];
+        this._off = [this._off[0] + past[0], this._off[1] + past[1]];
+        this._picture.follow();
     }
 
     /**
@@ -116,7 +124,7 @@ export class Hand {
     _by(dx, dy) {
         const [x, y] = this._place();
         this._takeover.expect(x + this._off[0] + dx, y + this._off[1] + dy);
-        this._were.push({off: this._off, until: now() + LANDS_US});
+        this._ways.push([dx, dy]);
         this._off = [this._off[0] + dx, this._off[1] + dy];
         // Where GNOME counts in the screen's own pixels, it makes a distance longer by the scale.
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -137,7 +145,6 @@ export class Hand {
         const [dx, dy] = this._off;
         if (dx || dy)
             this._by(-dx, -dy);
-        this._off = [0, 0];
         this._watching();
         this._picture.back();
     }
@@ -238,6 +245,8 @@ export class Hand {
         const type = event.type(), trip = this._trip;
         if (type === MOTION) {
             const [x, y] = event.get_coords();
+            if (this._down || this._lifting)
+                this._counted([x, y]);
             if (trip) {
                 const away = Math.hypot(x - trip.from[0], y - trip.from[1]), off = Math.hypot(x - trip.to[0], y - trip.to[1]);
                 if (!trip.there && off <= away)
@@ -475,6 +484,10 @@ export class Hand {
             return false;
         }
         this._due = 1;
+        this._home = this._now = this._at();
+        this._off = [0, 0];
+        this._seenOff = [0, 0];
+        this._ways = [];
         this._down = true;
         this._watching();
         this._to(x, y);
