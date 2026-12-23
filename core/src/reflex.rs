@@ -217,11 +217,9 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                     tokio::time::sleep_until(pressed + PRESS).await;
                     pressed = tokio::time::Instant::now();
                     if stays {
-                        let there = d2.move_to(x, y).await.and(d2.button("left", true).await);
-                        there.and(d2.button("left", false).await)
-                    } else {
-                        d2.click(x, y, "left", 1).await
+                        let _ = d2.move_to(x, y).await;
                     }
+                    d2.click(x, y, "left", 1).await
                 }
                 Io::Button(d) => {
                     if d {

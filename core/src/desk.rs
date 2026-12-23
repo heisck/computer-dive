@@ -304,7 +304,6 @@ impl Desk {
         let at = (x.clamp(0.0, s.0 as f64 - 1.0), y.clamp(0.0, s.1 as f64 - 1.0));
         *self.aim.lock().unwrap() = None;
         if self.by_shell("Tap", &(at.0, at.1, button, count)).await? {
-            self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
         self.move_to(x, y).await?;

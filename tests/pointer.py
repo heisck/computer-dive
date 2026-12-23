@@ -15,9 +15,14 @@ from gi.repository import Gtk
 def say(*a): print(*a, flush=True)
 def go(app):
     w = Gtk.ApplicationWindow(application=app, title="Under"); b = Gtk.Box(orientation=1); w.set_child(b)
-    b.append(Gtk.Label(height_request=250)); t = Gtk.TextView(vexpand=True); b.append(t)
+    top = Gtk.Box(height_request=250); b.append(top)
+    q = Gtk.GestureClick(button=0, propagation_phase=1); top.add_controller(q)
+    q.connect("pressed", lambda g, n, x, y: say("user", n, g.get_current_button(), round(x), round(y))); q.connect("released", lambda g, n, x, y: say("user up", round(x), round(y)))
+    z = Gtk.EventControllerScroll(flags=1); z.connect("scroll", lambda g, x, y: say("user scroll", y)); top.add_controller(z)
+    f = Gtk.GestureDrag(); f.connect("drag-end", lambda g, x, y: say("user dragged", round(x))); top.add_controller(f); t = Gtk.TextView(vexpand=True); b.append(t)
     c = Gtk.GestureClick(propagation_phase=1); c.connect("pressed", lambda g, n, x, y: say("press")); t.add_controller(c)
     s = Gtk.EventControllerScroll(flags=1); s.connect("scroll", lambda g, x, y: say("scroll", y)); t.add_controller(s)
+    t.get_buffer().set_text("some words of text to select " * 60); t.get_buffer().connect("mark-set", lambda b, i, k: b.get_has_selection() and say("selected"))
     m = Gtk.EventControllerMotion(); m.connect("enter", lambda *_: say("enter")); m.connect("leave", lambda *_: say("leave")); t.add_controller(m)
     d = Gtk.GestureDrag(propagation_phase=1); d.connect("drag-end", lambda g, x, y: say("dragged", round(x))); t.add_controller(d)
     w.maximize(); w.present()
@@ -67,5 +72,34 @@ for name, (acts, came) in jobs.items():
     check(f"{name}, while the user moves: nothing of their motion is lost", end and abs(end[0] - start[0] - sent * k) <= 1 and end[1] == start[1], f"moved {sent * k:.0f}, went {end and end[0] - start[0]}")
     check(f"{name}, while the user moves: it never jumps", not back and not lost and all(q[1:] == start[1:] for q in seen if q), f"{len(back)} steps back, gone in {lost} of {len(seen)} frames, another picture in {sum(q[2] != start[2] for q in seen if q)}")
     check(f"{name}, while the user moves: and it arrived", came() and not wrong, (wrong, out[:6]))
+# While Dive holds a hover, the user's hand does what it likes, without moving first.
+def button(down, b=0x110): user._input("NotifyPointerButton", "(ib)", b, down)
+def tap(b=0x110): button(True, b); user.pump(.03); button(False, b)
+def home(): user.move(200 * k, 170 * k); push(4); user.pump(.4)
+def mine(): return [l for l in out if l.startswith("user")]
+def theirs(): return [l for l in out if not l.startswith("user") and l not in ("enter", "leave")]
+def hovering(): return ([l for l in out if l in ("enter", "leave")] or [None])[-1] == "enter"
+hover = {"do": "hover", "on": at(TEXT)}
+home(); out.clear(); c.act(hover); user.pump(.2); tap(); user.pump(.15); own = mine()
+check("a click of the user's lands at their pointer, once, while Dive points elsewhere", [l.split()[1] for l in own] == ["1", "up", "dragged"] and not theirs(), out)
+user.pump(.3); check("and Dive goes on pointing after it", hovering(), out)
+x, y = map(int, own[0].split()[3:5]) if own else (0, 0); check("at the very place", abs(x - 204) <= 2, own)
+out.clear(); tap(); user.pump(.05); tap(); user.pump(.3); check("a double click", any(l.startswith("user 2") for l in mine()) and not theirs(), out)
+out.clear(); tap(0x111); user.pump(.3); check("a right click", any(l.startswith("user 1 3") for l in mine()) and not theirs(), out)
+out.clear(); button(True); [(push(10), user.pump(.01)) for _ in range(20)]; button(False); user.pump(.3); check("a drag of the user's", "user dragged 200" in out or "user dragged 160" in out, out); check("doesn't reach Dive's place", not theirs(), out)
+out.clear(); user._input("NotifyPointerAxisDiscrete", "(ui)", 0, 3); user.pump(.3); check("the user's wheel", sum(float(l.split()[2]) for l in mine() if "scroll" in l) == 3 and not theirs(), out)
+# A pointer that goes to places rather than by distances (tablet, remote desktop), and one pushed against the edge.
+home(); c.act(hover); user.pump(.2); user.move(300 * k, 200 * k); user.pump(.4); out.clear(); tap(); user.pump(.2); check("a pointer that jumps", [l.split()[3] for l in mine() if l.startswith("user 1")] == ["300"], out)
+out.clear(); c.act(click); user.pump(.2); check("and Dive's next click lands all the same", out.count("press") == 1, out)
+user.move(60 * k, 170 * k); user.pump(.2); c.act(hover); user.pump(.2); [(push(-20), user.pump(.005)) for _ in range(15)]; [(push(10), user.pump(.005)) for _ in range(5)]; out.clear(); tap(); user.pump(.2)
+check("pushed against the edge and 50 back", [l.split()[3] for l in mine() if l.startswith("user 1")] == [str(round(50 / (1.25 if os.environ.get("SCALE") else 1) * (1.25 if os.environ.get("SCALE") else 1)))], out)
+# Many clicks at any moment, while Dive clicks, points, turns the wheel and drags.
+import random
+for name, a in {"clicks": [click] * 150, "points": [hover, {"do": "hover", "on": "700,560"}] * 60, "turns the wheel": [{"do": "scroll", "by": .125}] * 100, "drags": [{"do": "drag", "on": at(TEXT), "to": "700,520"}] * 60}.items():
+    home(); out.clear(); over = []; t = threading.Thread(target=lambda: [c.act(*a) for _ in iter(lambda: bool(over), True)]); t.start(); n = 50; user.pump(.2)
+    for i in range(n): user.pump(random.uniform(.02, .12)); button(True); user.pump(random.uniform(.02, .09)); button(False)
+    over.append(1); t.join(); user.pump(.5); got = [l for l in mine() if l.split()[1].isdigit()]; right = [l for l in got if abs(int(l.split()[3]) - 204) <= 2]; ups = sum(l.startswith("user up") for l in out)
+    check(f"{n} clicks of the user's while Dive {name}: all land at their pointer", len(right) == n == len(got) and ups == n, f"{len(right)} there, {len(got) - len(right)} elsewhere in the part, {ups} releases; Dive's place had {out.count('press')} presses, {out.count('dragged -200')} whole drags, {sum(l.startswith('dragged') for l in out)} in all")
+    out.clear(); push(4); user.pump(.2); push(-4); user.pump(.2); tap(); user.pump(.2); check("and no button is left down", [l for l in out if l.startswith("user 1")] and "dragged" not in str(theirs()), out)
 v = sorted(c.act(click)[0]["ms"] for _ in range(60)); print(f"click x60: p50 {pct(v, .5)} p95 {pct(v, .95)} ms")
 c.close(); p.terminate(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

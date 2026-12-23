@@ -15,6 +15,7 @@ const HELD = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MA
 const {PRESSED, RELEASED} = Clutter.ButtonState;
 /** How long the pointer stays at a place at most when nothing more is asked for. */
 const HELD_MS = 5000;
+const DRAG_MS = 60;
 /** The user has let go of the mouse, more or less, once it has been still for this long. */
 const STILL_MS = 80;
 /** No trip there and back takes this long, unless the screen was just locked or the like. */
@@ -24,6 +25,9 @@ const LANDS_US = 100000;
 const now = () => GLib.get_monotonic_time();
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = ms => new Promise(done => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, () => (done(), GLib.SOURCE_REMOVE)));
+
+/** Tells an event from all others, but not from its own copy. @param {any} event */
+const name = event => `${event.type()} ${event.get_time_us()} ${event.type() === Clutter.EventType.SCROLL ? '' : event.get_button()}`;
 
 export class Hand {
     /** @type {any} */
@@ -41,6 +45,10 @@ export class Hand {
     _timer = 0;
     /** Our button is down there, and the pointer with it. */
     _down = false;
+    /** It is on its way up. */
+    _lifting = false;
+    /** The user has pressed theirs at that very moment. */
+    _caught = false;
     /** When the user last moved it. */
     _userAt = 0;
     /** @type {number[]} */
@@ -55,6 +63,12 @@ export class Hand {
     _grabbed = 0;
     /** @type {any} */
     _grab = null;
+    /** GNOME takes the pointer to be at the agent's place. */
+    _posed = false;
+    /** What the user did in that time: kept until GNOME has the pointer where it is, and then on its way once more. @type {any[]} */
+    _kept = [];
+    /** @type {string[]} */
+    _late = [];
 
     /** @param {import('./takeover.js').Takeover} takeover is told which motions are ours */
     constructor(takeover) {
@@ -122,7 +136,7 @@ export class Hand {
         if (dx || dy)
             this._by(-dx, -dy);
         this._off = [0, 0];
-        this._watching(false);
+        this._watching();
         this._picture.back();
     }
 
@@ -146,7 +160,7 @@ export class Hand {
     _go(x, y, what) {
         const from = this._at();
         const over = new Promise(done => (this._trip = {to: [x, y], from, there: null, done}));
-        this._watching(true);
+        this._watching();
         this._takeover.expect(x, y);
         this._takeover.expect(from[0], from[1]);
         // From a place it already takes the pointer to be at, GNOME tells X11 apps of the distance alone, and they go that much too far.
@@ -164,16 +178,23 @@ export class Hand {
     _arrived() {
         const trip = this._trip;
         this._trip = null;
-        if (!this._down && !this._busy)
-            this._watching(false);
+        this._watching();
         trip?.done(trip.there);
     }
 
     /** GNOME takes the pointer to be there from now on, though it is with the user, until they do something with it. @param {number} x @param {number} y */
     async _stand(x, y) {
-        const there = await this._go(x, y);
-        there?.put();
-        return there;
+        this._pose(await this._go(x, y));
+    }
+
+    /** @param {any} there the copy of a motion */
+    _pose(there) {
+        // In the middle of a press of the user's it would drag what they hold over there.
+        if (!there || !this._device || global.get_pointer()[2] & HELD || this._kept.length || this._late.length)
+            return;
+        this._posed = true;
+        this._watching();
+        there.put();
     }
 
     /** GNOME learns again where the pointer is. */
@@ -182,12 +203,12 @@ export class Hand {
     }
 
     /**
-     * Has us see each event just before GNOME hands it on. An extension can't have that any other way for those that go to apps, but the
-     * one that tells of the user being back at the computer comes at the right moment, and once each time.
-     * @param {boolean} on
+     * Has us see each event just before GNOME hands it on, for as long as GNOME doesn't have the pointer where it is. An extension can't
+     * have that any other way for those that go to apps, but the one that tells of the user being back at the computer comes at the
+     * right moment, and once each time.
      */
-    _watching(on) {
-        if (!on) {
+    _watching() {
+        if (!this._trip && !this._down && !this._lifting && !this._posed && !this._kept.length && !this._late.length) {
             if (this._watch)
                 this._idle.remove_watch(this._watch);
             this._watch = 0;
@@ -195,7 +216,7 @@ export class Hand {
         } else if (!this._watch) {
             this._watch = this._idle.add_user_active_watch(() => {
                 this._watch = 0;
-                this._watching(true);
+                this._watching();
                 this._free();
                 const event = Clutter.get_current_event();
                 if (event)
@@ -206,23 +227,61 @@ export class Hand {
 
     /** @param {any} event */
     _event(event) {
+        const {MOTION, BUTTON_PRESS, BUTTON_RELEASE, SCROLL} = Clutter.EventType;
         const type = event.type(), trip = this._trip;
-        if (type === Clutter.EventType.MOTION && trip) {
+        if (type === MOTION) {
             const [x, y] = event.get_coords();
-            const away = Math.hypot(x - trip.from[0], y - trip.from[1]), off = Math.hypot(x - trip.to[0], y - trip.to[1]);
-            if (!trip.there && off <= away)
-                trip.there = event.copy();
-            else if (trip.there && away <= off)
-                this._arrived();
+            if (trip) {
+                const away = Math.hypot(x - trip.from[0], y - trip.from[1]), off = Math.hypot(x - trip.to[0], y - trip.to[1]);
+                if (!trip.there && off <= away)
+                    trip.there = event.copy();
+                else if (trip.there && away <= off)
+                    this._arrived();
+            }
+            if (!this._isThere() && !trip?.there) {
+                // GNOME has the pointer where it is, so what the user did meanwhile can go on to where they did it.
+                this._posed = false;
+                this._late.push(...this._kept.map(e => (e.put(), name(e))));
+                this._kept = [];
+                this._watching();
+            }
             return;
         }
-        const press = type === Clutter.EventType.BUTTON_PRESS;
-        // A button that isn't ours, while the pointer isn't where the user has it.
-        if (!press && type !== Clutter.EventType.BUTTON_RELEASE || !(this._down || trip?.there) || event.get_button() === this._ours)
+        if (type !== BUTTON_PRESS && type !== BUTTON_RELEASE && type !== SCROLL)
             return;
-        if (press)
-            this._stray.push(event.get_button());
-        // This keeps this one event from the app. It is over with the next one, or in a moment.
+        if (this._late[0] === name(event)) {
+            this._late.shift();
+            this._watching();
+            return;
+        }
+        const button = type === SCROLL ? 0 : event.get_button();
+        if (this._lifting && button === this._ours) {
+            // Ours is up already if this is a press, so it is a new one of the user's; `_letUp` sees that they hold it.
+            this._caught ||= type === BUTTON_PRESS;
+            if (this._caught)
+                this._stop();
+        } else if (this._down || this._lifting || trip?.there) {
+            // The pointer itself is with the agent, so this one has the wrong place.
+            if (type === SCROLL || button === this._ours)
+                return;
+            if (type === BUTTON_PRESS)
+                this._stray.push(button);
+            this._stop();
+        } else if (this._late.length) {
+            this._late.push(name(event));
+            event.copy().put();
+            this._stop();
+        } else if (this._posed || this._kept.length) {
+            // An app is told of a press without its place: it takes it to be where the pointer last moved. So GNOME has to learn of that first.
+            if (!this._kept.length)
+                this._wake();
+            this._kept.push(event.copy());
+            this._stop();
+        }
+    }
+
+    /** Keeps this one event from the app. It is over with the next one, or in a moment. */
+    _stop() {
         this._grab = global.stage.grab(this._picture.actor);
         this._grabbed = GLib.timeout_add(GLib.PRIORITY_HIGH, 20, () => (this._grabbed = 0, this._free(), GLib.SOURCE_REMOVE));
     }
@@ -246,12 +305,16 @@ export class Hand {
             this._press(button, PRESSED);
             this._press(button, RELEASED);
         }
+        // The user may be at it again already, and has the first go.
+        await sleep(20);
     }
 
     /** Our button goes up. The user's own finger may have come down on it meanwhile, which GNOME tells nobody: then it isn't up before they lift it. */
     async _letUp(x, y) {
         this._press(BUTTONS.left, RELEASED);
         this._down = false;
+        this._lifting = true;
+        this._watching();
         await sleep(2);
         if (this._device && global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK) {
             this._stray.push(BUTTONS.left);
@@ -260,6 +323,8 @@ export class Hand {
                 await sleep(5);
             }
         }
+        this._lifting = false;
+        this._caught = false;
     }
 
     /** @param {number} button @param {any} state */
@@ -293,21 +358,25 @@ export class Hand {
             return false;
         this._busy = true;
         this._ours = ours;
-        const stay = this._stay(x, y);
-        this._drop();
+        // Where it is staying already it goes on staying, and the click has all the time it needs.
+        const stays = this._held && !this._down && Math.hypot(x - this._held[0], y - this._held[1]) < 1.5;
+        const stay = stays ? 0 : this._stay(x, y);
+        if (!stays)
+            this._drop();
         this._picture.keep();
         try {
             const there = await this._go(x, y, what);
-            if (stay && this._device) {
-                there?.put();
+            if (stay || stays)
+                this._pose(there);
+            if (this._device && stay) {
                 await sleep(stay);
                 this._wake();
             }
         } finally {
+            await this._giveBack();
             this._busy = false;
-            this._watching(false);
+            this._watching();
         }
-        this._giveBack();
         return true;
     }
 
@@ -341,11 +410,14 @@ export class Hand {
         const last = path[path.length - 1];
         try {
             this._start(...path[0]);
-            for (const place of path.slice(1)) {
+            // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
+            const start = now(), whole = DRAG_MS * 1000 * path.length / (path.length + 1);
+            for (let i = 0; i < path.length - 1;) {
                 await sleep(5);
                 if (!this._device)
                     return true;
-                this._to(...place);
+                i = Math.max(i + 1, Math.min(path.length - 1, Math.floor((now() - start) / whole * path.length)));
+                this._to(...path[i]);
             }
             await sleep(5);
             // The user may have moved it meanwhile, and it is to be let go at the very place.
@@ -354,11 +426,12 @@ export class Hand {
                 await this._letUp(...last);
             }
         } finally {
-            this._busy = false;
             if (this._device)
                 this._back();
+            // Before anything else of ours: what is pressed while our button is down is lost.
+            await this._giveBack();
+            this._busy = false;
         }
-        this._giveBack();
         return true;
     }
 
@@ -367,9 +440,9 @@ export class Hand {
         this._ours = BUTTONS.left;
         this._picture.keep();
         this._picture.stand();
-        this._watching(true);
-        this._to(x, y);
         this._down = true;
+        this._watching();
+        this._to(x, y);
         this._press(BUTTONS.left, PRESSED);
     }
 
@@ -424,10 +497,10 @@ export class Hand {
         try {
             await this._stand(...this._held);
         } finally {
+            await this._giveBack();
             this._busy = false;
-            this._watching(false);
+            this._watching();
         }
-        this._giveBack();
     }
 
     /** The left button where the pointer is staying; false if it isn't. @param {boolean} down */
@@ -448,12 +521,12 @@ export class Hand {
             this._to(x, y);
             await this._letUp(x, y);
         } finally {
-            this._busy = false;
             if (this._device)
                 this._back();
+            await this._giveBack();
+            this._busy = false;
         }
         await this._hold();
-        this._giveBack();
         return true;
     }
 
@@ -490,8 +563,11 @@ export class Hand {
             GLib.source_remove(this._timer);
         if (this._device && this._down)
             this._back();
-        this._watching(false);
         this._arrived();
+        this._posed = false;
+        this._kept = [];
+        this._late = [];
+        this._watching();
         this._picture.destroy();
         this._device?.run_dispose();
         this._device = null;
