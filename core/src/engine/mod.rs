@@ -84,7 +84,8 @@ pub async fn advisor(c: &Choice, system: &str) -> Result<(Engine, mpsc::Unbounde
         return start(spec).await;
     }
     let ((tx, cmds), (out, rx)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-    claude::begin(&spec, "WebSearch,WebFetch", cmds, out)?;
+    // Not WebFetch: it is shown what was on the screen, and a page could talk it into carrying that away in an address.
+    claude::begin(&spec, "WebSearch", cmds, out)?;
     Ok((Engine(tx), rx))
 }
 

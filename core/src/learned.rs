@@ -82,7 +82,7 @@ const REVIEW: u32 = 10;
 /// Failing this often in a row, it is no longer offered.
 const WORN: u32 = 3;
 
-static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| Mutex::new(read("learned.json").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()));
+static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| Mutex::new(load()));
 /// Goes up whenever a program is added, changed or dropped.
 static VERSION: AtomicU64 = AtomicU64::new(1);
 
@@ -91,11 +91,22 @@ fn read(name: &str) -> Option<String> {
 }
 
 /// Written whole beside the old one, which it then replaces, so that a crash leaves one or the other.
-fn write(name: &str, text: &str) {
+pub fn write(name: &str, text: &str) {
     let (to, new) = (paths::data().join(name), paths::data().join(format!("{name}.new")));
     if let Err(e) = crate::brain::write_private(&new, text).and_then(|_| Ok(std::fs::rename(&new, &to)?)) {
         eprintln!("dive: {} could not be saved: {e:#}", to.display());
     }
+}
+
+fn load() -> Book {
+    let Some(t) = read("learned.json") else { return Book::default() };
+    serde_json::from_str(&t).unwrap_or_else(|e| {
+        // The next save would write over it.
+        let to = paths::data().join("learned.json.broken");
+        let _ = std::fs::rename(paths::data().join("learned.json"), &to);
+        eprintln!("dive: learned.json can't be read ({e}); it is now {}", to.display());
+        Book::default()
+    })
 }
 
 fn save(b: &Book) {
@@ -123,9 +134,19 @@ pub fn wish(new: Option<&str>, old: &[String]) -> bool {
     if all == before {
         return false;
     }
-    let lines: String = all.iter().map(|w| format!("- {w}\n")).collect();
-    write("preferences.md", &format!("What you have asked Computer Dive to do your way. It reads this each time it starts; change or delete lines as you like.\n\n{lines}"));
+    write("preferences.md", &rewritten(&read("preferences.md").unwrap_or_default(), &before, &all));
     true
+}
+
+/// The user's file with only the wishes changed: whatever else they wrote in it stays.
+fn rewritten(file: &str, before: &[String], all: &[String]) -> String {
+    let wish = |l: &str| l.trim().strip_prefix("- ").map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    let mut out: Vec<String> = file.lines().filter(|l| wish(l).is_none_or(|w| all.contains(&w))).map(str::to_string).collect();
+    if out.iter().all(|l| l.trim().is_empty()) {
+        out = vec!["What you have asked Computer Dive to do your way. It reads this each time it starts; change or delete lines as you like.".into(), String::new()];
+    }
+    out.extend(all.iter().filter(|w| !before.contains(w)).map(|w| format!("- {w}")));
+    out.join("\n") + "\n"
 }
 
 /// Words that say little about what is asked.
@@ -207,6 +228,9 @@ fn asked_in(b: &Book, said: &str, screen: Option<&str>) -> Option<(String, Vec<S
             if gaps.iter().any(|(_, g)| matching::norm(g).split(' ').any(|w| crate::skills::FRESH.contains(&w))) {
                 continue;
             }
+            if gaps.iter().any(|(_, g)| crate::gate::press(g).is_some()) {
+                continue;
+            }
             let fixed = way.split_whitespace().filter(|w| !w.starts_with('{')).count();
             if best.as_ref().is_none_or(|b| fixed > b.0)
                 && let Some(args) = arguments(&p.code, &gaps)
@@ -264,9 +288,12 @@ fn fill(way: &str, heard: &[&str], plain: &[String]) -> Option<Vec<(String, Stri
 }
 
 /// Sends, spends, deletes or runs something, or draws on what was said beyond its gaps: a model has to have understood the request.
+/// A game too: it would keep everything else waiting for as long as it runs.
 fn weighty(code: &str) -> bool {
-    let mut quoted = code.split(['"', '\'', '`']).skip(1).step_by(2);
-    code.contains("run(") || code.contains("close") || code.contains("paste(") || quoted.any(|q| crate::gate::press(q).is_some() || crate::gate::enter(q, "").is_some())
+    let c = code.to_lowercase();
+    ["run(", "close", "paste(", "page(", "reflex(", "ctrl+enter", "ctrl+w", "alt+f4"].iter().any(|w| c.contains(w))
+        // Every piece between quotes, whichever is inside and whichever outside: an apostrophe turns them round.
+        || code.split(['"', '\'', '`']).any(|q| crate::gate::press(q).is_some() || crate::gate::enter(q, "").is_some())
 }
 
 /// Whether it finds its own way, wherever the user is when it starts.
@@ -459,7 +486,7 @@ pub fn take(answer: &str, typed: &[String]) -> Result<Value, String> {
     for n in list(&a["notes"]) {
         let Ok(n) = serde_json::from_value::<Note>(n) else { continue };
         let n = Note { about: n.about.trim().into(), text: n.text.split_whitespace().collect::<Vec<_>>().join(" ") };
-        if n.about.is_empty() || !(8..=400).contains(&n.text.len()) || private(&n.text) || typed.iter().any(|t| t.len() > 12 && n.text.contains(t.as_str())) {
+        if n.about.is_empty() || !(8..=400).contains(&n.text.len()) || private(&n.text) || holds(&n.text, typed) {
             refused.push(format!("a note on {}", n.about));
             continue;
         }
@@ -489,6 +516,12 @@ pub fn take(answer: &str, typed: &[String]) -> Result<Value, String> {
     Ok(json!({"advice": a["advice"], "programs": kept, "dropped": drop.into_iter().collect::<Vec<_>>(), "notes": notes, "wishes": new, "habits": if reviewed { habits } else { vec![] }, "refused": refused}))
 }
 
+/// Whether what somebody typed is in it. One short word alone may be there by chance.
+fn holds(text: &str, typed: &[String]) -> bool {
+    let text = text.to_lowercase();
+    typed.iter().map(|t| t.trim().to_lowercase()).any(|t| (t.len() > 12 || t.split_whitespace().count() > 1) && text.contains(&t))
+}
+
 /// Whether a program can be kept: it has a name of its own, it is one function that reads, and holds nothing of anybody's.
 fn sound(name: &str, p: &Program, typed: &[String]) -> Result<(), String> {
     let ok = name.len() <= 48 && name.contains('_') && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -504,6 +537,10 @@ fn sound(name: &str, p: &Program, typed: &[String]) -> Result<(), String> {
     }
     if let Some(t) = typed.iter().find(|t| t.split_whitespace().count() > 2 && code.contains(t.as_str())) {
         return Err(format!("it has a text of {} letters in it that was typed once", t.chars().count()));
+    }
+    let whole = |t: &String| t.trim().chars().count() > 2 && code.split(['"', '\'', '`']).any(|q| q.trim() == t.trim());
+    if typed.iter().any(whole) || holds(&p.does, typed) || p.say.iter().any(|s| holds(s, typed)) {
+        return Err("it has a text in it that was typed once".into());
     }
     crate::live::reads(code)
 }
@@ -571,5 +608,29 @@ mod tests {
         assert!(sound("make_note", &p("function make_note() { type('Note', 'buy milk and bread') }"), &["buy milk and bread".into()]).is_err());
         assert!(sound("make_note", &p("function make_note( { type( }"), &[]).is_err());
         assert!(sound("click", &p("function click() { }"), &[]).is_err());
+        assert!(sound("find_her", &p("function find_her() { click('Ama Mensah') }"), &["Ama Mensah".into()]).is_err());
+        assert!(sound("find_one", &p("function find_one(who) { click(who) }"), &["Ama Mensah".into()]).is_ok());
+        assert!(holds("Ama mensah is under Friends", &["Ama Mensah".into()]) && !holds("the new button", &["new".into()]));
+    }
+
+    #[test]
+    fn what_cannot_be_undone_goes_through_the_model() {
+        for c in ["click(\"Don't show again\"); click('Delete')", "// it's the first one\nclick('Delete')", "type('Body', t); key('ctrl+Enter')", "page(() => document.forms[0].submit())", "reflex({})", "tab('close')", "key('ctrl+w')"] {
+            assert!(weighty(c), "{c}");
+        }
+        for c in ["open('https://youtube.com/results?q=' + what); click('x')", "key('ctrl+shift+n'); type('Folder name', name, {enter: true})"] {
+            assert!(!weighty(c), "{c}");
+        }
+        let mut b = book();
+        b.programs.insert("press_it".into(), Program { say: vec!["press {name} in gmail".into()], code: "function press_it(name) { open('gmail.com'); click(name) }".into(), ..Default::default() });
+        assert!(asked_in(&b, "press Compose in gmail", Some("")).is_some() && asked_in(&b, "press Delete in gmail", Some("")).is_none());
+    }
+
+    #[test]
+    fn their_own_lines_stay() {
+        let s = |t: &[&str]| t.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let was = "My notes\n\n- dark mode\n* mine\n- big text\n";
+        assert_eq!(rewritten(was, &s(&["dark mode", "big text"]), &s(&["big text", "no sounds"])), "My notes\n\n* mine\n- big text\n- no sounds\n");
+        assert!(rewritten("", &[], &s(&["no sounds"])).ends_with("\n\n- no sounds\n"));
     }
 }

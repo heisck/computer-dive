@@ -22,7 +22,7 @@ pub fn learn(ask: &str, acts: &[Value], page: &str) {
         let mut b = BOOK.lock().unwrap();
         b.insert(k, json!({"on": if anywhere { "" } else { page }, "steps": steps}));
         if let Ok(t) = serde_json::to_string_pretty(&*b) {
-            let _ = crate::brain::write_private(&paths::data().join("skills.json"), &t);
+            crate::learned::write("skills.json", &t);
         }
     }
 }
@@ -34,7 +34,7 @@ pub fn forget(ask: &str, acts: &[Value]) {
         && b.remove(&k).is_some()
         && let Ok(t) = serde_json::to_string_pretty(&*b)
     {
-        let _ = crate::brain::write_private(&paths::data().join("skills.json"), &t);
+        crate::learned::write("skills.json", &t);
     }
 }
 

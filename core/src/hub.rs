@@ -1,6 +1,6 @@
 //! Ties the parts together: the socket every part connects to, and what happens with each thing the user says.
 use crate::app::{App, Out, apps};
-use crate::brain::{Brain, write_private};
+use crate::brain::{Brain, THAT_WAS_IT, write_private};
 use crate::ear::{Ear, Heard};
 use crate::intake::{self, Say};
 use crate::mcp::line;
@@ -90,7 +90,6 @@ const SILENT: Duration = Duration::from_secs(5);
 /// Unless a voice is still heard: on a busy computer its words can be many seconds late.
 const LATE: Duration = Duration::from_secs(15);
 /// Goes to the model when the end of a sentence it has the first part of brought nothing new.
-const THAT_WAS_IT: &str = "(That was the whole sentence.)";
 /// `doing`, for the rest of a sentence whose first part is being worked on; else it looks like a change of mind about its beginning.
 const BEGUN: &str = "what this very sentence asks for, begun while they are still saying it";
 
@@ -311,7 +310,8 @@ impl Hub {
                 let _ = tx.send(json!({"t": "mic", "on": false}));
             }
         }
-        while let Some(l) = lines.next_line().await? {
+        // A part that dies leaves an error here, not an end.
+        while let Ok(Some(l)) = lines.next_line().await {
             let Ok(m) = serde_json::from_str::<Value>(&l) else { continue };
             self.message(&role, &hello, m, &tx).await;
         }
@@ -348,10 +348,12 @@ impl Hub {
                 self.about(utt, |s| (s.cut, s.sent) = (s.cut || m["cut"] == true, Some(Instant::now())));
                 if !text.is_empty() {
                     self.hear(text, utt, whole);
-                } else if self.about(utt, |s| s.taken) == Some(true) {
-                    let _ = self.inbox.send(Said { text: THAT_WAS_IT.into(), utt, whole, at: Instant::now(), id: utt, heard: None, aside: true });
                 } else {
-                    self.over(utt);
+                    if self.about(utt, |s| s.taken) != Some(true) {
+                        self.over(utt);
+                    }
+                    // Its beginning may still be on its way to the model.
+                    let _ = self.inbox.send(Said { text: THAT_WAS_IT.into(), utt, whole, at: Instant::now(), id: utt, heard: None, aside: true });
                 }
             }
             ("voice", "partial") => {
@@ -794,6 +796,9 @@ impl Hub {
     }
 
     async fn take(self: &Arc<Self>, s: &mut Said, rx: &mut mpsc::UnboundedReceiver<Said>, next: &mut Option<Said>) {
+        if s.text == THAT_WAS_IT && self.about(s.utt, |x| x.taken) != Some(true) {
+            return;
+        }
         crate::trace(&format!("request: {}", s.text));
         self.app.show(json!({"t": "predict", "box": null}));
         if self.stale(s) {
@@ -854,6 +859,10 @@ impl Hub {
         }
         // While the model works, it gets everything that is for us: only it knows how a remark belongs to what it is doing.
         if !self.brain.working() {
+            if s.whole {
+                // Nothing more is coming that a shortcut or a kept program would have to wait for.
+                self.over(s.utt);
+            }
             self.from.store(s.id, Ordering::SeqCst);
             *self.given.lock().unwrap() = (s.id, s.text.clone());
             if !s.aside {
