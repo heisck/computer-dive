@@ -14,6 +14,7 @@
       this.canvas = document.createElement('canvas');
       this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d', { willReadFrequently: true }));
       if (!native) el.append(this.canvas);
+      this.density = 1;
       this.scale(devicePixelRatio || 1);
     }
 

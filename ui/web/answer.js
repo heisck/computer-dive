@@ -40,14 +40,15 @@
   /** @type {any[]} */
   let waiting = [];
   let turnOver = 0;
+  const blocked = (m) => note.unread() > 0 && note.other(m);
   const speakNext = () => {
     clearTimeout(turnOver);
-    if (note.unread() > 0) { turnOver = setTimeout(speakNext, note.unread() + 20); return; }
-    for (const m of waiting.splice(0)) hear(m);
+    while (waiting.length && !blocked(waiting[0])) hear(waiting.shift());
+    if (waiting.length) turnOver = setTimeout(speakNext, note.unread() + 20);
   };
   const hear = (m) => { if (m.t === 'say_delta') note.push(m); else if (m.t === 'say_move') note.move(m); else note.say(m); };
   const queue = (m) => {
-    if (!waiting.length && !(note.unread() > 0 && note.other(m))) return hear(m);
+    if (!waiting.length && !blocked(m)) return hear(m);
     waiting.push(m);
     speakNext();
   };
@@ -58,8 +59,13 @@
   Dive.on('vad', (m) => note.spoken(!!m.speaking));
   Dive.on('erase', (m) => {
     if (m.id != null && m.id !== 'say') return;
-    // Taken back before anyone saw it; what they are still reading stays.
-    if (waiting.length && m.id === 'say') { waiting = []; return; }
+    // Only the newest is taken back. Before anyone saw it, what they are reading and what waits before it stay.
+    if (waiting.length && m.id === 'say') {
+      let from = waiting.findLastIndex((w) => w.t === 'say_delta' && w.start);
+      if (from < 0) from = waiting.findLastIndex((w) => w.t === 'say');
+      waiting.splice(Math.max(0, from));
+      return;
+    }
     waiting = [];
     note.erase();
   });

@@ -102,6 +102,7 @@
     tip = [0, 0, 0]; full = 0; tall = 0; put = ''; // where the last letter is, how high all of the text is, and the window
     ready = 0; last = 0; long = false; shown = false;
     leaves = false; // being wiped
+    finished = false; // all of it is written, and the stage has been told
     n = 0; readBy = 0; // which answer it is, and when they will have read it
     talking = false; talked = 0;
     /** @type {number[][]} */ trail = []; // where the dot is to be, and since when
@@ -131,7 +132,7 @@
       this.raf = 0;
       clearTimeout(this.changing);
       this.again = null;
-      this.text = ''; this.final = false; this.open = false; this.leaves = false; this.tone = 'done'; this.shown = false;
+      this.text = ''; this.final = false; this.open = false; this.leaves = false; this.tone = 'done'; this.shown = false; this.finished = false;
       this.parsed = parse('', true);
       this.words = [];
       this.lit = 0; this.trail = []; this.bare = false; this.color = '';
@@ -246,7 +247,8 @@
     /** A piece of an answer that is still being written. */
     push(m) {
       // It may be the answer that stands there, in another look: wait and see before starting over.
-      if (m.start) this.again = this.open && this.final && looks(m) ? { ...m, text: '' } : null;
+      if (this.leaves && !m.start) return;
+      if (m.start) this.again = this.open && !this.leaves && this.final && looks(m) ? { ...m, text: '' } : null;
       if (this.again) {
         this.again.text += String(m.text ?? '');
         if (this.text.trim().startsWith(this.again.text.trim())) return;
@@ -267,10 +269,13 @@
       clearTimeout(this.stalled);
       const again = this.again;
       this.again = null;
-      if (!text.trim()) return;
+      // Nothing came of what was being written: it must not stand open, unseen, for ever.
+      if (!text.trim()) { if (this.open && !this.final) this.erase(); return; }
       if (m.n && this.open && !this.final) this.n = m.n;
-      if (this.open && this.final && text.trim() === this.text.trim() && (looks(m) || !m.at)) { if (m.n) this.n = m.n; return this.restyle(m); }
-      if (!this.open || this.final) this.begin({ ...again, ...m });
+      // One that is being wiped is gone already: whatever comes now starts anew.
+      const stands = this.open && !this.leaves;
+      if (stands && this.final && text.trim() === this.text.trim() && (looks(m) || !m.at)) { if (m.n) this.n = m.n; return this.restyle(m); }
+      if (!stands || this.final) this.begin({ ...again, ...m });
       else { if (m.tone) this.look(m); this.move(m); }
       this.text = text;
       this.final = true;
@@ -281,6 +286,7 @@
 
     /** "Write that in red": the same words, marked and then changed where they stand. */
     restyle(m) {
+      clearTimeout(this.leaving); // it was about to go: not while it is being changed
       this.el.classList.add('marked');
       this.drop.approach(this.x + this.w, this.y + this.h);
       clearTimeout(this.changing);
@@ -372,7 +378,8 @@
       this.raf = 0;
       const dt = Math.min(60, Math.max(0, now - this.last)) / 1000;
       this.last = now;
-      if (now < this.ready || !this.total) { if (now < this.ready || !this.final) this.raf = requestAnimationFrame((t) => this.tick(t)); return; }
+      // With no word yet there is nothing to do until more comes, which wakes it.
+      if (now < this.ready || !this.total) { if (now < this.ready) this.raf = requestAnimationFrame((t) => this.tick(t)); return; }
       if (!this.shown) { this.shown = true; this.el.style.visibility = ''; this.vw = 2 * CAP; this.vh = 26; }
       const near = (v, to, rate) => (Math.abs(to - v) < 0.3 ? to : glide(v, to, dt, rate));
       const left = this.total - this.chars;
@@ -388,7 +395,8 @@
       this.vh = near(this.vh, this.h, 26);
       this.grow();
       if (this.chars < this.total) this.lead();
-      else if (left > 0) { this.lead(); if (this.final) this.finish(); }
+      // The end may bring no new letter (it ended in a space or a line break), and is the end all the same.
+      else if (left > 0 || this.final && !this.finished) { this.lead(); if (this.final) this.finish(); }
       if (this.chars < this.total || Math.abs(this.vw - w) > 0.3 && this.vw > this.w - PAD_X + 8 && this.vw > 2 * CAP || this.vh !== this.h || this.px !== this.x || this.py !== this.y) this.raf = requestAnimationFrame((t) => this.tick(t));
     }
 
@@ -460,6 +468,7 @@
 
     /** Written: the dot lets go of the text, waits beside it for a moment and goes home. */
     finish() {
+      this.finished = true;
       if (this.drop.free()) this.drop.approach(this.x + this.w + 14, this.y + this.h - PAD_Y - 10);
       this.stage.done();
       this.readBy = performance.now() + reading(this.count());
@@ -484,6 +493,7 @@
     /** Wiped away from left to right, like off a board. */
     erase() {
       if (!this.open) return;
+      clearTimeout(this.stalled);
       const still = this.text;
       this.leaves = true;
       const wipe = this.el.animate([{ clipPath: 'inset(-20px -40px -40px -20px)' }, { clipPath: 'inset(-20px -40px -40px 100%)' }],

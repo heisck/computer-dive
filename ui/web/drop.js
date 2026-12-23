@@ -92,7 +92,8 @@
     /** Not on its way to act on something, so it may write. */
     free() { return !this.courier.stops.some((s) => s.act !== 'pen' && s.act !== 'home') && (!this.courier.now || this.courier.now.act === 'pen' || this.courier.now.act === 'home') && performance.now() - this.acted > 260; }
     leave() {
-      if (this.out && this.sizeTo) return;
+      const homing = this.courier.now?.act === 'home' || this.courier.stops.some((s) => s.act === 'home');
+      if (this.out && this.sizeTo && !homing) return;
       if (!this.out) { this.courier.place(this.home[0], this.home[1], performance.now()); this.size = 0.2; }
       this.out = true;
       this.act = '';
@@ -115,7 +116,10 @@
       this.wake();
     }
     /** @param {number} density the screen's pixels for each of ours */
-    scale(density) { this.sprite.scale(density); this.ripple.scale(density); }
+    scale(density) {
+      this.sprite.scale(density); this.ripple.scale(density);
+      if (this.out && !this.raf) this.draw(); // standing still, nothing else would
+    }
 
     wake() {
       if (this.raf) return;

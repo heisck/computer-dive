@@ -6,6 +6,7 @@
 """
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -333,6 +334,31 @@ def main():
         core.send("erase")
         core.send("widget_close", id="cover")
         core.send("state", mode="acting")
+        core.send("state", mode="idle")
+        d.pump(0.4)
+
+        # a message with the wrong kind of value is logged and skipped; what comes after it still arrives
+        core.send("pass", ms="soon")
+        d.pump(0.2)
+        core.drain()
+        core.send("say", text="Still listening.", tone="done", n=77)
+        d.wait(lambda: any(m["t"] == "note" and m.get("n") == 77 for m in list(core.inbox.queue)), 4, "the host went deaf after a bad message")
+        check("a malformed message does not stop the host reading", True)
+        core.send("erase")
+        d.pump(0.5)
+
+        # the pages' process dies: the pages come back, and no picture of the cursor is left hanging on the screen
+        bare = d.pixel(506, 516)
+        core.send("state", mode="acting")
+        core.send("cursor", x=500, y=500, ms=0, act="move")
+        d.wait(lambda: max(d.pixel(506, 516)) < 110, 4, "the cursor never came out")
+        pages = [pid for pid in tree(host.pid) if "WebKitWebProces" in open(f"/proc/{pid}/comm").read()]
+        for pid in pages:
+            os.kill(pid, signal.SIGKILL)
+        d.pump(1.5)
+        check("a dead web process leaves no cursor behind", pages and d.pixel(506, 516) == bare)
+        d.wait(lambda: bead() > 15, 6, "the bead never came back")
+        check("and its pages come back", True)
         core.send("state", mode="idle")
         d.pump(0.4)
 

@@ -15,7 +15,7 @@
   const act = (a) => { host("act", whole(a)); };
   const words = (x) => typeof x === "string" ? x : x instanceof Error ? x.message : JSON.stringify(x, (k, v) => typeof v === "function" ? undefined : v) ?? String(x);
   /** Its look comes first, so that it is known when the words begin to be written; after them does too. */
-  const told = ([a, b]) => a && typeof a === "object" && !Array.isArray(a) && typeof b === "string" ? [b, a] : [a, b];
+  const told = (/** @type {any[]} */ [a, b]) => a && typeof a === "object" && !Array.isArray(a) && typeof b === "string" ? [b, a] : [a, b];
   const item = (line) => {
     const m = /^(d?\d+) (\S+) "(.*?)"(?: = "(.*)")?(?: \(([^()]*)\))?$/s.exec(line);
     if (m) return { id: m[1], role: m[2], name: m[3], value: m[4] ?? "", state: m[5] ?? "" };
@@ -111,7 +111,7 @@
       source = (source + code).slice(-40000);
       const at = Date.now();
       let r;
-      try { r = (0, eval)(`(${code}\n)`)(...a); } catch (e) { host("went", { name: n, well: false }); throw new Error(`in ${n}: ${words(e)}`); }
+      try { r = (0, eval)(`(${code}\n)`)(...a); } catch (e) { host("went", { name: n, well: false }); throw new Error(`in ${n}: ${words(e)}`, { cause: e }); }
       host("went", { name: n, well: true, ms: Date.now() - at });
       return r;
     };

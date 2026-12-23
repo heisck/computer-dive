@@ -1,7 +1,7 @@
 // Page tests in Chromium (the WebKitGTK host is covered by host_test.py):  bun run test
 // Checks motion limits, message handling and the widget sandbox, and writes screenshots to ui/tests/shots/.
 import http from 'node:http';
-import { readFile, mkdir } from 'node:fs/promises';
+import { readFile, mkdir, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -79,8 +79,10 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', () => r(undefined)));
 const base = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
+// Whichever Chromium Playwright has put there last.
 const root = path.join(os.homedir(), '.cache/ms-playwright');
-const browser = await chromium.launch({ executablePath: path.join(root, 'chromium-1255/chrome-linux64/chrome') });
+const newest = (await readdir(root)).map((d) => +(/^chromium-(\d+)$/.exec(d)?.[1] ?? 0)).reduce((a, b) => Math.max(a, b), 0);
+const browser = await chromium.launch({ executablePath: path.join(root, `chromium-${newest}/chrome-linux64/chrome`) });
 const errors = [];
 const open = async (name, width, height) => {
   const page = await browser.newPage({ viewport: { width, height } });
@@ -313,8 +315,8 @@ await test('answer: as wide as asked, without a bubble over anything, in another
   const text = answer.locator('.note .text'), box = await text.boundingBox();
   assert.ok(box && box.width > 900 && box.height < 60, JSON.stringify(box));
   assert.ok(await answer.locator('.note .bubble').isHidden());
-  const style = await text.evaluate((e) => { const c = getComputedStyle(e); return [c.fontFamily, c.color, parseFloat(c.webkitTextStrokeWidth) > 2]; });
-  assert.ok(/Serif/.test(style[0]) && style[1] === 'rgb(255, 34, 34)' && style[2] === true, JSON.stringify(style));
+  const style = await text.evaluate((e) => { const c = getComputedStyle(e); return { font: c.fontFamily, color: c.color, edge: parseFloat(c.webkitTextStrokeWidth) }; });
+  assert.ok(/Serif/.test(style.font) && style.color === 'rgb(255, 34, 34)' && style.edge > 2, JSON.stringify(style));
   await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
   await send(answer, { t: 'say', text: 'These are a few words that take two lines here, and no more', n: 32, at: [40, 300, 440] });
@@ -367,6 +369,119 @@ await test('bead and cursor: what the host gets is what the page would show', as
   assert.ok(last.body[3] === 255 && Math.max(...last.body.slice(0, 3)) < 100, `not its dark body: ${last.body}`);
   assert.deepEqual(last.outside, [0, 0, 0, 0]);
   assert.ok(last.rings.length > 5 && last.rings.at(-1) === false && last.rings[0], 'the rings of a click never came or never went');
+  await page.close();
+});
+
+// ---- answers that race each other, and what must stop by itself
+const fresh = async () => {
+  const page = await open('answer.html', 1280, 800);
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window), raf = window.requestAnimationFrame.bind(window);
+    w.frames_asked = 0;
+    window.requestAnimationFrame = (fn) => { w.frames_asked++; return raf(fn); };
+  });
+  return page;
+};
+const noted = async (page) => (await sent(page)).map((m) => m.msg || m).filter((m) => m.t === 'note' && m.box).map((m) => m.n);
+const text = (page) => page.evaluate(() => {
+  const note = /** @type {HTMLElement} */ (document.querySelector('.note'));
+  return note.hidden || note.getAnimations().some((a) => a.playState === 'finished') ? '' : /** @type {HTMLElement} */ (note.querySelector('.text')).innerText.trim();
+});
+await test('answer: one that ends in a line break is finished too: the core hears where it is, and it leaves', async () => {
+  const page = await fresh();
+  await send(page, { t: 'say_delta', text: 'All done.\n', start: true, n: 41, at: [100, 300, 400] });
+  await page.waitForTimeout(600);
+  await send(page, { t: 'say', text: 'All done.', n: 41 });
+  await page.waitForTimeout(600);
+  assert.deepEqual(await noted(page), [41]);
+  await page.waitForTimeout(6000);
+  assert.equal(await text(page), '', 'it never went');
+  await page.close();
+});
+await test('answer: one with nothing to show asks for no frames, and keeps nothing else waiting', async () => {
+  const page = await fresh();
+  await send(page, { t: 'say_delta', text: ' ', start: true, at: [100, 300, 400] });
+  await page.waitForTimeout(600);
+  const before = await page.evaluate(() => /** @type {any} */ (window).frames_asked);
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window).frames_asked), before, 'frames are being requested');
+  await page.waitForTimeout(7200); // the end never comes
+  await send(page, { t: 'say', text: 'The next one.', at: [100, 300, 400] });
+  await page.waitForTimeout(700);
+  assert.equal(await text(page), 'The next one.');
+  await page.close();
+});
+await test('answer: one said while the last is being wiped is shown, the same words too', async () => {
+  const page = await fresh();
+  await send(page, { t: 'say_delta', text: 'Let me have a look at that', start: true, n: 1, at: [100, 300, 400] });
+  await page.waitForTimeout(600);
+  await send(page, { t: 'erase', id: 'say' });
+  await send(page, { t: 'say', text: 'Found it.', n: 2, at: [100, 300, 400] });
+  await page.waitForTimeout(800);
+  assert.equal(await text(page), 'Found it.');
+  await send(page, { t: 'erase' });
+  await send(page, { t: 'say', text: 'Found it.', n: 3, at: [100, 300, 400] });
+  await page.waitForTimeout(1200);
+  assert.equal(await text(page), 'Found it.');
+  await page.close();
+});
+await test('answer: each one that waited gets its turn; taking back the newest keeps the ones before it', async () => {
+  const page = await fresh(), at = [100, 300, 400];
+  await send(page, { t: 'say', text: 'First.', n: 1, at });
+  await send(page, { t: 'say', text: 'Second.', n: 2, at });
+  await send(page, { t: 'say', text: 'Third.', n: 3, at });
+  await send(page, { t: 'say_delta', text: 'Never', start: true, n: 4, at });
+  await send(page, { t: 'erase', id: 'say' });
+  await page.waitForTimeout(8000);
+  assert.deepEqual(await noted(page), [1, 2, 3]);
+  await page.close();
+});
+await test('answer: one about to leave stays while its look is changed', async () => {
+  const page = await fresh(), at = [100, 300, 400];
+  await send(page, { t: 'say', text: 'Look at this.', at });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => /** @type {any} */ (window).dive.recv({ t: 'cursor', x: 1, y: 1, act: 'idle' }));
+  await page.waitForTimeout(5900 - 500); // it is due to leave at 6 s and a little
+  await send(page, { t: 'say', text: 'Look at this.', color: 'red', at });
+  await page.waitForTimeout(1500);
+  assert.equal(await text(page), 'Look at this.', 'gone while it was being changed');
+  await page.close();
+});
+await test('bead: with reduced motion it stays in the page, so nothing is left behind when the window moves', async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 132 } });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  await page.goto(`${base}/panel.html`);
+  await page.waitForTimeout(700); // it has arrived
+  await send(page, { t: 'state', mode: 'acting' });
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.name === 'bead' && m.px).length), 0);
+  await page.close();
+});
+
+await test('cursor: standing still, it is drawn anew when the screen changes its scale', async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  await page.goto(`${base}/answer.html`);
+  await send(page, { t: 'state', mode: 'acting' });
+  await send(page, { t: 'cursor', x: 500, y: 400, act: 'move' });
+  await page.waitForTimeout(700);
+  await send(page, { t: 'host', density: 1.25 });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.name === 'cursor' && m.px).at(-1).w), 75);
+  await page.close();
+});
+
+await test('cursor: sent somewhere while it is on its way home, it goes there and can be seen', async () => {
+  const page = await fresh();
+  const where = () => page.evaluate(() => { const c = /** @type {HTMLElement} */ (document.querySelector('#cursor')); const m = new DOMMatrix(getComputedStyle(c).transform); return c.hidden ? null : [Math.round(m.e), Math.round(m.f)]; });
+  await send(page, { t: 'cursor', x: 1100, y: 700, act: 'move' });
+  await page.waitForTimeout(500);
+  await send(page, { t: 'cursor', act: 'idle' });
+  await page.waitForFunction(() => { const m = new DOMMatrix(getComputedStyle(/** @type {Element} */ (document.querySelector('#cursor'))).transform); return m.e < 1090; }, null, { polling: 'raf' });
+  await send(page, { t: 'cursor', x: 300, y: 600, act: 'move' });
+  await page.waitForTimeout(700);
+  assert.deepEqual(await where(), [300, 600]);
   await page.close();
 });
 
@@ -440,6 +555,29 @@ await test('bead: idle does nothing at all', async () => {
   await panel.waitForTimeout(400);
   assert.equal(await animating(), 0);
   assert.equal(await frames(), before, 'frames are being requested');
+});
+await test('bead: at work a drop leaps out of a pool and dives back; with reduced motion the pool lies still', async () => {
+  // Where the liquid is, `s` seconds into the work: how much of it in the upper half, the lower, and the whole picture.
+  const at = (page, s) => page.evaluate((s) => {
+    const o = new (/** @type {any} */ (window).Orb)(document.createElement('canvas'), 52);
+    o.mode = 'working'; o.work = 1; o.from = 0; o.phase = s; o.paint();
+    const n = o.canvas.width, d = o.ctx.getImageData(0, 0, n, n).data, wet = [0, 0];
+    for (let i = 0; i < n * n; i++) if (d[i * 4 + 2] > 200 && d[i * 4] < 120) wet[i < (n * n) / 2 ? 0 : 1]++;
+    return { up: wet[0], down: wet[1], picture: o.canvas.toDataURL() };
+  }, s);
+  const pool = await at(panel, 0), apex = await at(panel, 0.3 + 0.6), next = await at(panel, 0.3 + 1.65 + 0.6);
+  assert.ok(pool.up === 0 && pool.down > 500, `no pool: ${pool.up} above, ${pool.down} below`);
+  assert.ok(apex.up > 20 && next.up > 20, `no drop in the air: ${apex.up}, ${next.up}`);
+  assert.notEqual(apex.picture, next.picture, 'one dive is just like the last');
+  const still = await browser.newPage({ viewport: { width: 360, height: 132 } });
+  await still.emulateMedia({ reducedMotion: 'reduce' });
+  await still.goto(`${base}/panel.html`);
+  await send(still, { t: 'state', mode: 'acting' });
+  await still.waitForTimeout(300);
+  const one = await still.locator('#bead').evaluate((c) => /** @type {HTMLCanvasElement} */ (c).toDataURL());
+  await still.waitForTimeout(900);
+  assert.equal(await still.locator('#bead').evaluate((c) => /** @type {HTMLCanvasElement} */ (c).toDataURL()), one);
+  await still.close();
 });
 await test('bead: end of speech brings it to rest', async () => {
   await send(panel, { t: 'vad', speaking: true });

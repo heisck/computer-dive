@@ -129,6 +129,8 @@ class Page:
     def crashed(self, view, reason):
         log(self.name, "web process ended:", reason.value_nick, "- reloading")
         self.ready = False
+        for name in SPRITES.get(self.name, ()):  # nothing else would take down what it was showing
+            self.app.sprites[name].hide()
         view.reload()
 
     def received(self, _manager, result):
@@ -257,6 +259,7 @@ class App:
         self.context.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM, proxy)
 
         self.density, self.desktop, self.answer_at, self.answer_holes = 1.0, (0, 0), None, []
+        self.answer_place = None  # as the page asked for it, in desktop coordinates
         self.overlay_window = self.window(Gtk.WindowType.POPUP)
         self.answer_window = self.window(Gtk.WindowType.POPUP)
         self.panel_window = self.window(Gtk.WindowType.TOPLEVEL)
@@ -372,6 +375,11 @@ class App:
             for page in self.pages.values():
                 page.view.set_zoom_level(self.scale)
                 page.post([self.measures()])
+            if self.answer_place:  # its page won't ask again: in desktop coordinates it has not moved
+                self.answer_at = None
+                self.place_answer(self.answer_place)
+            # The bead's rectangles are the same in the page's own pixels, so it won't report them again.
+            GLib.timeout_add(120, self.settled)
         elif self.scale != 1.0:
             GLib.idle_add(lambda: [p.view.set_zoom_level(self.scale) for p in self.pages.values()] and False)
 
@@ -380,6 +388,7 @@ class App:
 
     def place_answer(self, at):
         """Where the answer stands, with some room around it, in desktop coordinates."""
+        self.answer_place = at
         x, y, w, h = (round(float(v) * self.scale) for v in at)
         w, h = max(1, min(w, 10000)), max(1, min(h, 10000))
         window, old = self.answer_window, self.answer_at
@@ -523,15 +532,19 @@ class App:
         batches = {name: [] for name in self.pages}
         for message in messages:
             kind = message["t"]
-            if kind == "state":
-                self.mode = message.get("mode", "idle")
-            elif kind == "pass":
-                self.let_through(message.get("ms", 300))
-            elif kind == "dock" and message.get("v") in ("top", "bottom") and message.get("h") in ("left", "center", "right"):
-                self.move(message["v"], message["h"])
-            elif kind == "sounds":
-                self.prefs["hello"] = bool(message.get("on"))
-                save_prefs(self.prefs)
+            try:
+                if kind == "state":
+                    self.mode = message.get("mode", "idle")
+                elif kind == "pass":
+                    self.let_through(message.get("ms", 300))
+                elif kind == "dock" and message.get("v") in ("top", "bottom") and message.get("h") in ("left", "center", "right"):
+                    self.move(message["v"], message["h"])
+                elif kind == "sounds":
+                    self.prefs["hello"] = bool(message.get("on"))
+                    save_prefs(self.prefs)
+            except (TypeError, ValueError, OverflowError) as error:  # raised from here, it would end the watch on the core's socket
+                log("bad", kind, "message from the core:", error)
+                continue
             for name in ROUTES.get(kind, ()):
                 batches[name].append(message)
         for name, batch in batches.items():
