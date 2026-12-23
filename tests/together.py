@@ -45,8 +45,8 @@ def grab(t):
 n = len(seen); t = tell("open wikipedia and read me the whole history of ghana article by article one after the other", during=grab); d.pump(.6)
 check("moving the mouse leaves browser work alone", busy())
 d.key(0xff1b); d.pump(.4); check("Esc stops it", not busy()); d.shot(shots / "7-stopped.png")
-got = []; h = threading.Thread(target=lambda: got.extend(c.act(*[{"do": "drag", "on": "300,500", "to": "700,500"}] * 30))); h.start()
+got = []; h = threading.Thread(target=lambda: got.extend(c.act(*[{"do": "drag", "on": "300,500", "to": "700,500"}] * 30))); t = time.time(); h.start()
 d.pump(.35);
 for i in range(12): d.move(400 + 9 * i, 400); d.pump(.02)
-h.join(10); check("taking the mouse while it drags stops it", 0 < sum(g["ok"] for g in got) < 30, f"after {sum(g['ok'] for g in got)} of 30 drags")
+h.join(20); check("taking the mouse while it drags makes it wait, and it finishes", sum(g["ok"] for g in got) == 30 and time.time() - t > 3, f"{sum(g['ok'] for g in got)} of 30 in {time.time() - t:.1f} s")
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

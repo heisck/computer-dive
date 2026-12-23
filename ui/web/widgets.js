@@ -26,7 +26,7 @@
       addEventListener('message', (event) => this.message(event));
     }
 
-    open({ id, html, x, y, w, h, title }) {
+    open({ id, html, x, y, w, h, title, at }) {
       id = String(id);
       let item = this.items.get(id);
       if (!item) {
@@ -52,8 +52,8 @@
       if (item.frame) item.frame.replaceWith(frame); else item.card.append(frame);
       item.frame = frame;
       const cascade = (item.index % 6) * 28;
-      item.x = Number.isFinite(Number(x)) && x !== null ? Number(x) : item.x ?? Math.max(12, (innerWidth - item.width) / 2 - 80 + cascade);
-      item.y = Number.isFinite(Number(y)) && y !== null ? Number(y) : item.y ?? Math.max(44, innerHeight * 0.14 + cascade);
+      item.x = Number.isFinite(Number(x)) && x !== null ? Number(x) : item.x ?? at?.[0] ?? Math.max(12, (innerWidth - item.width) / 2 - 80 + cascade);
+      item.y = Number.isFinite(Number(y)) && y !== null ? Number(y) : item.y ?? at?.[1] ?? Math.max(44, innerHeight * 0.14 + cascade);
       this.place(item);
     }
 

@@ -1,6 +1,7 @@
 //! Claude Code, which speaks the brain's language already.
 use super::{Cmd, Cmds, Do, Msgs, Proc, Protocol, Spec, drive, mcp, run};
 use anyhow::{Result, bail};
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,10 +25,15 @@ pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
     let mut cli = Command::new("claude");
     cli.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--model", c.model(), "--effort", c.effort()])
+        // Its thinking in a few words, for the session log.
+        .args(["--thinking-display", "summarized"])
         .args(["--strict-mcp-config", "--setting-sources", "", "--tools", "", "--no-session-persistence"])
         .args(["--system-prompt", &spec.system])
         .env("ENABLE_TOOL_SEARCH", "false")
         .env("MCP_TOOL_TIMEOUT", "900000")
+        // After some silent steps it tells the model to keep the user updated; here the label under the icon does that.
+        .env("CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS", "1000000")
+        .env("CLAUDE_CODE_SILENT_TURN_REMINDER_SECONDS", "1000000")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
         .current_dir(&dir);
     if let Some(token) = &spec.token {
@@ -39,6 +45,25 @@ pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
     }
     drive("Claude Code", Proc::spawn("claude", cli)?, Claude { halts: 0, over: spec.over.clone(), hook: spec.token.is_some() }, cmds, out);
     Ok(())
+}
+
+/// Finds something out on the web, apart from the conversation and without the user's browser.
+pub async fn look_up(model: &str, question: &str) -> Result<String> {
+    const HOW: &str = "Look it up on the web and answer in at most 150 words, only what helps to do it. Search once or twice; open a page, a guide or a video's description only if the results don't settle it.";
+    let mut cli = Command::new("claude");
+    cli.args(["-p", "--model", model, "--effort", "low", "--strict-mcp-config", "--setting-sources", "", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"])
+        .args(["--no-session-persistence", "--system-prompt", HOW, "--", question])
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env_remove("DIVE_TOKEN")
+        .current_dir(crate::paths::runtime())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(o) = tokio::time::timeout(std::time::Duration::from_secs(60), cli.output()).await else { bail!("nothing found within 60 s") };
+    let (o, text) = (o?, |b: &[u8]| String::from_utf8_lossy(b).trim().to_string());
+    if !o.status.success() || o.stdout.is_empty() {
+        bail!("looking it up failed: {}", text(&o.stderr).chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    }
+    Ok(text(&o.stdout))
 }
 
 struct Claude {
@@ -62,6 +87,10 @@ impl Protocol for Claude {
         }
         out.push(Do::Send(match c {
             Cmd::User(t) => user(&t),
+            Cmd::Seen(t, j) => {
+                let data = base64::engine::general_purpose::STANDARD.encode(j);
+                json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": t}, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]}})
+            }
             // Done inside the CLI, without a model.
             Cmd::Clear => user("/clear"),
             Cmd::Interrupt => {

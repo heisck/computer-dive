@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>cards 0 in place</title>
+<!-- Drag each card to the slot with its number. After the second one a box comes up in the way, which nobody can foresee. -->
+<style>body{margin:0;font:20px sans-serif;background:#eef;user-select:none}.c,.s{position:absolute;width:110px;height:80px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border-radius:12px}
+.s{border:3px dashed #88a;color:#88a}.c{background:#345;color:#fff;font-size:30px;touch-action:none}#box{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center}
+#box div{background:#fff;padding:40px;border-radius:14px;text-align:center}button{font:inherit;padding:8px 22px;margin-top:20px}</style>
+<div id=b></div><div id=box><div>Still there?<br><button>Keep playing</button></div></div>
+<script>
+const names = ['one','two','three','four','five','six'], at = [3,0,5,2,4,1], S = i => [120 + at[i] * 170, 480], C = [4,2,0,5,1,3];
+let inn = 0, lost = 0, asked = false, held = null, t0 = 0; const el = (cls, t, x, y) => { const e = document.createElement('canvas'), k = devicePixelRatio; e.width = 110 * k; e.height = 80 * k; e.className = cls; e.style.left = x + 'px'; e.style.top = y + 'px';
+  const g = e.getContext('2d'); g.scale(k, k); g.font = '28px sans-serif'; g.fillStyle = cls === 'c' ? '#fff' : '#669'; g.textAlign = 'center'; g.fillText(t, 55, 50); b.append(e); return e; };
+names.forEach((n, i) => el('s', i + 1, ...S(i)));
+names.forEach((n, i) => { const e = el('c', n, 120 + C[i] * 170, 140); e.onpointerdown = p => { t0 ||= Date.now(); held = { e, i, x: p.clientX - e.offsetLeft, y: p.clientY - e.offsetTop, l: e.style.left, t: e.style.top }; e.style.zIndex = 9; }; });
+onpointermove = p => { if (held) { held.e.style.left = p.clientX - held.x + 'px'; held.e.style.top = p.clientY - held.y + 'px'; } };
+onpointerup = () => { if (!held) return; const { e, i, l, t } = held, [x, y] = S(i); held = null; e.style.zIndex = '';
+  if (Math.abs(e.offsetLeft - x) < 60 && Math.abs(e.offsetTop - y) < 50) { e.style.left = x + 'px'; e.style.top = y + 'px'; e.onpointerdown = null; inn++; } else { e.style.left = l; e.style.top = t; lost++; }
+  if (inn === 2 && !asked) { asked = true; box.style.display = 'flex'; }
+  document.title = inn === 6 ? `sorted, missed ${lost}, ms ${Date.now() - t0}` : `cards ${inn} in place`; };
+box.querySelector('button').onclick = () => { box.style.display = 'none'; };
+</script>

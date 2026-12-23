@@ -254,6 +254,8 @@ q = queue.Queue()
 threading.Thread(target=lambda: [q.put(json.loads(l)) for l in sys.stdin], daemon=True).start()
 brain = "--mcp-config" in sys.argv; note(kind="start", brain=brain)
 n = 0
+def words(m):   # what it says, without the picture that may come along
+    c = m["message"]["content"]; return c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c)
 def act(actions):
     global n; n += 1
     ev(type="content_block_start", index=n, content_block={"type": "tool_use", "id": f"t{n}", "name": "mcp__pc__go"})
@@ -262,7 +264,7 @@ def act(actions):
 while True:
     m = q.get()
     if m.get("type") == "control_request": note(kind="interrupt"); result(); continue
-    text = m["message"]["content"]
+    text = words(m)
     if not brain:
         heard = text.split("Heard: ", 1)[1].lower()
         ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": "stop" if "halt" in heard else "room" if "telling" in heard or "wifi" in heard else "you"}); result(); continue
@@ -282,7 +284,7 @@ while True:
         ev(type="content_block_start", index=n, content_block={"type": "tool_use", "id": f"t{n}", "name": "mcp__pc__go"})
         ev(type="message_start", message={"usage": {}}); act(["click('Next step')"]); time.sleep(1); result()
     elif "set me up" in said:
-        act(["click('Start over')"]); more = q.get(); note(kind="user", text=more["message"]["content"]); act(["type('Nickname', 'mango')"]); time.sleep(1.5); result()
+        act(["click('Start over')"]); note(kind="user", text=words(q.get())); act(["type('Nickname', 'mango')"]); time.sleep(1.5); result()
     else:
         result()
 '''
@@ -304,7 +306,7 @@ def stand2():
     check("an answer that breaks off and starts over still runs", steps(a) == 1 and not s.busy(), f"{steps(a)} step(s), busy {s.busy()}")
     # Words from a page reach the model marked as such.
     s.c.say("click next step"); n = len(heard()); s.c.ui_send({"t": "text", "text": "tell me about this"}); time.sleep(1); told = asked(n)
-    check("what was done is kept apart from the user's words", bool(told) and "<done>" in told[0] and told[0].split("</done>")[-1].strip() == "tell me about this", told)
+    check("what was done is kept apart from the user's words", bool(told) and "<done>" in told[0] and re.sub(r"^\(They are still reading .*\)\n", "", told[0].split("</done>")[-1].strip()) == "tell me about this", told)
     # A widget acting by itself after a stop.
     n = len(heard()); s.c.ask({"t": "stop"}); s.c.ui_send({"t": "widget_event", "id": "w", "data": 1}); time.sleep(1)
     check("a widget starts nothing after a stop", not asked(n), asked(n))

@@ -5,7 +5,7 @@ use futures_util::future::join_all;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 use zbus::Connection;
 use zbus::zvariant::OwnedObjectPath;
@@ -18,11 +18,16 @@ const ACTIVE: u32 = 1;
 const CHECKED: u32 = 4;
 const EDITABLE: u32 = 7;
 const EXPANDED: u32 = 10;
+const FOCUSABLE: u32 = 11;
 pub const FOCUSED: u32 = 12;
 const PRESSED: u32 = 20;
 const SELECTED: u32 = 23;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
+/// Roles.
+const CELL: u32 = 56;
+const PAGE: u32 = 95;
+const SECTION: u32 = 85;
 
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -37,6 +42,8 @@ pub struct Node {
     pub password: bool,
     /// The window it is in, when that isn't the one in use.
     pub behind: Option<u64>,
+    /// In a web page, where it can be seen: Firefox says it pressed such a control also when nothing came of it, so it takes a click.
+    pub web: bool,
 }
 
 impl Node {
@@ -48,11 +55,15 @@ impl Node {
 pub struct Desktop {
     /// Our browser's process, which is read as a page instead and answers slowly while one loads.
     pub own: AtomicU32,
+    /// Screen pixels to each that windows count, as f64 bits.
+    pub dense: AtomicU64,
     /// Which process each app on the bus is.
     pids: Mutex<HashMap<String, u32>>,
     bus: Connection,
     ids: Mutex<(HashMap<Ref, u32>, u32)>,
     last: Mutex<Vec<Node>>,
+    /// Plain words in it and where they are: much that can be pressed doesn't say so.
+    words: Mutex<Vec<Node>>,
     /// All the text of the window last looked at.
     text: Mutex<Vec<String>>,
 }
@@ -61,6 +72,8 @@ pub struct Window {
     pub app: String,
     pub title: String,
     pub text: Vec<String>,
+    /// There is a page in it that says next to nothing: pictures, a game, a drawing.
+    pub mute: bool,
 }
 
 fn role(r: u32, editable: bool) -> &'static str {
@@ -76,7 +89,7 @@ fn role(r: u32, editable: bool) -> &'static str {
         44 => "radio",
         51 => "slider",
         52 => "spinner",
-        56 | 90 => "cell",
+        56 => "cell",
         60 => "terminal",
         61 | 73 if editable => "textbox",
         62 => "toggle",
@@ -97,7 +110,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::zvariant::Value::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), text: Default::default() })
+        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), text: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -257,6 +270,22 @@ impl Desktop {
         out
     }
 
+    /// Firefox has plain words only as the text of the block they are in, which it doesn't name.
+    async fn spell(&self, items: &mut [Item]) {
+        let named: std::collections::HashSet<&Ref> = items.iter().filter(|i| !i.6.is_empty()).map(|i| &i.2).collect();
+        let bare = |i: &Item| i.6.is_empty() && matches!(i.7, SECTION | 73) && bits(&i.9) >> SHOWING & 1 == 1 && bits(&i.9) >> EDITABLE & 1 == 0 && i.5.iter().any(|f| f.ends_with(".Text")) && !named.contains(&i.0);
+        let which: Vec<usize> = items.iter().enumerate().filter(|(_, i)| bare(i)).map(|(n, _)| n).take(300).collect();
+        let texts = join_all(which.iter().map(|&n| self.call::<_, String>(&items[n].0, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)))).await;
+        for (n, t) in which.into_iter().zip(texts) {
+            // Where something else stands in the text there is a mark for it.
+            let t = t.unwrap_or_default().replace('\u{fffc}', " ");
+            if !t.trim().is_empty() {
+                items[n].6 = t.trim().chars().take(400).collect();
+                items[n].7 = 116;
+            }
+        }
+    }
+
     /// The window in use as text, or the one called `which`.
     pub async fn look(&self, windows: &[Value], which: Option<&str>) -> Result<Window> {
         let front = windows.iter().find(|w| w["focused"] == true);
@@ -273,9 +302,11 @@ impl Desktop {
         if active.is_err() {
             // Or a name would still find a control in the window that was there before.
             self.last.lock().unwrap().clear();
+            self.words.lock().unwrap().clear();
         }
         let (app, frame, app_name, title) = active?;
-        let items = self.items(&app, &frame).await;
+        let mut items = self.items(&app, &frame).await;
+        self.spell(&mut items).await;
         let parent: HashMap<&Ref, &Ref> = items.iter().map(|i| (&i.0, &i.2)).collect();
         let by: HashMap<&Ref, &Item> = items.iter().map(|i| (&i.0, i)).collect();
         let inside = |r: &Ref| {
@@ -309,18 +340,39 @@ impl Desktop {
             .iter()
             .filter_map(|i| {
                 let s = bits(&i.9);
-                let r = role(i.7, s >> EDITABLE & 1 == 1);
+                let mut r = role(i.7, s >> EDITABLE & 1 == 1);
+                // Part of a page that is made editable, as many chats have it, and not the paragraphs within.
+                if r.is_empty() && s >> EDITABLE & 1 == 1 && s >> FOCUSABLE & 1 == 1 {
+                    r = "textbox";
+                }
                 (s >> SHOWING & 1 == 1 && !r.is_empty() && inside(&i.0) && !(r == "text" && (i.6.is_empty() || labelled_parent(i)))).then_some((i, r))
             })
             .take(400)
             .collect();
+        let above = |i: &Item, what: u32| std::iter::successors(by.get(&i.2), |p| by.get(&p.2)).take(40).find(|p| p.7 == what).map(|p| p.0.clone());
+        // A cell with something to press in it is only that.
+        let filled: std::collections::HashSet<Ref> = picked.iter().filter(|p| !matches!(p.1, "cell" | "text")).filter_map(|p| above(p.0, CELL)).collect();
+        let picked: Vec<_> = picked.into_iter().filter(|p| p.1 != "cell" || !filled.contains(&p.0.0)).collect();
+        let mute = items.iter().any(|i| i.7 == PAGE && bits(&i.9) >> SHOWING & 1 == 1) && picked.iter().filter(|p| above(p.0, PAGE).is_some()).count() < 4;
         let mine = match which {
             Some(_) => windows.iter().find(|w| w["title"] == title.as_str()),
             None => windows.iter().find(|w| w["focused"] == true),
         };
         let behind = mine.filter(|w| w["focused"] != true).and_then(|w| w["id"].as_u64());
-        let off = mine.map(|w| (w["x"].as_f64().unwrap_or(0.0), w["y"].as_f64().unwrap_or(0.0)));
-        let boxes = join_all(picked.iter().map(|(i, _)| self.call::<_, (i32, i32, i32, i32)>(&i.0, "org.a11y.atspi.Component", "GetExtents", &(1u32,)))).await;
+        let page = items.iter().find(|i| i.7 == PAGE && bits(&i.9) >> SHOWING & 1 == 1).map(|i| (*i).clone());
+        let extents = |r: Ref| async move { self.call::<_, (i32, i32, i32, i32)>(&r, "org.a11y.atspi.Component", "GetExtents", &(1u32,)).await.ok() };
+        let around = async { (extents(frame.clone()).await, match &page { Some(p) => extents(p.0.clone()).await, None => None }) };
+        let (boxes, (whole, seen)) = tokio::join!(join_all(picked.iter().map(|(i, _)| extents(i.0.clone()))), around);
+        let off = mine.map(|w| {
+            let [x, y, wide, high] = ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0));
+            // Some count from the edge of their shadow, which GNOME leaves out.
+            let shadow = |at: i32, size: i32, seen: f64| if at > 0 { at as f64 } else if (2.0..=120.0).contains(&(size as f64 - seen)) { ((size as f64 - seen) / 2.0).floor() } else { 0.0 };
+            let f = whole.unwrap_or_default();
+            (x - shadow(f.0, f.2, wide), y - shadow(f.1, f.3, high))
+        });
+        // Chromium counts what is in a page in the screen's own pixels, so on a scaled screen the page ends below its window.
+        let dense = f64::from_bits(self.dense.load(Ordering::Relaxed));
+        let own = dense > 1.0 && matches!((whole, seen), (Some(f), Some(p)) if p.1 + p.3 > f.1 + f.3 + 4);
         let values = join_all(picked.iter().map(|(i, r)| async move {
             match *r {
                 "textbox" | "terminal" if i.7 != 40 && i.5.iter().any(|f| f.ends_with(".Text")) => {
@@ -343,12 +395,26 @@ impl Desktop {
         let (mut nodes, mut text) = (vec![], vec![]);
         let mut ids = self.ids.lock().unwrap();
         let mut rows: Vec<(i32, i32, String)> = vec![];
+        let mut words = vec![];
+        let place = |i: &Item, b: (i32, i32, i32, i32)| {
+            let k = if own && above(i, PAGE).is_some() { dense } else { 1.0 };
+            off.filter(|_| b.2 > 0).map(|o| [b.0 as f64 / k + o.0, b.1 as f64 / k + o.1, b.2 as f64 / k, b.3 as f64 / k])
+        };
+        // The page's own box is counted as what is in it.
+        let view = page.as_ref().zip(seen).and_then(|(_, b)| {
+            let k = if own { dense } else { 1.0 };
+            off.map(|o| [b.0 as f64 / k + o.0, b.1 as f64 / k + o.1, b.2 as f64 / k, b.3 as f64 / k])
+        });
+        let web = |i: &Item, a: Option<[f64; 4]>| {
+            above(i, PAGE).is_some() && matches!((view, a), (Some(v), Some(a)) if (v[0]..v[0] + v[2]).contains(&(a[0] + a[2] / 2.0)) && (v[1]..v[1] + v[3]).contains(&(a[1] + a[3] / 2.0)))
+        };
         for (((i, r), b), v) in picked.into_iter().zip(boxes).zip(values) {
             let b = b.unwrap_or((0, 0, 0, 0));
             if r == "text" {
                 let t = clip(&i.6, 140);
                 if !t.is_empty() {
                     rows.push((b.1, b.0, format!("- {t}")));
+                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false });
                 }
                 continue;
             }
@@ -373,9 +439,10 @@ impl Desktop {
                 role: r,
                 value: v,
                 states: bits(&i.9),
-                area: off.filter(|_| b.2 > 0).map(|o| [b.0 as f64 + o.0, b.1 as f64 + o.1, b.2 as f64, b.3 as f64]),
+                area: place(i, b),
                 password: i.7 == 40,
                 behind,
+                web: web(i, place(i, b)),
             };
             let mut st = vec![];
             for (bit, w) in [(CHECKED, "checked"), (SELECTED, "selected"), (EXPANDED, "open"), (PRESSED, "on"), (FOCUSED, "focused")] {
@@ -403,8 +470,9 @@ impl Desktop {
         text.extend(rows.into_iter().map(|r| r.2));
         text.dedup();
         *self.last.lock().unwrap() = nodes;
+        *self.words.lock().unwrap() = words;
         self.text.lock().unwrap().clone_from(&text);
-        Ok(Window { app: app_name, title, text })
+        Ok(Window { app: app_name, title, text, mute })
     }
 
     /// Finds a control by `d12` or by name in the last description.
@@ -418,6 +486,17 @@ impl Desktop {
             .filter(|s| s.0 >= 45.0)
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|s| s.1.clone())
+    }
+
+    /// The same among the plain words, which can only be pressed where they are.
+    pub fn find_words(&self, on: &str) -> Option<Node> {
+        let l = self.words.lock().unwrap();
+        l.iter().filter(|n| n.area.is_some()).map(|n| (matching::score(on, &n.name, n.role), n)).filter(|s| s.0 >= 60.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1.clone())
+    }
+
+    /// What takes the keyboard now, if that is a place to write.
+    pub fn focused_field(&self) -> Option<Node> {
+        self.last.lock().unwrap().iter().find(|n| n.has(FOCUSED) && ["textbox", "terminal"].contains(&n.role)).cloned()
     }
 
     pub fn first_field(&self) -> Option<Node> {

@@ -6,8 +6,8 @@ position, while an override-redirect X window does both, above fullscreen apps t
 take focus. Such a window can't be typed in either, so the panel turns into an ordinary window while the user types.
 With the Computer Dive Shell extension loaded, taking over with mouse or Esc works.
 
-The bead can be dragged to the top or bottom of the screen, left, centre or right; that and whether it makes sounds are
-kept in $XDG_CONFIG_HOME/computer-dive/ui.json.
+The bead can be dragged to the top or bottom of the screen, left, centre or right; that and whether it makes its one sound,
+at the start, are kept in $XDG_CONFIG_HOME/computer-dive/ui.json.
 
 Env: DIVE_SOCK, DIVE_TOKEN (see docs/PROTOCOL.md). Options: --exit-with-core, --measure.
 """
@@ -49,9 +49,9 @@ PREFS = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/
 MIME = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 ROUTES = {"cursor": ("overlay",), "predict": ("overlay",), "draw": ("overlay",), "erase": ("overlay",),
           "widget": ("overlay",), "widget_close": ("overlay",), "state": ("overlay", "panel"), "say": ("overlay",),
-          "say_delta": ("overlay",), "level": ("panel",), "vad": ("panel",)}
+          "say_delta": ("overlay",), "level": ("panel",), "goal": ("panel",), "vad": ("overlay", "panel"), "say_move": ("overlay",)}
 # What each page is allowed to say to the core. The overlay hosts model-made widgets, so it may only report their events.
-MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event"}}
+MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event", "note"}}
 # Runs in its own script world, top frame only: widget frames can't reach the native message handler.
 RELAY = "document.addEventListener('dive-out', (e) => window.webkit.messageHandlers.dive.postMessage(String(e.detail)));"
 # Tells bridge.js to speak through that relay.
@@ -137,14 +137,14 @@ class Page:
 
 
 def load_prefs():
-    prefs = {"v": "top", "h": "center", "sounds": True}
+    prefs = {"v": "top", "h": "center", "hello": True}
     try:
         with open(PREFS) as file:
             saved = json.load(file)
         # Before the bead there was a pill in the right corner, remembered along with "minimised"; the bead starts afresh.
         if "minimised" not in saved:
             prefs.update({k: saved[k] for k, ok in (("v", ("top", "bottom")), ("h", ("left", "center", "right")),
-                                                    ("sounds", (True, False))) if saved.get(k) in ok})
+                                                    ("hello", (True, False))) if saved.get(k) in ok})
     except FileNotFoundError:
         pass
     except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -170,7 +170,7 @@ class App:
         self.holes, self.panel_rects = [], []
         self.prefs, self.grab, self.dark = load_prefs(), None, False
         self.typing, self.typing_since = False, 0.0
-        self.connected, self.passing = False, 0
+        self.connected, self.passing, self.greeted = False, 0, False
 
         GLib.set_prgname("computer-dive")
         Gdk.set_program_class("computer-dive")
@@ -383,17 +383,13 @@ class App:
         for message in messages:
             kind = message["t"]
             if kind == "state":
-                was, self.mode = self.mode, message.get("mode", "idle")
-                if self.mode in ("thinking", "acting") and was not in ("thinking", "acting"):
-                    self.play("take")
-            elif kind == "say":
-                self.play({"ask": "ask", "warn": "ask"}.get(message.get("tone"), "done"))
+                self.mode = message.get("mode", "idle")
             elif kind == "pass":
                 self.let_through(message.get("ms", 300))
             elif kind == "dock" and message.get("v") in ("top", "bottom") and message.get("h") in ("left", "center", "right"):
                 self.move(message["v"], message["h"])
             elif kind == "sounds":
-                self.prefs["sounds"] = bool(message.get("on"))
+                self.prefs["hello"] = bool(message.get("on"))
                 save_prefs(self.prefs)
             for name in ROUTES.get(kind, ()):
                 batches[name].append(message)
@@ -401,24 +397,25 @@ class App:
             if batch:
                 self.pages[name].post(batch)
 
-    def play(self, name):
-        path = os.path.join(SOUNDS, name + ".wav")
-        if not self.prefs["sounds"] or not os.path.exists(path):
+    def hello(self):
+        """The one sound there is, as the bead drops in at the start."""
+        path = os.path.join(SOUNDS, "open.wav")
+        if self.greeted or not self.prefs["hello"] or not os.path.exists(path):
             return
+        self.greeted = True
         try:
             # The core knows this name, so our own sounds don't count as something playing on the computer.
             subprocess.Popen(["paplay", "--client-name=computer-dive", "--property=media.role=event", path],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as error:
-            log("no sounds:", error)
-            self.prefs["sounds"] = False
+            log("no sound:", error)
 
     def core_state(self, connected):
         was, self.connected = self.connected, connected
         if connected:
             log("connected to core")
             if not was:
-                self.play("open")
+                self.hello()
         elif was:
             log("core connection closed")
             if self.exit_with_core:
@@ -458,8 +455,6 @@ class App:
                 self.core.send(inner)
         elif kind == "drag" and page.name == "panel":
             self.drag(message)
-        elif kind == "sound" and page.name == "panel":
-            self.play(os.path.basename(str(message.get("name"))))
         elif kind == "focus" and page.name == "panel":
             self.keyboard(bool(message.get("on")))
         elif kind == "layout" and self.measure:

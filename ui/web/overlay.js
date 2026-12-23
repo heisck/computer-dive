@@ -14,12 +14,13 @@
     tag.textContent = stop.label ? stop.label.slice(0, 60) : '';
     tag.hidden = !stop.label;
   });
-  const note = new (/** @type {any} */ (window).Note)($('answers'), drop, () => changed(), () => bead);
+  const note = new (/** @type {any} */ (window).Note)($('answers'), drop, () => changed(), () => bead, () => home(520));
   // It stays out a little after its last move, in case there is another.
   const home = (ms) => {
     clearTimeout(homing);
     homing = setTimeout(() => {
-      if (note.writing) { home(400); return; }
+      // As long as there is work it stays where it last did something, so it can always be seen.
+      if (note.writing || working) { home(400); return; }
       cursor.className = '';
       tag.hidden = true;
       drop.goHome();
@@ -49,14 +50,29 @@
     if ('dark' in m) document.documentElement.dataset.theme = m.dark ? 'dark' : 'light';
     if ('measure' in m) { measure = !!m.measure; drop.frames = measure ? [] : null; }
   });
+  // What is on the screen is read before anything else takes its place: the next answer waits here until then.
+  /** @type {any[]} */
+  let waiting = [];
+  let turnOver = 0;
+  const speakNext = () => {
+    clearTimeout(turnOver);
+    if (note.unread() > 0) { turnOver = setTimeout(speakNext, note.unread() + 20); return; }
+    for (const m of waiting.splice(0)) hear(m);
+  };
+  const hear = (m) => { if (m.t === 'say_delta') note.push(m); else if (m.t === 'say_move') note.move(m); else note.say(m); };
+  const queue = (m) => {
+    if (!waiting.length && !(note.unread() > 0 && note.other(m))) return hear(m);
+    waiting.push(m);
+    speakNext();
+  };
   let stale = false;
   Dive.on('cursor', (m) => {
     if (m.act === 'idle' && m.x === undefined) { if (!working) home(500); return; }
     const x = +m.x - origin[0], y = +m.y - origin[1];
     if (!Number.isFinite(x + y)) return;
-    if (stale) { stale = false; note.erase(); }
+    if (stale) { stale = false; note.rest(note.unread()); }
     drop.visit({ x, y, act: ['click', 'type', 'scroll', 'drag'].includes(m.act) ? m.act : 'move', label: m.label ? String(m.label) : '' });
-    home(working ? 6000 : 900);
+    home(900);
   });
   Dive.on('predict', (m) => {
     if (!Array.isArray(m.box)) { ghost.classList.add('off'); return; }
@@ -88,7 +104,15 @@
     $('notes').style.transform = `translate(${-origin[0]}px, ${-origin[1]}px)`;
   };
   Dive.on('draw', (m) => { shift(); ink.draw(m.id ?? 'default', m.shapes, m.ttl); });
-  Dive.on('erase', (m) => { ink.erase(m.id); if (m.id == null || m.id === 'say') note.erase(); });
+  Dive.on('erase', (m) => {
+    ink.erase(m.id);
+    if (m.id != null && m.id !== 'say') return;
+    // Taken back before anyone saw it; what they are still reading stays.
+    if (waiting.length && m.id === 'say') { waiting = []; return; }
+    waiting = [];
+    note.erase();
+  });
+  Dive.on('vad', (m) => note.spoken(!!m.speaking));
 
   // What the agent says. The core sends desktop coordinates here too.
   const local = (m) => {
@@ -96,16 +120,22 @@
     tag.hidden = true;
     return Array.isArray(m.at) ? { ...m, at: [m.at[0] - origin[0], m.at[1] - origin[1], m.at[2]] } : m;
   };
-  Dive.on('say_delta', (m) => { stale = false; note.push(local(m)); });
-  Dive.on('say', (m) => { stale = false; note.say(local(m)); });
+  Dive.on('say_delta', (m) => { stale = false; queue(local(m)); });
+  Dive.on('say', (m) => { stale = false; queue(local(m)); });
 
-  const changed = () => Dive.host({ t: 'bounds', rects: [...(widgets?.rects() ?? []), ...note.rects()] });
+  Dive.on('say_move', (m) => queue(local(m)));
+
+  const changed = () => {
+    Dive.host({ t: 'bounds', rects: [...(widgets?.rects() ?? []), ...note.rects()] });
+    const box = note.box();
+    Dive.core({ t: 'note', n: note.n, box: box && [box[0] + origin[0], box[1] + origin[1], box[2], box[3]] });
+  };
   /** @type {any} */
   let widgets = null;
   let keepout = [0, 0, 0, 0];
   /** @type {any[]} */
   const queued = [];
-  const openWidget = (m) => widgets.open({ ...m, x: m.x == null ? null : m.x - origin[0], y: m.y == null ? null : m.y - origin[1] });
+  const openWidget = (m) => widgets.open({ ...m, x: m.x == null ? null : m.x - origin[0], y: m.y == null ? null : m.y - origin[1], at: m.at?.map((v, i) => v - origin[i]) });
   Dive.on('widget', (m) => (widgets ? openWidget(m) : queued.push(m)));
   Dive.on('widget_close', (m) => { queued.splice(0, queued.length, ...queued.filter((q) => String(q.id) !== String(m.id))); widgets?.close(m.id); });
   fetch('kit.css').then((r) => r.text()).catch(() => '').then((kit) => {

@@ -1,11 +1,12 @@
 //! The hub's state and everything the agent can do.
-use crate::{a11y, browser::{Browser, Frame}, cdp, desk::Desk, gate, matching, paths, place, reflex, system};
-use anyhow::{Result, anyhow, bail};
+use crate::change::Glance;
+use crate::{a11y, browser::{Browser, Frame}, cdp, desk::{Desk, Hold}, gate, matching, paths, place, reflex, system};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 
@@ -16,6 +17,8 @@ pub enum Place {
 }
 
 /// The sounds the voice part can tell apart (`voice/dive_sounds.py`), and the word they are known by.
+/// Between two clicks that follow each other: a frame, so that a page can draw the one before the next.
+const PACE: Duration = Duration::from_millis(17);
 const SOUNDS: [(&str, &str); 4] = [("finger snap", "snap"), ("clap", "clap"), ("knock", "knock"), ("doorbell", "bell")];
 
 pub struct App {
@@ -60,10 +63,66 @@ pub struct App {
     acted: Mutex<Option<Instant>>,
     /// The windows there were before the last action in an app.
     scene: Mutex<String>,
+    /// The screen before it.
+    view: Mutex<Option<Glance>>,
+    /// Clicks on places, of which only the screen can tell whether they did anything.
+    pressed: Mutex<Pressed>,
+    /// The window in use tells little or nothing about itself, so the model needs to see it.
+    pub blind: AtomicBool,
+    /// Processes whose windows could be read as text.
+    legible: Mutex<HashSet<u64>>,
+    /// The model takes large pictures as they are.
+    pub sharp: AtomicBool,
     /// What the last script returned, whole, for `paste`.
     returned: Mutex<Value>,
     /// An answer is being written on the screen.
     writing: AtomicBool,
+    /// Moves on with everything said.
+    said: AtomicU64,
+    /// The answer that is on the screen, or on its way there.
+    note: Mutex<Option<Note>>,
+    /// Where the windows of the workspace in use are, when last asked. None where nobody can tell.
+    areas: Mutex<Option<Vec<[f64; 4]>>>,
+    /// While it is being made out whether something heard was meant to stop the work.
+    pub hold: Hold,
+    me: Weak<App>,
+}
+
+#[derive(Default)]
+struct Pressed {
+    at: Vec<(f64, f64)>,
+    /// The screen before the first and before the last of them.
+    first: Option<Glance>,
+    last: Option<Glance>,
+    /// From where to where something was dragged, and the screen before it.
+    drags: Vec<([(f64, f64); 2], Glance)>,
+}
+
+#[derive(Default)]
+struct Note {
+    /// The room it was given; where it really is, once it stands.
+    at: [f64; 4],
+    /// The screen without it.
+    map: Option<place::Map>,
+    wish: Option<place::Wish>,
+    text: String,
+    px: Option<f64>,
+    /// It is written and has not been wiped yet.
+    stands: bool,
+    /// When the user will have had time to read it.
+    read: Option<Instant>,
+}
+
+/// How long someone who also watches and talks takes to read a text, once it is there.
+fn reading(text: &str) -> Duration {
+    Duration::from_millis((1200 + 280 * text.split_whitespace().count() as u64).clamp(2000, 15_000))
+}
+
+impl Note {
+    /// Whether `text` has room where it is.
+    fn holds(&self, text: &str, px: Option<f64>) -> bool {
+        px.is_none_or(|p| Some(p) == self.px) && place::height(text, self.px, self.at[2] + 0.5) <= self.at[3] + 1.0
+    }
 }
 
 pub enum Out {
@@ -136,7 +195,12 @@ impl App {
             Some(d) => a11y::Desktop::open(&d.bus).await.ok(),
             None => None,
         };
-        Arc::new(App {
+        Arc::new_cyclic(|me| App {
+            me: me.clone(),
+            said: Default::default(),
+            note: Default::default(),
+            areas: Default::default(),
+            hold: Default::default(),
             browser: Default::default(),
             desk,
             a11y,
@@ -164,6 +228,11 @@ impl App {
             returned: Default::default(),
             spot: Default::default(),
             scene: Default::default(),
+            view: Default::default(),
+            pressed: Default::default(),
+            blind: Default::default(),
+            sharp: Default::default(),
+            legible: Default::default(),
             acted: Default::default(),
             writing: Default::default(),
         })
@@ -173,60 +242,340 @@ impl App {
         let _ = self.ui.send(v);
     }
 
-    /// Writes to the user on the screen, `start` with only the beginning of the text. It goes to a calm spot near the last action.
+    /// Writes to the user on the screen, where there is room for it.
     pub fn say(&self, text: &str, tone: &str, look: &Value) {
-        let mut v = json!({"t": "say", "text": text, "tone": tone});
+        self.say_at(text, tone, look, None);
+    }
+
+    /// The same, as near as there is room to where the model wants it.
+    fn say_at(&self, text: &str, tone: &str, look: &Value, near: Option<place::Wish>) {
+        let n = self.said.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut v = json!({"t": "say", "text": text, "tone": tone, "n": n});
         for k in ["color", "size"] {
             if !look[k].is_null() {
                 v[k] = look[k].clone();
             }
         }
-        if !self.writing.swap(false, Ordering::Relaxed) {
-            self.find_room(&mut v, place::size(text.chars().count(), look["size"].as_f64()));
+        let px = look["size"].as_f64();
+        let going = self.writing.swap(false, Ordering::SeqCst);
+        // What is being written stays where it is, and so do the same words in another colour.
+        let stays = near.is_none() && self.note.lock().unwrap().as_ref().is_some_and(|m| m.map.is_some() && (going || m.text.trim() == text.trim()) && m.holds(text, px));
+        if stays {
+            if let Some(m) = self.note.lock().unwrap().as_mut() {
+                (m.text, m.stands) = (text.into(), false);
+            }
+            self.shown(text);
+            return self.show(v);
         }
-        self.show(v);
+        if self.find_room(&mut v, text, text, px, near) || going {
+            self.shown(text);
+            return self.show(v);
+        }
+        // Nothing has been looking at the screen: it is worth a moment to see where there is room.
+        let (Some(me), Some(d)) = (self.me.upgrade(), self.desk.clone()) else { return self.show(v) };
+        let text = text.to_string();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_millis(1500), d.frames()).await;
+            if me.said.load(Ordering::SeqCst) == n {
+                me.find_room(&mut v, &text, &text, px, near);
+                me.shown(&text);
+                me.show(v);
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            if me.said.load(Ordering::SeqCst) == n {
+                d.rest().await;
+            }
+        });
+    }
+
+    /// The whole of it is known now: it takes a moment to be written, and then to be read.
+    fn shown(&self, text: &str) {
+        if let Some(m) = self.note.lock().unwrap().as_mut() {
+            m.read = Some(Instant::now() + Duration::from_millis(400) + reading(text));
+        }
+    }
+
+    /// How much longer the user needs for the last thing they were told.
+    pub fn unread(&self) -> Option<Duration> {
+        let end = self.note.lock().unwrap().as_ref()?.read?;
+        Some(end.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero())
     }
 
     /// The next piece of an answer that is still being written.
     pub fn say_more(&self, piece: &str, start: bool, look: &Value) {
         let mut v = json!({"t": "say_delta", "text": piece, "start": start});
+        let (mut px, mut text) = (look["size"].as_f64(), piece.to_string());
         if start {
+            v["n"] = (self.said.fetch_add(1, Ordering::SeqCst) + 1).into();
             for k in ["color", "size"] {
                 if !look[k].is_null() {
                     v[k] = look[k].clone();
                 }
             }
-            self.writing.store(true, Ordering::Relaxed);
-            self.find_room(&mut v, place::size(120, look["size"].as_f64()));
+            self.writing.store(true, Ordering::SeqCst);
+        } else if let Some(m) = self.note.lock().unwrap().as_mut() {
+            m.text += piece;
+            if m.map.is_none() || m.holds(&m.text, m.px) {
+                return self.show(v);
+            }
+            (px, text) = (m.px, m.text.clone());
         }
+        // Nobody knows yet how long it gets; when it outgrows its place it moves to a larger one.
+        self.find_room(&mut v, &text, &place::longer(&text), px, None);
         self.show(v);
     }
 
     /// Takes back what was being written.
     pub fn unsay(&self) {
-        self.writing.store(false, Ordering::Relaxed);
+        self.said.fetch_add(1, Ordering::SeqCst);
+        self.writing.store(false, Ordering::SeqCst);
+        *self.note.lock().unwrap() = None;
         self.show(json!({"t": "erase", "id": "say"}));
     }
 
-    fn find_room(&self, v: &mut Value, size: (f64, f64)) {
-        let Some(d) = &self.desk else { return };
-        let Some(f) = d.frames_now() else { return };
+    /// What is where on the screen now, under our own note too. None while nothing looks at the screen.
+    fn map(&self) -> Option<place::Map> {
+        let d = self.desk.as_ref()?;
+        let f = d.frames_now()?;
         let mut px = vec![];
         let (w, h, _) = f.latest(&mut px);
-        let near = self.spot.lock().unwrap().unwrap_or((w as f64 / 2.0, h as f64 * 0.35));
-        let mut avoid = self.ours.lock().unwrap().clone();
-        avoid.push([near.0 - 40.0, near.1 - 24.0, 80.0, 48.0]);
-        if let Some(s) = place::spot(&px, w, h, size, near, &avoid) {
-            v["at"] = json!(s.at);
+        let mut map = place::Map::read(&px, w, h, d.size().0 as f64, self.areas.lock().unwrap().as_deref())?;
+        if let Some((old, at)) = self.note.lock().unwrap().as_ref().and_then(|m| Some((m.map.as_ref()?, m.at))) {
+            map.under(old, at);
+        }
+        Some(map)
+    }
+
+    /// Finds the place for a text that will take about as much room as `room`, and puts it in the message. False if the screen can't be seen.
+    fn find_room(&self, v: &mut Value, text: &str, room: &str, px: Option<f64>, near: Option<place::Wish>) -> bool {
+        let Some(map) = self.map() else {
+            *self.note.lock().unwrap() = Some(Note { text: text.into(), px, ..Default::default() });
+            return false;
+        };
+        let wish = near.unwrap_or_else(|| self.beside_work());
+        let at = map.spot(&place::shapes(room, px), wish, &self.avoid());
+        if let Some(s) = &at {
+            v["at"] = json!(s.at[..3]);
             v["plain"] = s.plain.into();
             v["dark"] = s.dark.into();
         }
+        let map = at.is_some().then_some(map);
+        *self.note.lock().unwrap() = Some(Note { at: at.map(|s| s.at).unwrap_or_default(), map, wish: Some(wish), text: text.into(), px, ..Default::default() });
+        true
+    }
+
+    fn beside_work(&self) -> place::Wish {
+        let (w, h) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
+        let (x, y) = self.spot.lock().unwrap().unwrap_or((w / 2.0, h * 0.35));
+        place::Wish::Near(x, y)
+    }
+
+    /// Our own windows, and what the agent just worked on.
+    fn avoid(&self) -> Vec<[f64; 4]> {
+        let mut all = self.ours.lock().unwrap().clone();
+        if let Some((x, y)) = *self.spot.lock().unwrap() {
+            all.push([x - 40.0, y - 24.0, 80.0, 48.0]);
+        }
+        all
+    }
+
+    /// The free areas of the screen, for the model to choose from.
+    pub async fn rooms(&self) -> Result<Value> {
+        let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        d.frames().await?;
+        self.windows().await;
+        let map = self.map().ok_or_else(|| anyhow!("the screen can't be seen now"))?;
+        let ours = self.ours.lock().unwrap().clone();
+        Ok(map.rooms(&ours, 6).into_iter().map(|([x, y, w, h], dark)| json!({"x": x, "y": y, "w": w, "h": h, "dark": dark})).collect())
+    }
+
+    /// A panel nobody gave a place goes where it covers nothing, or the least.
+    pub async fn place_widget(&self, v: &mut Value) {
+        let Some(d) = self.desk.as_ref().filter(|_| v["x"].is_null() && v["y"].is_null()) else { return };
+        if d.frames().await.is_err() {
+            return;
+        }
+        self.windows().await;
+        let size = (v["w"].as_f64().unwrap_or(380.0) + 8.0, v["h"].as_f64().unwrap_or(260.0) + 44.0);
+        if let Some(s) = self.map().and_then(|m| m.spot(&[size], self.beside_work(), &self.avoid())) {
+            v["at"] = json!(s.at[..2]);
+        }
+    }
+
+    /// Where the note stands, now that it is written; None once it is gone. If something else comes up under it, it moves out of the way.
+    pub fn noted(&self, n: u64, at: Option<[f64; 4]>) {
+        // An earlier one, still there to be read, is not the one that counts.
+        if n != self.said.load(Ordering::SeqCst) {
+            return;
+        }
+        let follow = {
+            let mut g = self.note.lock().unwrap();
+            let Some(m) = g.as_mut() else { return };
+            let Some(at) = at else {
+                if !self.writing.load(Ordering::SeqCst) && m.stands {
+                    *g = None;
+                }
+                return;
+            };
+            m.at = at;
+            m.map.is_some() && !std::mem::replace(&mut m.stands, true)
+        };
+        if let Some(me) = self.me.upgrade().filter(|_| follow) {
+            tokio::spawn(async move { me.keep_clear(n).await });
+        }
+    }
+
+    async fn keep_clear(&self, n: u64) {
+        let (mut seen, mut odd) = (0, 0);
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let Some(f) = self.desk.as_ref().and_then(|d| d.frames_now()) else { return };
+            let now = *f.seq.borrow();
+            // Frames only come when something changes.
+            if now == seen && odd == 0 {
+                continue;
+            }
+            seen = now;
+            let mut px = vec![];
+            let (w, h, _) = f.latest(&mut px);
+            drop(f);
+            self.windows().await;
+            let wide = self.desk.as_ref().map_or(w as f64, |d| d.size().0 as f64);
+            let Some(map) = place::Map::read(&px, w, h, wide, self.areas.lock().unwrap().as_deref()) else { return };
+            let mut g = self.note.lock().unwrap();
+            let Some(m) = g.as_mut().filter(|m| m.stands && self.said.load(Ordering::SeqCst) == n) else { return };
+            let Some(old) = &m.map else { return };
+            // Twice, so that nothing that only passes by counts.
+            odd = if map.changed(old, m.at) { odd + 1 } else { 0 };
+            if odd < 2 {
+                continue;
+            }
+            odd = 0;
+            let mut avoid = self.avoid();
+            avoid.push(m.at);
+            let mut shapes = vec![(m.at[2], m.at[3])];
+            shapes.extend(place::shapes(&m.text, m.px));
+            let to = map.spot(&shapes, m.wish.unwrap_or_else(|| self.beside_work()), &avoid).filter(|s| s.free);
+            // With nowhere to go it stays, in a bubble that reads on anything.
+            let (at, plain, dark) = to.map_or((m.at, false, false), |s| (s.at, s.plain, s.dark));
+            m.at = at;
+            m.map = Some(map);
+            self.show(json!({"t": "say_move", "at": at[..3], "plain": plain, "dark": dark}));
+        }
+    }
+
+    /// Where the model wants its words: `top right`, a point or an area of the screen, or beside a control. None if there is no such thing.
+    async fn wish(&self, at: &Value) -> Option<place::Wish> {
+        let (w, h) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
+        let n: Vec<f64> = match at {
+            Value::Array(a) => a.iter().filter_map(Value::as_f64).collect(),
+            Value::Object(_) => ["x", "y", "w", "h"].iter().filter_map(|k| at[*k].as_f64()).collect(),
+            _ => vec![],
+        };
+        match n[..] {
+            [x, y] => return Some(place::Wish::At(x, y)),
+            [x, y, w, h] => return Some(place::Wish::Within([x, y, w, h])),
+            _ => {}
+        }
+        let t = on(&json!({"on": at}));
+        if t.is_empty() {
+            return None;
+        }
+        if let Some((x, y)) = self.point(&t) {
+            return Some(place::Wish::At(x, y));
+        }
+        if let Some(w) = place::Wish::words(&t, w, h) {
+            return Some(w);
+        }
+        self.peek(&t).await.map(|p| p.2).filter(|b| b[2] > 0.0).map(place::Wish::Beside)
     }
 
     /// Work has begun: have the screen at hand for finding a place to write.
     pub fn watch_screen(&self) {
         if let Some(d) = self.desk.clone() {
             tokio::spawn(async move { d.frames().await.map(drop) });
+        }
+    }
+
+    /// The screen as it is, if anything looks at it.
+    fn glance(&self) -> Option<Glance> {
+        let d = self.desk.as_ref()?;
+        Some(Glance::take(&*d.frames_now()?, d.dense(), &mut vec![]))
+    }
+
+    /// Presses places one after the other, as fast as an app can take them.
+    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
+        let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        let _h = self.hands.lock().await;
+        // To tell afterwards whether they did anything.
+        let _ = d.frames().await;
+        self.clear_way(places).await;
+        let page = self.arm(places.len() as u32 * count).await;
+        for (i, &(x, y)) in places.iter().enumerate() {
+            if i == 0 || i + 1 == places.len() {
+                let now = self.glance();
+                let mut p = self.pressed.lock().unwrap();
+                p.first = p.first.take().or_else(|| now.clone());
+                p.last = now;
+            }
+            self.cursor(x, y, "click");
+            d.click(x, y, button, count).await?;
+            self.pressed.lock().unwrap().at.push((x, y));
+            if i + 1 < places.len() {
+                tokio::time::sleep(PACE).await;
+            }
+        }
+        Self::felt(page).await;
+        Ok(())
+    }
+
+    /// Drags like `press_all` clicks. On its own, so a halt can't leave the button held down; it is over in a moment.
+    async fn drag_by(&self, d: &Arc<Desk>, a: (f64, f64), b: (f64, f64)) -> Result<()> {
+        let _ = d.frames().await;
+        if let Some(now) = self.glance() {
+            self.pressed.lock().unwrap().drags.push(([a, b], now));
+        }
+        self.cursor(a.0, a.1, "drag");
+        self.clear_way(&[a, b]).await;
+        let d = d.clone();
+        tokio::spawn(async move { d.drag(a, b).await }).await??;
+        self.cursor(b.0, b.1, "drag");
+        Ok(())
+    }
+
+    /// Whether anything was clicked or dragged by its place since this was last asked, and where that left the screen just as it was before.
+    pub async fn unmoved(&self) -> (bool, Vec<String>) {
+        let p = std::mem::take(&mut *self.pressed.lock().unwrap());
+        if p.at.is_empty() && p.drags.is_empty() {
+            return (false, vec![]);
+        }
+        let until = Instant::now() + Duration::from_millis(450);
+        let cursor = |at: (f64, f64)| [at.0 - 30.0, at.1 - 30.0, 70.0, 70.0];
+        loop {
+            let Some(now) = self.glance() else { return (true, vec![]) };
+            // Our own windows, and our cursor where it stands now.
+            let mut ours = self.ours.lock().unwrap().clone();
+            ours.extend(p.at.last().into_iter().chain(p.drags.last().map(|d| &d.0[1])).map(|&at| cursor(at)));
+            let mut still = vec![];
+            if let (Some(first), Some(last), Some(&end)) = (&p.first, &p.last, p.at.last()) {
+                still.extend(p.at.iter().filter(|a| (a.0 - end.0).abs().max((a.1 - end.1).abs()) > 70.0 && !now.moved_at(first, **a, 40.0, &ours)).copied());
+                if now.moved(last, &ours) == 0.0 && !now.moved_at(last, end, 60.0, &ours) {
+                    still.push(end);
+                }
+            }
+            let mut still: Vec<String> = still.into_iter().map(|a| format!("{:.0},{:.0}", a.0, a.1)).collect();
+            for (i, ([a, b], before)) in p.drags.iter().enumerate() {
+                let mut ours = ours.clone();
+                // Where the cursor stood then.
+                ours.extend(i.checked_sub(1).map(|i| cursor(p.drags[i].0[1])));
+                if !now.moved_at(before, *a, 40.0, &ours) && !now.moved_at(before, *b, 60.0, &ours) {
+                    still.push(format!("{:.0},{:.0} to {:.0},{:.0}", a.0, a.1, b.0, b.1));
+                }
+            }
+            if still.is_empty() || Instant::now() > until {
+                return (true, still);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
 
@@ -256,7 +605,7 @@ impl App {
         if let Some(b) = old {
             b.cdp.end().await;
         }
-        let size = self.desk.as_ref().map(|d| d.size).unwrap_or((1280, 800));
+        let size = self.desk.as_ref().map(|d| d.size()).unwrap_or((1280, 800));
         let (saw, mut seen) = tokio::sync::mpsc::unbounded_channel::<Value>();
         let (ui, spot) = (self.ui.clone(), self.spot.clone());
         tokio::spawn(async move {
@@ -307,6 +656,7 @@ impl App {
         }
         self.show(json!({"t": "predict", "box": null}));
         self.show(json!({"t": "cursor", "act": "idle"}));
+        self.show(json!({"t": "goal", "text": ""}));
     }
 
     pub fn answer(&self, id: Option<&str>, ok: bool) -> bool {
@@ -365,8 +715,12 @@ impl App {
         let stop = self.stopped.notified();
         tokio::pin!(stop);
         stop.as_mut().enable();
+        let work = async {
+            self.hold.free().await;
+            self.act_inner(a).await
+        };
         tokio::select! {
-            r = self.act_inner(a) => r,
+            r = work => r,
             _ = stop => {
                 if a["do"] == "script" && let Some(b) = self.browser_ready() {
                     b.halt_script().await;
@@ -412,6 +766,11 @@ impl App {
         p
     }
 
+    /// Whether another window is in use while our own browser has no page open.
+    pub async fn elsewhere(&self) -> bool {
+        self.here().await == Place::Desk && self.browser_ready().and_then(|b| b.active().ok()).is_none_or(|t| t.url == "about:blank")
+    }
+
     async fn act_inner(self: &Arc<Self>, a: &Value) -> Result<String> {
         let (what, target, text) = (s(a, "do"), on(a), s(a, "text"));
         let wait = a["ms"].as_u64().unwrap_or(4000).min(30_000);
@@ -419,8 +778,9 @@ impl App {
             self.unseen.store(true, Ordering::Relaxed);
         }
         *self.acted.lock().unwrap() = Some(Instant::now());
-        if self.desk.is_some() && *self.place.lock().unwrap() == Place::Desk {
+        if self.desk.is_some() && *self.place.lock().unwrap() == Place::Desk && !matches!(what, "say" | "wait" | "read") {
             *self.scene.lock().unwrap() = self.windows_now().await;
+            *self.view.lock().unwrap() = self.glance();
         }
         match what {
             "open" => {
@@ -437,6 +797,20 @@ impl App {
                 self.cursor(p.0, p.1, "click");
                 let n = b.eval(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
                 Ok(format!("clicked all {n} \"{}\"", s(&v, "name")))
+            }
+            "click" | "press" if a["many"].is_array() => {
+                let (count, button) = (if a["double"] == true { 2 } else { 1 }, if a["right"] == true { "right" } else { "left" });
+                let all: Vec<String> = a["many"].as_array().into_iter().flatten().map(|t| on(&json!({"on": t}))).collect();
+                let places: Vec<_> = all.iter().map_while(|t| self.point(t)).collect();
+                if places.len() == all.len() && self.desk.is_some() && !self.careful {
+                    self.press_all(&places, button, count).await?;
+                    return Ok(format!("clicked {} places", all.len()));
+                }
+                let mut did = vec![];
+                for (i, t) in all.iter().enumerate() {
+                    did.push(self.click(t, button, count, wait, a["set"].as_bool()).await.with_context(|| format!("number {} of {}, after {}", i + 1, all.len(), if did.is_empty() { "none".into() } else { did.join(", ") }))?);
+                }
+                Ok(did.join("; "))
             }
             "click" | "press" => {
                 let count = if a["double"] == true { 2 } else { 1 };
@@ -594,6 +968,10 @@ impl App {
                 Ok("pasted".into())
             }
             "say" => {
+                // One thing after the other: what was said before is read first. The last words of a job don't keep it from ending; the screen holds them back.
+                if a["last"] != true && a["more"] != true && let Some(d) = self.unread() {
+                    tokio::time::sleep(d).await;
+                }
                 // Not "it's open" over a page that never came.
                 if self.unseen.swap(false, Ordering::Relaxed)
                     && *self.place.lock().unwrap() == Place::Web
@@ -605,8 +983,15 @@ impl App {
                         bail!("the page didn't load, so nothing was said");
                     }
                 }
-                if a["partial"] != true {
-                    self.say(text, "done", a);
+                // So that it is known what is a window and what only the desktop behind them.
+                self.windows().await;
+                if a["partial"] == true {
+                    return Ok("shown".into());
+                }
+                let near = self.wish(&a["at"]).await;
+                self.say_at(text, "done", a, near);
+                if near.is_none() && !a["at"].is_null() {
+                    return Ok(format!("shown, but there is no {} on the screen to place it by, so where there was room", a["at"]));
                 }
                 Ok("shown".into())
             }
@@ -843,19 +1228,13 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
-            let _h = self.hands.lock().await;
-            self.cursor(x, y, "click");
-            let d = self.desk.as_ref();
-            return match (self.here().await, d) {
-                (_, Some(d)) => {
-                    self.clear_way(&[(x, y)]).await;
-                    let page = self.arm(count).await;
-                    d.click(x, y, button, count).await?;
-                    Self::felt(page).await;
-                    Ok(format!("clicked {x},{y}"))
-                }
-                _ => self.browser().await?.click(x, y, button, count).await.map(|_| format!("clicked {x},{y}")),
-            };
+            if self.desk.is_some() {
+                self.press_all(&[(x, y)], button, count).await?;
+            } else {
+                self.cursor(x, y, "click");
+                self.browser().await?.click(x, y, button, count).await?;
+            }
+            return Ok(format!("clicked {x:.0},{y:.0}"));
         }
         if on.is_empty() {
             bail!("click needs a target");
@@ -934,7 +1313,7 @@ impl App {
         loop {
             let w = self.others().await;
             let seen = a.look(&w, None).await;
-            if let Some(n) = a.find(on) {
+            if let Some(n) = a.find(on).or_else(|| a.find_words(on)) {
                 return Ok(n);
             }
             if Instant::now() > end {
@@ -953,8 +1332,37 @@ impl App {
 
     async fn windows(&self) -> Vec<Value> {
         match &self.desk {
-            Some(d) => d.windows().await.unwrap_or_default(),
+            Some(d) => {
+                let all = d.windows().await;
+                if let Some(a) = &self.a11y {
+                    a.dense.store(d.dense().to_bits(), Ordering::Relaxed);
+                }
+                *self.areas.lock().unwrap() = all.as_ref().ok().map(|all| {
+                    let here = all.iter().find(|w| w["focused"] == true).map(|w| w["workspace"].clone());
+                    let seen = all.iter().filter(|w| w["minimized"] != true && here.as_ref().is_none_or(|h| w["workspace"] == *h || w["workspace"] == -1));
+                    seen.map(|w| ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0))).collect()
+                });
+                all.unwrap_or_default()
+            }
             None => vec![],
+        }
+    }
+
+    /// The windows, and what the one in use says. One that could be read before is given a moment: while its title changes it can't be found.
+    async fn read_front(&self, a: &a11y::Desktop) -> (Vec<Value>, Option<a11y::Window>) {
+        let end = Instant::now() + Duration::from_millis(300);
+        loop {
+            let w = self.others().await;
+            let seen = a.look(&w, None).await.ok();
+            let pid = w.iter().find(|w| w["focused"] == true).and_then(|w| w["pid"].as_u64()).unwrap_or(0);
+            if seen.as_ref().is_some_and(|l| l.text.len() > 1) {
+                self.legible.lock().unwrap().insert(pid);
+                return (w, seen);
+            }
+            if Instant::now() > end || !self.legible.lock().unwrap().contains(&pid) {
+                return (w, seen);
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
 
@@ -978,7 +1386,7 @@ impl App {
             self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
         }
         let a = self.a11y.as_ref().unwrap();
-        if button == "left" && count == 1 && a.press(&n).await? {
+        if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(&n).await? {
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
         let (Some(b), Some(d)) = (n.area, &self.desk) else {
@@ -1001,9 +1409,18 @@ impl App {
             let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let n = if on.is_empty() {
-                let w = self.others().await;
-                let _ = a.look(&w, None).await;
-                a.first_field()
+                // What was just clicked may still be about to give the keyboard to a field.
+                let end = Instant::now() + Duration::from_millis(400);
+                loop {
+                    let seen = self.read_front(a).await.1.is_some();
+                    if let Some(n) = a.focused_field() {
+                        break Some(n);
+                    }
+                    if !seen || Instant::now() > end {
+                        break a.first_field();
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
             } else {
                 match self.desk_node(on, wait.min(400)).await {
                     Ok(n) => Some(n),
@@ -1233,28 +1650,21 @@ impl App {
         }
         let _h = self.hands.lock().await;
         if let (Some(a), Some(b)) = (self.point(from), self.point(to)) {
-            self.cursor(a.0, a.1, "drag");
             match &self.desk {
                 Some(d) => {
-                    self.clear_way(&[a, b]).await;
-                    // On its own, so a halt can't leave the button held down; it is over in a moment.
-                    let (d, page) = (d.clone(), self.arm(1).await);
-                    tokio::spawn(async move { d.drag(a, b).await }).await??;
+                    let page = self.arm(1).await;
+                    self.drag_by(d, a, b).await?;
                     Self::felt(page).await
                 }
                 None => self.browser().await?.drag(a, b).await?,
             }
-            self.cursor(b.0, b.1, "drag");
             return Ok("dragged".into());
         }
         if self.here().await == Place::Desk {
             let (a, b) = (self.desk_node(from, wait).await?, self.desk_node(to, wait).await?);
             let mid = |n: &a11y::Node| n.area.map(|b| (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).ok_or_else(|| anyhow!("it isn't known where \"{}\" is", n.name));
             let (p, q, d) = (mid(&a)?, mid(&b)?, self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?);
-            self.cursor(p.0, p.1, "drag");
-            self.clear_way(&[p, q]).await;
-            tokio::spawn(async move { d.drag(p, q).await }).await??;
-            self.cursor(q.0, q.1, "drag");
+            self.drag_by(&d, p, q).await?;
             return Ok(format!("dragged \"{}\" to \"{}\"", a.name, b.name));
         }
         let (a, b) = (self.web_target(from, wait).await?, self.web_target(to, wait).await?);
@@ -1317,17 +1727,19 @@ impl App {
             return Ok(self.delta(who, &format!("{} — {} [behind; pressing and filling its controls by number leaves it there]", l.app, l.title), l.text, full, max));
         }
         self.unseen.store(false, Ordering::Relaxed);
+        self.blind.store(false, Ordering::Relaxed);
         let said = self.browser_ready().map(|b| b.said()).unwrap_or_default();
         let desk = self.here().await == Place::Desk;
         if desk {
             let a = self.a11y.as_ref().unwrap();
-            let w = self.others().await;
-            if let Ok(l) = a.look(&w, None).await {
+            let (w, seen) = self.read_front(a).await;
+            if let Some(l) = seen {
                 *self.names.lock().unwrap() = a.names();
                 if let Some(b) = self.browser_ready() {
                     b.named().await;
                 }
                 let behind = self.browser_ready().and_then(|b| b.active().ok()).map(|t| format!(" [the browser is behind it, on \"{}\"]", t.title)).unwrap_or_default();
+                self.blind.store(l.mute || l.text.len() < 5, Ordering::Relaxed);
                 if l.text.len() > 1 {
                     return Ok(self.delta(who, &format!("{} — {}{behind}", l.app, l.title), l.text, full, max));
                 }
@@ -1335,7 +1747,8 @@ impl App {
             // Never another window's text in its place.
             if let Some(f) = w.iter().find(|w| w["focused"] == true) {
                 self.names.lock().unwrap().clear();
-                return Ok(format!("{} — {}\n(This window can't be read as text. `look` with `image` shows it; click places in the picture as `i640,400`, and use the keyboard.)", s(f, "app"), s(f, "title")));
+                self.blind.store(true, Ordering::Relaxed);
+                return Ok(format!("{} — {}\n(This window can't be read as text: go by the picture, click places, use the keyboard.)", s(f, "app"), s(f, "title")));
             }
         }
         let Some(b) = self.browser_ready() else { return Ok("Nothing is open yet.".into()) };
@@ -1432,6 +1845,13 @@ impl App {
                 _ => return std::future::pending().await,
             };
             if *self.place.lock().unwrap() == Place::Desk {
+                let view = self.view.lock().unwrap().clone();
+                if done.as_deref() != Some("open")
+                    && let (Some(before), Some(d)) = (view, &self.desk)
+                    && let Some(f) = d.frames_now()
+                {
+                    return crate::change::rest(&f, d.dense(), &before, || self.avoid()).await;
+                }
                 // An app doesn't say when it is ready; a window that has come or gone, and stays so, does.
                 let before = self.scene.lock().unwrap().clone();
                 let (mut last, mut same) = (before.clone(), 0);
@@ -1587,7 +2007,7 @@ impl App {
         let num = |v: &Value, k: &str| v[k].as_f64();
         if sh["k"] == "grid" {
             let (rows, cols) = (num(&sh, "rows").unwrap_or(3.0).clamp(1.0, 40.0), num(&sh, "cols").unwrap_or(3.0).clamp(1.0, 40.0));
-            let (sw, sh_) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size.0 as f64, d.size.1 as f64));
+            let (sw, sh_) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
             let side = ((sh_ * 0.6) / rows).min((sw * 0.8) / cols);
             let (w, h) = (num(&sh, "w").unwrap_or(side * cols), num(&sh, "h").unwrap_or(side * rows));
             let (x, y) = (num(&sh, "x").unwrap_or((sw - w) / 2.0), num(&sh, "y").unwrap_or((sh_ - h) / 2.0));
@@ -1692,7 +2112,9 @@ impl App {
     }
 
     pub async fn screenshot(&self, area: Option<[i32; 4]>) -> Result<(String, Vec<u8>)> {
-        self.grab(area, 1280.0, 70).await
+        // As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
+        let wide = self.desk.as_ref().filter(|_| self.sharp.load(Ordering::Relaxed)).map_or(1280.0, |d| (d.size().0 as f64).min(1920.0));
+        self.grab(area, wide, 75).await
     }
 
     async fn grab(&self, area: Option<[i32; 4]>, widest: f64, quality: u8) -> Result<(String, Vec<u8>)> {
@@ -1701,26 +2123,38 @@ impl App {
         {
             let mut px = vec![];
             let (w, h, _) = f.latest(&mut px);
-            let [x, y, aw, ah] = area.unwrap_or([0, 0, w as i32, h as i32]);
+            // The area is given as windows count it, the frame has the screen's own pixels.
+            let dense = d.dense();
+            let [x, y, aw, ah] = area.map_or([0, 0, w as i32, h as i32], |a| a.map(|v| (v as f64 * dense).round() as i32));
             let (x, y) = (x.clamp(0, w as i32 - 1) as usize, y.clamp(0, h as i32 - 1) as usize);
             let (aw, ah) = ((aw.max(1) as usize).min(w - x), (ah.max(1) as usize).min(h - y));
-            // Whole pixels are skipped rather than blended: text stays readable and it costs a millisecond.
             let step = (aw as f64 / widest).max(1.0);
             let (ow, oh) = ((aw as f64 / step) as usize, (ah as f64 / step) as usize);
             let mut rgb = Vec::with_capacity(ow * oh * 3);
+            // The pixels each new one covers, blended: skipping some would break up small letters.
+            let covers = |i: usize, most: usize| ((i as f64 * step) as usize, (((i + 1) as f64 * step).ceil() as usize).min(most));
+            let columns: Vec<_> = (0..ow).map(|i| covers(i, aw)).collect();
             for j in 0..oh {
-                let r = (y + (j as f64 * step) as usize) * w * 4;
-                for i in 0..ow {
-                    let k = r + (x + (i as f64 * step) as usize) * 4;
-                    rgb.extend_from_slice(&[px[k + 2], px[k + 1], px[k]]);
+                let rows = covers(j, ah);
+                for &(a, b) in &columns {
+                    let (mut sum, n) = ([0u32; 3], ((b - a) * (rows.1 - rows.0)) as u32);
+                    for v in rows.0..rows.1 {
+                        let k = ((y + v) * w + x) * 4;
+                        for p in px[k + a * 4..k + b * 4].as_chunks::<4>().0 {
+                            sum = [sum[0] + p[2] as u32, sum[1] + p[1] as u32, sum[2] + p[0] as u32];
+                        }
+                    }
+                    rgb.extend(sum.map(|c| (c / n) as u8));
                 }
             }
             let mut out = vec![];
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(&rgb, ow as u32, oh as u32, image::ExtendedColorType::Rgb8)?;
             if widest < f64::MAX {
-                *self.shot.lock().unwrap() = (x as f64, y as f64, step);
+                *self.shot.lock().unwrap() = (x as f64 / dense, y as f64 / dense, step / dense);
             }
-            let scale = if step > 1.0 { format!("; 1 image pixel = {step:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else if (x, y) != (0, 0) { "; a place in it is `i640,400`".into() } else { String::new() };
+            let k = step / dense;
+            let scale = if (k - 1.0).abs() < 0.004 && (x, y) == (0, 0) { "; a place in it is that place on the screen, `640,400`".into() } else if (k - 1.0).abs() > 0.004 { format!("; 1 image pixel = {k:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else { "; a place in it is `i640,400`".to_string() };
+            let [x, y, aw, ah] = [x, y, aw, ah].map(|v| (v as f64 / dense).round());
             return Ok((format!("screen area x={x} y={y} w={aw} h={ah}{scale}"), out));
         }
         let b = self.browser().await?;

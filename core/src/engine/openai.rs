@@ -374,7 +374,7 @@ async fn until<T>(cmds: &mut Cmds, pending: &mut Vec<String>, work: impl Future<
         tokio::select! {
             r = &mut work => return Some(r),
             c = cmds.recv() => match c {
-                Some(Cmd::User(t)) => pending.push(t),
+                Some(Cmd::User(t) | Cmd::Seen(t, _)) => pending.push(t),
                 Some(Cmd::Clear) => {}
                 Some(Cmd::Interrupt) | None => return None,
             }
@@ -405,7 +405,7 @@ pub async fn start(spec: &Spec, mut cmds: Cmds, out: Msgs) -> Result<()> {
         let mut pending = vec![];
         while let Some(c) = cmds.recv().await {
             match c {
-                Cmd::User(t) => {
+                Cmd::User(t) | Cmd::Seen(t, _) => {
                     pending.push(t);
                     chat.turn(&mut cmds, &mut pending).await;
                 }

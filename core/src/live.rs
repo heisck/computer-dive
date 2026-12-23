@@ -229,7 +229,7 @@ impl Code {
         let s = s.strip_prefix("await ").unwrap_or(s);
         if let Some(a) = s.strip_prefix("say(").or_else(|| s.strip_prefix("done(")) {
             let (text, _, done) = literal(a)?;
-            return (!done && !text.is_empty()).then(|| json!({"do": "say", "text": text}));
+            return (!done && !text.is_empty()).then(|| json!({"do": "say", "text": text, "last": s.starts_with("done(")}));
         }
         let (on, rest, done) = literal(s.strip_prefix("type(")?)?;
         let (text, _, open) = literal(rest.trim_start().strip_prefix(',')?)?;

@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>Odd one out</title><style>body{font:22px sans-serif;margin:40px;max-width:700px}button{font-size:22px;padding:12px 20px;margin:6px}#says{color:#a33;min-height:1.4em}</style>
+<h1>Odd one out</h1><p id=round>Press the word that doesn't belong. 20 rounds.</p><div id=words><button id=start>Start</button></div><p id=says></p>
+<script>
+// The last word of each row is the odd one; the order on the page is random, and a new round only comes once the last is answered.
+const ROWS = `apple pear plum hammer|red green blue table|dog cat horse spoon|Monday Friday Sunday April|piano violin flute carrot|Paris Rome Madrid Brazil|shirt sock scarf kettle|oak pine birch salmon|seven twelve nine purple|run jump swim window|copper iron silver cotton|rain snow hail lamp|Mars Venus Saturn Ghana|nose ear chin bridge|bread rice pasta ladder|bus tram train onion|doctor nurse teacher river|circle square triangle honey|happy angry sad pencil|sparrow eagle crow trout`.split("|").map(r => r.split(" ")).sort(() => Math.random() - .5);
+let n = 0, wrong = 0; const $ = id => document.getElementById(id);
+function show() {
+  if (n === ROWS.length) { $("words").replaceChildren(); $("round").textContent = document.title = `You won. Wrong answers: ${wrong}`; return; }
+  $("round").textContent = document.title = `Round ${n + 1} of ${ROWS.length}`; const row = ROWS[n], odd = row[3];
+  $("words").replaceChildren(...[...row].sort(() => Math.random() - .5).map(w => { const b = document.createElement("button"); b.textContent = w; b.onclick = () => { if (w === odd) { n++; $("says").textContent = ""; $("words").replaceChildren(); setTimeout(show, 500); } else { wrong++; $("says").textContent = "No, try again."; } }; return b; }));
+}
+$("start").onclick = show;
+</script>

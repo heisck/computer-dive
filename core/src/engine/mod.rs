@@ -18,6 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Cmd {
     /// What the user said; also while a turn is running.
     User(String),
+    /// The same with a picture of the screen (JPEG). Those that can't take it leave it out.
+    Seen(String, Vec<u8>),
     Interrupt,
     /// Forget the conversation. Answered with a `result`, like a turn.
     Clear,
@@ -65,6 +67,14 @@ pub async fn start(spec: Spec) -> Result<(Engine, mpsc::UnboundedReceiver<Msg>)>
     let name = spec.choice.provider.name();
     tokio::time::timeout(Duration::from_secs(40), handshake).await.map_err(|_| anyhow!("{name} didn't answer within 40 s while starting"))??;
     Ok((Engine(tx), rx))
+}
+
+/// Asks the web, beside the conversation.
+pub async fn look_up(c: &Choice, question: &str) -> Result<String> {
+    if c.provider != Provider::Claude {
+        bail!("not with this AI; search for it in the browser, in a tab of its own");
+    }
+    claude::look_up(c.model(), question).await
 }
 
 /// The first of the CLIs that is installed and signed in; Claude if none is, so its error is what is said.

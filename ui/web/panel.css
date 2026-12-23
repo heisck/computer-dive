@@ -21,6 +21,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @keyframes leave { to { opacity: 0; transform: translateY(var(--from, -34px)) scale(.4); } }
 #orb.dragging { cursor: grabbing; transform: scale(1.08); }
 
+/* what it is after, while it works */
+#goal { max-width: 220px; padding: 4px 11px 5px; border-radius: 12px; font-size: 12px; font-weight: 600; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -2px; animation: unfold .2s ease-out; transform-origin: 50% -20px; }
+
 #ask { display: flex; align-items: center; gap: 2px; width: 336px; max-width: calc(100vw - 24px); padding: 5px; border-radius: 23px; animation: unfold .24s cubic-bezier(.2, 1.25, .35, 1); transform-origin: 50% -34px; }
 #dock[data-v="bottom"] #ask { transform-origin: 50% calc(100% + 34px); }
 #dock[data-h="left"] #ask { transform-origin: 26px -34px; }

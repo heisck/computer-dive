@@ -157,3 +157,52 @@ def test_a_broken_gate_is_dropped_with_one_line(capsys):
     assert [c["text"] for c in of(out, "clause")] == ["Open YouTube", "go to MKBHD's channel", "play it"]
     assert not any("gate" in m for m in out)
     assert capsys.readouterr().err.count("dive-gate: off") == 1
+
+
+def slow(script, speech, total_s, decode_s, vad=None):
+    """As `run`, on a machine where each decode takes `decode_s`."""
+    audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in speech:
+        audio[int(a * SR):int(b * SR)] = 0.3
+    out, jobs = [], []
+    session = Session(out.append, vad or (lambda f: float(np.abs(f).mean() > 0.1)), jobs.append, lambda: session.pos / SR)
+    for i in range(0, len(audio), BLOCK):
+        session.feed(audio[i:i + BLOCK])
+        if jobs and session.pos >= jobs[0].end + decode_s * SR:
+            job = jobs.pop()
+            lo, hi = job.start / SR, job.end / SR
+            session.on_result(job, [make_word(w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi])
+            out.append({"t": "at", "s": session.pos / SR})
+    return out
+
+
+def talk(n):
+    """People talking in turn, 1.2 s each with 0.9 s between."""
+    script, speech = [], []
+    for i in range(n):
+        t = 0.5 + 2.1 * i
+        script += [(f"a{i}", t, t + 0.3), (f"b{i}", t + 0.4, t + 0.7), (f"c{i}", t + 0.8, t + 1.2)]
+        speech.append((t, t + 1.2))
+    return script, speech
+
+
+def test_talk_without_an_end_is_cut_into_its_sentences_on_a_slow_machine():
+    script, speech = talk(12)
+    out = slow(script, speech, 30, 2.5)
+    clauses = of(out, "clause")
+    assert [c["text"] for c in clauses] == [f"a{i} b{i} c{i}" for i in range(12)]
+    assert all(c["final"] for c in clauses) and len({c["utt"] for c in clauses}) == 12
+    assert max(c["lag_ms"] for c in clauses) < 8000
+
+
+def test_and_when_noise_sounds_like_a_voice_all_the_time():
+    script = [(w, a * 1.0, b * 1.0) for w, a, b in [("Open", 0.5, 0.7), ("Gmail.", 0.8, 1.2), ("Did", 3.0, 3.2), ("you", 3.3, 3.4), ("eat?", 3.5, 3.8)]]
+    out = slow(script, [(0, 9)], 9, 0.2, vad=lambda f: 1.0)
+    assert [(c["text"], c["final"]) for c in of(out, "clause")] == [("Open Gmail", True), ("Did you eat", True)]
+    assert len({c["utt"] for c in of(out, "clause")}) == 2
+
+
+def test_an_unfinished_sentence_survives_a_pause_on_a_slow_machine():
+    script = [("Open", 0.5, 0.7), ("the", 0.8, 0.9), ("downloads", 1.8, 2.3), ("folder.", 2.4, 2.8)]
+    out = slow(script, [(0.5, 0.9), (1.8, 2.8)], 9, 2.0)
+    assert [c["text"] for c in of(out, "clause")] == ["Open the downloads folder"]

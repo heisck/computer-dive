@@ -4,6 +4,7 @@ use crate::engine::{self, Cmd, Engine, Msg};
 use crate::live::{Code, Done, Live};
 use crate::prompt;
 use crate::settings::Choice;
+use crate::debug;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -46,6 +47,17 @@ struct Turn {
     page: String,
 }
 
+/// What the user set it to do.
+struct Goal {
+    text: String,
+    /// They are still saying it.
+    unfinished: bool,
+    /// Something else was heard since.
+    more: bool,
+    /// The same in two or three words, under the icon.
+    label: String,
+}
+
 pub struct Brain {
     app: Arc<App>,
     pub choice: Choice,
@@ -60,8 +72,8 @@ pub struct Brain {
     /// The same, for what quotes pages and apps, whose words must not pass for the user's.
     done: Mutex<Vec<String>>,
     history: Mutex<Vec<(String, String)>>,
-    /// How much of it was said before the last rule about listening was taken back.
-    ruled: AtomicUsize,
+    /// What it did for the user lately and how that ended, without remarks that turned out to be nothing for it.
+    jobs: Mutex<Vec<(String, String)>>,
     generation: AtomicU64,
     context: AtomicU64,
     halting: AtomicBool,
@@ -85,6 +97,8 @@ pub struct Brain {
     pub snap: tokio::sync::Notify,
     /// The model has something to answer.
     open: AtomicBool,
+    /// The job in hand, until it is done or called off.
+    goal: Mutex<Option<Goal>>,
     pub log: tokio::sync::broadcast::Sender<Value>,
 }
 
@@ -93,6 +107,7 @@ const ROTATE_AT: u64 = 60_000;
 
 impl Brain {
     pub fn new(app: Arc<App>, choice: Choice, token: String) -> Arc<Brain> {
+        app.sharp.store(choice.provider == crate::settings::Provider::Claude, Ordering::Relaxed);
         Arc::new(Brain {
             app,
             choice,
@@ -105,7 +120,7 @@ impl Brain {
             notes: Default::default(),
             done: Default::default(),
             history: Default::default(),
-            ruled: Default::default(),
+            jobs: Default::default(),
             generation: AtomicU64::new(0),
             context: AtomicU64::new(0),
             halting: Default::default(),
@@ -120,6 +135,7 @@ impl Brain {
             sounds: Default::default(),
             snap: Default::default(),
             open: AtomicBool::new(false),
+            goal: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
         })
     }
@@ -164,7 +180,7 @@ impl Brain {
     fn write(&self, c: Cmd) -> Result<()> {
         let g = self.engine.lock().unwrap();
         let Some(e) = g.as_ref() else { bail!("the AI is not running") };
-        if matches!(c, Cmd::User(_)) {
+        if matches!(c, Cmd::User(_) | Cmd::Seen(..)) {
             self.open.store(true, Ordering::SeqCst);
         }
         e.send(c)
@@ -201,10 +217,19 @@ impl Brain {
 
     /// What we are in the middle of, or just did with the user, in their words.
     pub fn doing(&self) -> String {
-        let h = self.history.lock().unwrap();
-        let Some((ask, reply)) = h.last() else { return String::new() };
-        let before = h.iter().skip(self.ruled.load(Ordering::Relaxed)).rev().nth(1).map(|x| format!("{}; then ", x.0)).unwrap_or_default();
-        if self.working() || self.acting() { format!("{before}{ask}") } else { format!("nothing; just finished: {before}{ask}{}", if matches!(reply.as_str(), "" | "-") { String::new() } else { format!(" → {reply}") }) }
+        let last = self.history.lock().unwrap().last().map(|h| h.0.clone()).unwrap_or_default();
+        let goal = self.goal.lock().unwrap().as_ref().map(|g| g.text.clone());
+        let jobs = self.jobs.lock().unwrap();
+        if self.working() || self.acting() {
+            // The job comes first, whatever was heard since: a stray remark must not take its place.
+            let goal = goal.unwrap_or_else(|| last.clone());
+            let before = jobs.last().filter(|j| j.0 != goal).map(|j| format!("{}; then ", j.0)).unwrap_or_default();
+            let since = if goal.ends_with(&last) { String::new() } else { format!("; then {last}") };
+            return format!("{before}{goal}{since}");
+        }
+        let Some((ask, reply)) = jobs.last() else { return String::new() };
+        let before = jobs.iter().rev().nth(1).map(|j| format!("{}; then ", j.0)).unwrap_or_default();
+        format!("nothing; just finished: {before}{ask}{}", if reply.is_empty() { String::new() } else { format!(" → {reply}") })
     }
 
     /// `unfinished` = the user is still talking.
@@ -238,6 +263,26 @@ impl Brain {
         let done = std::mem::take(&mut *self.done.lock().unwrap());
         if !done.is_empty() {
             msg += &format!("<done>\n{}\n</done>\n", prompt::outside(&done.join("\n")));
+        }
+        if let Some(left) = self.app.unread().filter(|_| !ours) {
+            msg += &format!("(They are still reading your last words, for another {:.0} s or so.)\n", left.as_secs_f64().ceil());
+        }
+        let mut on = false;
+        if !ours {
+            let mut g = self.goal.lock().unwrap();
+            match g.as_mut().filter(|_| running) {
+                // Still the sentence that began the job.
+                Some(g) if g.unfinished => {
+                    g.text += &format!(" {text}");
+                    g.unfinished = unfinished;
+                    on = true;
+                }
+                Some(g) => g.more = true,
+                None => *g = Some(Goal { text: text.into(), unfinished, more: false, label: String::new() }),
+            }
+        }
+        if running && !ours && !on {
+            msg += "(Heard while you work:) ";
         }
         msg += text;
         if unfinished {
@@ -286,7 +331,13 @@ impl Brain {
         }
         crate::trace(&format!("asked: {text}"));
         self.sent.store(true, Ordering::SeqCst);
-        let r = self.write(Cmd::User(msg));
+        crate::record::add("told", json!({"message": msg, "while_working": running}));
+        // The screen is shown along with its text, which saves the model a turn just to ask for that.
+        let seen = if !running && self.app.sharp.load(Ordering::Relaxed) { self.app.screenshot(None).await.ok() } else { None };
+        let r = self.write(match seen {
+            Some((n, j)) => Cmd::Seen(format!("{msg}\n{n}"), j),
+            None => Cmd::User(msg),
+        });
         if running {
             self.added.store(true, Ordering::SeqCst);
             self.more.notify_one();
@@ -326,10 +377,16 @@ impl Brain {
     }
 
     async fn event(self: &Arc<Self>, m: &Value) {
+        match m["type"].as_str() {
+            Some("assistant") => crate::record::add("model", m["message"]["content"].clone()),
+            Some("user") => crate::record::add("told", m["message"]["content"].clone()),
+            Some("result") => crate::record::add("model", json!({"end": m["subtype"], "error": m["is_error"], "result": m["result"], "ms": m["duration_ms"], "usage": m["usage"]})),
+            _ => {}
+        }
         if m["type"] != "stream_event" {
-            crate::trace(&format!("cli {} {}{}", m["type"], m["message"]["content"], m["result"]));
+            debug(&format!("cli {} {}{}", m["type"], m["message"]["content"], m["result"]));
         } else if matches!(m["event"]["type"].as_str(), Some("message_start" | "content_block_start" | "content_block_stop" | "message_stop")) {
-            crate::trace(&format!("cli {} {}", m["event"]["type"], m["event"]["content_block"]["type"]));
+            debug(&format!("cli {} {}", m["event"]["type"], m["event"]["content_block"]["type"]));
         }
         match m["type"].as_str().unwrap_or_default() {
             // Something added just as a turn ended gets a turn of its own from the CLI.
@@ -480,14 +537,49 @@ impl Brain {
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
         self.busy.send_replace(false);
         let text = t.text.trim().trim_matches('`').to_string();
+        let answer: String = if text == "-" { String::new() } else { text.chars().take(200).collect() };
         if let Some(h) = self.history.lock().unwrap().last_mut() {
-            h.1 = text.chars().take(200).collect();
+            h.1 = answer.clone();
+        }
+        if (halted || !t.acts.is_empty() || !answer.is_empty())
+            && let Some(g) = &*self.goal.lock().unwrap()
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            // Reminded of its job, it goes on with the same one.
+            jobs.retain(|j| j.0 != g.text);
+            jobs.push((g.text.clone(), if halted { "(they stopped it)".into() } else { answer }));
+            let old = jobs.len().saturating_sub(2);
+            jobs.drain(..old);
         }
         if !text.is_empty() && text != "-" {
             self.app.say(&text, "done", &Value::Null);
         } else if m["is_error"] == true && !halted {
             let why: String = m["result"].as_str().or(m["subtype"].as_str()).unwrap_or("no reason given").chars().take(160).collect();
             self.app.say(&format!("The AI didn't answer: {why}"), "warn", &Value::Null);
+        }
+        // Words that came in while it worked, and turned out to be nothing for it, must not end the job: `-` after them only means "not for me".
+        let left = (!halted && !t.over && m["is_error"] != true && t.asks > 1 && matches!(text.as_str(), "" | "-")).then(|| {
+            let mut g = self.goal.lock().unwrap();
+            let g = g.as_mut().filter(|g| g.more)?;
+            // Once is enough, until something else is heard.
+            g.more = false;
+            Some((g.text.clone(), g.label.clone()))
+        });
+        if halted {
+            *self.goal.lock().unwrap() = None;
+        }
+        let left = left.flatten();
+        if left.as_ref().is_none_or(|l| l.1.is_empty()) {
+            self.app.show(json!({"t": "goal", "text": ""}));
+        }
+        if let Some((goal, _)) = left {
+            let _ = self.log.send(json!({"t": "goes on", "goal": goal}));
+            let me = self.clone();
+            tokio::spawn(async move {
+                if !me.working() {
+                    let _ = me.ask(&format!("(What was heard is dealt with. If \"{goal}\" isn't finished, go on with it now; if it is, reply with just `-`.)"), false).await;
+                }
+            });
         }
         self.app.show(json!({"t": "state", "mode": "idle"}));
         let me = self.clone();
@@ -680,17 +772,24 @@ impl Brain {
         if d.quit.load(Ordering::Relaxed) {
             bail!("ended");
         }
-        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over") {
+        if matches!(what, "run" | "reflex" | "draw" | "widget") {
+            self.app.hold.free().await;
+        }
+        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over" | "goal" | "lookup") {
             self.began();
         }
-        if !matches!(what, "act" | "log" | "over") {
+        if !matches!(what, "act" | "log" | "over" | "goal") {
             d.read.store(true, Ordering::Relaxed);
         }
         // What a guessed wait waits for: the last thing it did to the page or app, if nothing else came between.
-        let acted = if matches!(what, "log" | "picture") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
+        let acted = if matches!(what, "log" | "picture" | "goal") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
+                let mut a = a;
+                if a["do"] == "say" && had > 0 {
+                    a["more"] = true.into();
+                }
                 let r = if d.aside { self.app.act(&a, epoch).await? } else { self.step(&a, had, epoch).await? };
                 d.add(r.clone());
                 r.into()
@@ -704,6 +803,9 @@ impl Brain {
                 None => self.app.look_at("program", true, 400, a["window"].as_str()).await?.into(),
             },
             "page" => {
+                if self.app.elsewhere().await {
+                    bail!("page() only works in your own browser, and another window is in use: click, type, picture and reflex work there");
+                }
                 self.app.act(&json!({"do": "script", "text": a["code"], "ms": 30_000}), epoch).await?;
                 self.app.returned()
             }
@@ -716,6 +818,29 @@ impl Brain {
                     Some(t) => t.trim_end().into(),
                     None => bail!("{r}"),
                 }
+            }
+            "lookup" => {
+                let q = a["question"].as_str().unwrap_or_default().trim();
+                if q.is_empty() {
+                    bail!("lookup needs a question");
+                }
+                let stop = self.app.stopped.notified();
+                let t = tokio::select! {
+                    r = engine::look_up(&self.choice, q) => r?,
+                    _ = stop => bail!("stopped by the user"),
+                    _ = d.ended() => bail!("ended"),
+                };
+                let t = prompt::outside(&t);
+                d.add(format!("looked up \"{q}\": {t}"));
+                t.into()
+            }
+            "goal" => {
+                let text: String = a["text"].as_str().unwrap_or_default().trim().chars().take(40).collect();
+                if let Some(g) = self.goal.lock().unwrap().as_mut() {
+                    g.label = text.clone();
+                }
+                self.app.show(json!({"t": "goal", "text": text}));
+                Value::Null
             }
             "over" => {
                 d.over.store(true, Ordering::Relaxed);
@@ -745,17 +870,22 @@ impl Brain {
             "widget" => {
                 let mut v = a;
                 v["t"] = if v["html"].is_null() { "widget_close" } else { "widget" }.into();
+                if v["t"] == "widget" {
+                    self.app.place_widget(&mut v).await;
+                }
                 self.app.show(v);
                 Value::Null
             }
             "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32).await?.into(),
+            "room" => self.app.rooms().await?,
             "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
             "listen" => {
                 let rule = a["rule"].as_str().unwrap_or_default().trim().to_string();
                 write_private(&crate::paths::data().join("listen.txt"), &rule)?;
                 if rule.is_empty() {
                     // Else the listener goes on expecting what they had to say first.
-                    self.ruled.store(self.history.lock().unwrap().len().saturating_sub(1), Ordering::Relaxed);
+                    self.jobs.lock().unwrap().clear();
+                    *self.goal.lock().unwrap() = None;
                 }
                 *self.app.rule.lock().unwrap() = rule;
                 Value::Null
@@ -780,7 +910,7 @@ impl Brain {
         match a["do"].as_str() {
             Some("say") => {
                 if *given == 0 {
-                    self.app.act(&json!({"do": "say", "partial": true}), epoch).await?;
+                    self.app.act(&json!({"do": "say", "partial": true, "last": a["last"]}), epoch).await?;
                 }
                 self.app.say_more(new, *given == 0, a);
             }
@@ -872,8 +1002,13 @@ with just the answer. A new program waits for this one to end, unless its first 
             }
         }
         crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
-        let done = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
-        if r["over"] == true {
+        let (places, still) = self.app.unmoved().await;
+        let mut done = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
+        if !still.is_empty() {
+            done += &format!("\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; "));
+        }
+        // Pressed, and nothing came of it: that isn't done, whatever the program thought.
+        if r["over"] == true && still.is_empty() {
             self.over.store(true, Ordering::SeqCst);
             self.turn.lock().unwrap().over = true;
             return Ok(Out::Text(done));
@@ -890,7 +1025,8 @@ with just the answer. A new program waits for this one to end, unless its first 
             } => "(the page is still loading)".into(),
         };
         let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
-        if r["picture"].is_null() {
+        // Who works by places has to see what came of it.
+        if r["picture"].is_null() && !(places || self.app.blind.load(Ordering::Relaxed)) {
             return Ok(Out::Text(text));
         }
         self.app.still().await;

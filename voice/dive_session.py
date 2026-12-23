@@ -42,6 +42,8 @@ class Config:
     speech_on_ducked: float = 0.85
     start_frames: int = 2
     max_utt_s: float = 120.0
+    late_s: float = 0.5          # a pause noticed only afterwards ends the utterance from this length on
+    wordless_s: float = 1.2      # so long without a word also does, though something still sounds like a voice
     max_window_s: float = 10.0   # steady noise or music commits nothing; decode cost must still stay bounded
 
 
@@ -74,6 +76,7 @@ class Session:
         self._win = 0                                    # absolute index where the next decode starts
         self._utt_start = 0
         self._last_voiced = 0
+        self._pauses: list[tuple[float, float]] = []     # (from, to) in stream seconds, speech on both sides
         self._req_end = 0                                # end of the newest submitted window
         self._covered = 0                                # end of the newest decoded window
         self._commit = Committer(self.cfg.hold_s, self.cfg.agree_span_s)
@@ -126,6 +129,8 @@ class Session:
         self._chunks.append(frame.copy())
         voiced = p >= (on if not self._speaking else min(on, self.cfg.speech_off))
         if voiced:
+            if self.pos - FRAME - self._last_voiced >= self.cfg.late_s * SR:
+                self._pauses.append((self._last_voiced / SR, (self.pos - FRAME) / SR))
             self._last_voiced = self.pos
             if not self._speaking:
                 self._speaking = True
@@ -194,6 +199,7 @@ class Session:
         self._covered = job.end
         quiet = job.end - self._last_voiced >= 0.25 * SR
         self._commit.update(words, job.end / SR, quiet_tail=quiet)
+        self._turns(job.end / SR)
         self._publish(job.end)
         self._split()
         self._trim(job.end)
@@ -250,6 +256,38 @@ class Session:
             self._clause(allw[self._sent:cut], False)
             self._sent = cut
 
+    def _turns(self, end: float) -> None:
+        """Ends the utterance at a pause that was already over when its words came in: decodes are late on a busy machine, and people
+        talking in turn would otherwise become one endless sentence."""
+        while cut := self._turn(end):
+            n, at = cut
+            words = self._commit.take(n, at)
+            rest, self._commit = self._commit, Committer(self.cfg.hold_s, self.cfg.agree_span_s)
+            self._commit.words = words
+            self._split()
+            if words[self._sent:]:
+                self._clause(words[self._sent:], True)
+            self._commit = rest
+            self.utt += 1
+            self._sent = self._seq = 0
+            self._pauses = [p for p in self._pauses if p[0] >= at]
+            self._win = self._first = max(self._win, int(at * SR))
+            self._utt_start = self._win
+
+    def _turn(self, end: float) -> tuple[int, float] | None:
+        """(how many words come before the first pause that ends the utterance, a moment in that pause)"""
+        words = self._commit.all()
+        gaps = [(a.end, b.start) for a, b in zip(words, words[1:]) if b.start - a.end >= self.cfg.wordless_s]
+        if words:
+            gaps.append((words[-1].end, end))
+        gaps = [(a, b, self.cfg.wordless_s) for a, b in gaps] + [(a, b, self.cfg.late_s) for a, b in self._pauses if b <= end]
+        for a, b, least in sorted(gaps):
+            at = (a + b) / 2
+            n = sum(w.start < at for w in words)
+            if n and b - a >= least and b - a >= self._need(words[self._sent:n] or words[:n], words[:self._sent] if self._sent < n else []):
+                return n, at
+        return None
+
     def _trim(self, end: int) -> None:
         """Move the decode window forward past committed words, keeping some context in front."""
         cfg = self.cfg
@@ -269,14 +307,18 @@ class Session:
             self._win = max(self._win, int(cut * SR))
 
     # ------------------------------------------------------------ end of utterance
+    def _need(self, pending: list[Word], earlier: list[Word]) -> float:
+        """How long a pause after `pending` ends the utterance."""
+        verdict = self._judge(pending, earlier)
+        return endpoint_silence(pending, self.gate.sure_whole(verdict["whole"]) if verdict else None)
+
     def _maybe_finish(self) -> None:
         if not self.active:
             return
         quiet = self._silent_for()
         pending = self._commit.all()[self._sent:]
         have_all = self._covered >= self._last_voiced + 0.04 * SR
-        verdict = self._judge(pending, self._commit.all()[:self._sent]) if quiet >= 0.06 and have_all else None
-        need = endpoint_silence(pending, self.gate.sure_whole(verdict["whole"]) if verdict else None)
+        need = self._need(pending, self._commit.all()[:self._sent]) if quiet >= 0.06 and have_all else endpoint_silence(pending)
         if not self._commit.all() and self._sent == 0:
             need = 0.6
         # on a busy machine a decode can take seconds: ending before it arrives would lose the last words

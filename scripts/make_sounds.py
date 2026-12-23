@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the interface sounds in ui/sounds/: soft drops of liquid and glass, all under half a second and quiet."""
+"""Makes the interface's one sound, ui/sounds/open.wav: soft drops of liquid and glass, under half a second and quiet."""
 import math, os, struct, wave
 
 RATE = 48000
@@ -22,13 +22,6 @@ def drop(at, low, high, length, gain, glass=0.0):
 
 SOUNDS = {
     "open": [drop(0, 330, 523, .26, .5), drop(.085, 494, 784, .36, .5, .25)],
-    "close": [drop(0, 784, 523, .24, .45), drop(.08, 494, 311, .32, .45)],
-    "take": [drop(0, 480, 880, .16, .42, .12)],
-    "done": [drop(0, 587, 659, .20, .38, .15), drop(.075, 784, 988, .34, .38, .25)],
-    "ask": [drop(0, 523, 587, .18, .42), drop(.13, 698, 880, .34, .42, .2)],
-    "stop": [drop(0, 440, 262, .18, .5)],
-    "on": [drop(0, 392, 587, .15, .4)],
-    "off": [drop(0, 587, 370, .15, .4)],
 }
 os.makedirs(OUT, exist_ok=True)
 for name, parts in SOUNDS.items():

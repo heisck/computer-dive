@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf8><title>board</title><style>body{margin:0;font:16px sans-serif;background:#f4f5f7;height:100vh;overflow:hidden;user-select:none}
+h2{position:absolute;left:40px;top:14px;margin:0;font-size:20px}#g{position:absolute;left:40px;top:60px;display:grid;grid-template-columns:repeat(6,74px);gap:4px}
+#g div{height:74px;background:#dfe4ec;display:flex;align-items:center;justify-content:center;font-size:34px;border:3px solid transparent;box-sizing:border-box}#g .on{border-color:#2f6fed;background:#cfe0ff}
+#ok{position:absolute;right:30px;bottom:24px;padding:12px 26px;background:#2f6fed;color:#fff;border-radius:8px}#note{position:absolute;right:30px;bottom:86px;color:#b00}</style>
+<h2 id=h></h2><div id=g></div><div id=ok>Verify</div><div id=note></div>
+<script>
+// Pick every tile with the animal named, then Verify; three boards. Each has other tiles. ?wait=N: the next board takes N ms to come.
+const Q=new URLSearchParams(location.search),A=["🐱","🐶","🐟","🐸"],N=["cat","dog","fish","frog"],O=["🚗","🌳","🚲","🍎","⛵","🏠"];let round=0,want,clicks=0,wrong=0,t0=0,moves=0;
+const g=document.getElementById('g'),h=document.getElementById('h');addEventListener('mousemove',()=>moves++);
+function deal(){const a=round%4;want=new Set();g.innerHTML='';h.textContent=`Board ${round+1} of 3: select every tile with a ${N[a]}, then press Verify`;for(let i=0;i<36;i++){const d=document.createElement('div');const hit=(i*7+round*5)%36%5===0;if(hit)want.add(i);d.textContent=hit?A[a]:(i*5+round)%9===0?A[(a+1)%4]:O[(i*11+round)%6];d.onmousedown=()=>{t0=t0||performance.now();clicks++;d.classList.toggle('on');tell()};g.append(d)}tell()}
+const mark=()=>new Set([...g.children].flatMap((d,i)=>d.classList.contains('on')?[i]:[]));
+function tell(s){document.title=s??`board ${round+1} clicks ${clicks} wrong ${wrong} vh ${innerHeight} on ${g.querySelectorAll('.on').length}`}
+document.getElementById('ok').onmousedown=()=>{const m=mark();if(m.size===want.size&&[...m].every(x=>want.has(x))){note.textContent='';if(++round===3){h.textContent='All done. The word is PELICAN';g.innerHTML='';return tell(`won clicks ${clicks} wrong ${wrong} ms ${Math.round(performance.now()-t0)}`)}g.innerHTML='';h.textContent='…';setTimeout(deal,+(Q.get('wait')??250))}else{wrong++;note.textContent='Not right, try again';tell()}};deal();onresize=()=>tell();
+</script>

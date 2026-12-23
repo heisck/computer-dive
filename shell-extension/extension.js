@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {Hand} from './hand.js';
+import {Sharing} from './sharing.js';
 import {Takeover} from './takeover.js';
 import {Windows} from './windows.js';
 
@@ -13,6 +15,9 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="FocusWindow"><arg type="t" name="id" direction="in"/><arg type="b" direction="out"/></method>
   <method name="WindowAction"><arg type="t" name="id" direction="in"/><arg type="s" name="what" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Expect"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/></method>
+  <method name="ExpectSession"/>
+  <method name="Tap"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="s" name="button" direction="in"/><arg type="u" name="count" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="Drag"><arg type="a(dd)" name="path" direction="in"/><arg type="b" direction="out"/></method>
   <signal name="WindowsChanged"/>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
 </interface></node>`;
@@ -24,11 +29,17 @@ export default class ComputerDive extends Extension {
     _takeover = null;
     /** @type {Windows | null} */
     _windows = null;
+    /** @type {Hand | null} */
+    _hand = null;
+    /** @type {Sharing | null} */
+    _sharing = null;
     _object = 0;
     _owner = 0;
 
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
+        const hand = this._hand = new Hand((x, y) => takeover.expect(x, y));
+        const sharing = this._sharing = new Sharing();
         const windows = this._windows = new Windows(() => this._signal('WindowsChanged', null));
         /** @type {Record<string, (...args: any[]) => any>} */
         const methods = {
@@ -36,13 +47,16 @@ export default class ComputerDive extends Extension {
             FocusWindow: id => new GLib.Variant('(b)', [windows.focus(Number(id))]),
             WindowAction: (id, what) => new GLib.Variant('(b)', [windows.act(Number(id), what)]),
             Expect: (x, y) => takeover.expect(x, y),
+            ExpectSession: () => (hand.ready(), sharing.expect()),
+            Tap: async (x, y, button, count) => new GLib.Variant('(b)', [await hand.tap(x, y, button, count)]),
+            Drag: async path => new GLib.Variant('(b)', [await hand.drag(path)]),
         };
         const info = Gio.DBusNodeInfo.new_for_xml(INTERFACE).interfaces[0];
         this._object = Gio.DBus.session.register_object(PATH, info,
-            (_bus, sender, _path, _iface, method, params, invocation) => {
+            async (_bus, sender, _path, _iface, method, params, invocation) => {
                 try {
                     this._remember(sender);
-                    invocation.return_value(methods[method](...params.deepUnpack()) ?? null);
+                    invocation.return_value(await methods[method](...params.deepUnpack()) ?? null);
                 } catch (/** @type {any} */ error) {
                     logError(error);
                     invocation.return_dbus_error(`${NAME}.Error`, error.message);
@@ -80,8 +94,10 @@ export default class ComputerDive extends Extension {
         this._clients.forEach(id => Gio.bus_unwatch_name(id));
         this._clients.clear();
         this._takeover?.destroy();
+        this._hand?.destroy();
         this._windows?.destroy();
-        this._takeover = this._windows = null;
+        this._sharing?.destroy();
+        this._takeover = this._windows = this._sharing = this._hand = null;
         this._owner = this._object = 0;
     }
 }

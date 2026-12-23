@@ -136,7 +136,7 @@ impl Gemini {
 impl Protocol for Gemini {
     fn command(&mut self, c: Cmd) -> Vec<Do> {
         match c {
-            Cmd::User(t) => {
+            Cmd::User(t) | Cmd::Seen(t, _) => {
                 let mut todo = vec![];
                 if !std::mem::replace(&mut self.busy, true) {
                     self.steps = 0;

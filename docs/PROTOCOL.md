@@ -28,19 +28,21 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `predict` | `box`:[x,y,w,h] or `null`, `label` — what the agent expects to act on next, shown before the user finishes |
 | `draw` | `id`, `shapes`: [Shape], `ttl`? (ms) — replaces the drawing with the same `id` |
 | `erase` | `id`? (none = every drawing and the answer, `say` = the answer) |
-| `widget` | `id`, `html`, `x`?,`y`?,`w`?,`h`?, `title`? — model-made HTML in a sandbox, no network |
+| `widget` | `id`, `html`, `x`?,`y`?,`w`?,`h`?, `title`?, `at`? [x,y] — model-made HTML in a sandbox, no network; the core puts it on free screen |
 | `widget_close` | `id` |
 | `say_delta` | `text`, `start`?, and with `start` the look below — the next piece of an answer as the model writes it; `start: true` begins a new answer |
-| `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place |
+| `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place. `n` numbers it for `note`. An answer that isn't read yet is not replaced: the next one waits |
+| `say_move` | `at`, `plain`, `dark` — the answer on screen moves there, because something came up under it |
 | `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
-| `sounds` | `on` — its own sounds; remembered |
+| `sounds` | `on` — the sound as it drops down at the start, the only one it makes; remembered |
 | `state` | `mode`: `idle`\|`listening`\|`thinking`\|`acting` |
+| `goal` | `text` — two or three words under the bead for what a longer job is after; empty takes them away |
 | `level` | `v` — moves the ripple while the mode is `listening` |
 | `vad` | `speaking` — `false` ends `listening` |
 | `pass` | `ms` — our windows let the pointer through for this long: the agent is about to click what lies under them |
 
-The UI is one round bead that never opens up. What it does shows inside it (idle, listening, working for `thinking` and `acting`), and it never shows the transcript,
-tasks or steps; `transcript` is ignored. There are no confirm cards or yes/no buttons. `cursor` with `act: "idle"` may
+The UI is one round bead that never opens up. What it does shows inside it (idle, listening, working for `thinking` and `acting`), and it never shows the transcript
+or steps, only the `goal` of a longer job below it; `transcript` is ignored. There are no confirm cards or yes/no buttons. `cursor` with `act: "idle"` may
 come without `x`,`y`: the cursor flies back into the bead. Answers may use **bold**, `code`, line breaks and short
 lists; links show as their text.
 
@@ -52,7 +54,10 @@ different ids stay until erased or their `ttl` passes.
 ## ui → core
 `{"t":"text","text"}` typed request · `{"t":"stop"}` cancel everything · `{"t":"mic","on"}` · `{"t":"quit"}` ·
 `{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]]}`
-where the bead, the answer and widgets are now, so the core knows when to send `pass`.
+where the bead, the answer and widgets are now, so the core knows when to send `pass` ·
+`{"t":"note","n","box"}` where answer `n` is, so the next one knows whether it was read and what is under it.
+A takeover by `mouse` makes the hands wait until the mouse has been still for 1.5 s, then the job goes on; `esc` ends the job. Clicks and drags go
+through the extension's `Tap` and `Drag`, which leave the user's pointer alone, so they only wait while the user holds a button down.
 
 ## GNOME Shell extension (session D-Bus)
 Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
@@ -61,7 +66,13 @@ Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.co
 `what` is `minimize`, `maximize`, `restore`, `close`, `fullscreen`, `center`, `left`, `right`, `top`, `bottom`, `top-left`,
 `top-right`, `bottom-left`, `bottom-right`, `larger`, `smaller`, `next-workspace`, `previous-workspace`, `raise` or
 `move:x,y,w,h`; it works on the monitor's work area and returns false if the window can't do that ·
-`Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
+`Tap(d x, d y, s button, u count) → b` and `Drag(a(dd) path) → b` press at a place and put the pointer back within the same picture, so nobody sees it move;
+false while the user holds a button down. Without them (an older copy still loaded) the real pointer goes there ·
+`Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · `ExpectSession()`: the screen and pointer
+session that starts next is ours, so GNOME's "Stop Screen Sharing" button isn't lit for it (others still light it) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
+
+Every place in this protocol, in programs and in pictures is counted as windows are (logical pixels: 1536×864 on a 1920×1080 screen at 125%).
+Only `core/src/desk.rs` knows the screen's own pixels, which Mutter wants for the pointer and gives for pictures.
 
 ## ctl → core (tests and the `dive` command)
 One JSON line each; every answer ends with `{"t":"end"}` except `watch`.
@@ -71,7 +82,7 @@ One JSON line each; every answer ends with `{"t":"end"}` except `watch`.
 `{"t":"reflex","code","area","seconds"}` runs a screen program (`area` and `seconds` optional) ·
 `{"t":"pointed"}` what the user's mouse is on and what they have selected, as a request would carry it ·
 Anything else is answered with what is wrong.
-`{"t":"watch"}` streams everything that happens: `heard` (`text`, `as`: You/Stop/Room/More, `ms`), `halted`, `ignored`, `instant` (done
+`{"t":"watch"}` streams everything that happens: `heard` (`text`, `as`: You/Stop/Room/More, `ms`; `sure`: the second look at a whole sentence before a job is given up), `halted`, `ignored`, `instant` (done
 without the model), `dropped` (halted before it began), `turn` (`acts`, `reply`, `first_act_ms`, `done_ms`, `halted`, `error`),
 `listener` (`error`: nobody is listening for "stop").
 
@@ -79,7 +90,9 @@ without the model), `dropped` (halted before it began), `turn` (`acts`, `reply`,
 An engine gets user messages (also while a turn runs), an interrupt and a clear, and reports in Claude Code's stream-json:
 `system/init`, `stream_event` (`message_start` with `usage`, `content_block_start`/`delta`/`stop`) and `result`. Claude
 passes through; Codex (`app-server`), Antigravity (`agy acp`) and OpenAI-compatible servers are translated. Claude and
-Antigravity reach the tool through `dive mcp`; Codex and servers have it run inside the core. When a program has ended the turn itself
+Antigravity reach the tool through `dive mcp`; Codex and servers have it run inside the core. `Cmd::Seen` is a message with a picture of the
+screen; only Claude gets one with each request. The functions of `go` are explained in the system prompt, because Claude Code cuts a tool's own
+description off after 4096 characters. When a program has ended the turn itself
 (`Spec::over`), the engine stops there: Claude Code through a `PostToolUse` hook it asks the core about, servers by leaving their loop.
 
 ## mcp → core (`dive mcp`, started by Claude Code or Antigravity)

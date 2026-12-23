@@ -1,11 +1,12 @@
 // What a live program can call. Everything waits by itself, so nothing here needs `await`, though it does no harm.
 (() => {
   const host = (what, args) => JSON.parse(__host(what, JSON.stringify(args ?? {})));
-  const spot = (on) => on == null ? undefined : typeof on === "object" ? String(on.id ?? on.name ?? on) : String(on);
+  const middle = (b) => `${b.cx ?? b.x + (b.w ?? 0) / 2},${b.cy ?? b.y + (b.h ?? 0) / 2}`;
+  const spot = (on) => on == null ? undefined : typeof on === "object" ? String(on.id ?? on.name ?? (typeof on.x === "number" && typeof on.y === "number" ? middle(on) : on)) : String(on);
   let source = "";
   /** A value that was never found turns into a word when it is put in a text; going on with it would do or say something made up. */
   const whole = (a) => {
-    for (const v of ["open", "click", "tab", "say"].includes(a.do) ? [a.on, a.text] : []) {
+    for (const v of ["open", "click", "tab", "say"].includes(a.do) ? [a.on, a.text, ...a.many ?? []] : []) {
       const gap = /\bundefined\b|\bNaN\b|\[object Object\]/.exec(v ?? "")?.[0];
       if (gap && !source.includes(gap)) throw new Error(`"${v.slice(0, 80)}" has ${gap} in it: something it was made of was not found`);
     }
@@ -22,7 +23,7 @@
   const heard = {};
   const all = {
     open: (on, o) => act({ do: "open", on: spot(on), ...o }),
-    click: (on, o) => act({ do: "click", on: spot(on), ...o }),
+    click: (on, o) => act(Array.isArray(on) ? { do: "click", many: on.map(spot), ...o } : { do: "click", on: spot(on), ...o }),
     hover: (on) => act({ do: "hover", on: spot(on) }),
     drag: (on, to) => act({ do: "drag", on: spot(on), to: spot(to) }),
     type: (on, text, o) => text === undefined ? act({ do: "type", on: "", text: String(on) }) : act({ do: "type", on: spot(on) ?? "", text: String(text), ...o }),
@@ -30,7 +31,9 @@
     key: (text, times) => act({ do: "key", text, times }),
     scroll: (to) => act(typeof to === "number" ? { do: "scroll", by: to } : { do: "scroll", to }),
     say: (text, o) => act({ do: "say", text: words(text), ...o }),
-    done: (text, o) => { if (text) act({ do: "say", text: words(text), ...o }); host("over"); },
+    done: (text, o) => { if (text) act({ do: "say", text: words(text), ...o, last: true }); host("over"); },
+    goal: (text) => { host("goal", { text: words(text ?? "") }); },
+    lookup: (question) => host("lookup", { question }),
     cancel: () => {},
     back: () => act({ do: "back" }), forward: () => act({ do: "forward" }),
     tab: (op, on) => act(op === "close" ? { do: "tab", op, on: spot(on) } : { do: "tab", on: spot(op) }),
@@ -49,6 +52,7 @@
     page: (fn, ...args) => host("page", { code: typeof fn === "function" ? `return await (${fn})(...${JSON.stringify(args)})` : /\breturn\b/.test(fn) ? fn : `return (${fn}\n)` }),
     run: (command) => host("run", { command }),
     picture: (area) => { host("picture", { area }); },
+    room: () => host("room"),
     draw: (s, o) => host("draw", { shapes: [s].flat(), o: { ...o, ttl: o?.ms } }),
     erase: (id) => { host("erase", { id }); },
     widget: (id, html, o) => { host("widget", { ...o, id, html }); },

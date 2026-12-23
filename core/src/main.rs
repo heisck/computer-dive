@@ -5,6 +5,7 @@ mod app;
 mod brain;
 mod browser;
 mod cdp;
+mod change;
 mod desk;
 mod ear;
 mod engine;
@@ -18,6 +19,7 @@ mod mcp;
 mod paths;
 mod place;
 mod prompt;
+mod record;
 mod reflex;
 mod settings;
 mod skills;
@@ -26,6 +28,12 @@ mod system;
 
 /// With DIVE_DEBUG set, what happens and when, for finding out where the time goes.
 fn trace(what: &str) {
+    record::add("trace", serde_json::json!(what));
+    debug(what);
+}
+
+/// The same for what the session log has in another form.
+fn debug(what: &str) {
     use std::sync::LazyLock;
     static ON: LazyLock<Option<std::time::Instant>> = LazyLock::new(|| std::env::var_os("DIVE_DEBUG").map(|_| std::time::Instant::now()));
     if let Some(t) = *ON {

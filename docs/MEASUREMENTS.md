@@ -260,6 +260,72 @@ FSD50K `eval` clips the model never learned from, through the code the microphon
 Snap 40/48, 11/539; clap 26/40, 12/547; knock 42/48, 7/539; doorbell 13/25, 2/562. In 15 minutes of a talking, typing streamer: 2 false knocks, within one second.
 About 2 ms a judgement on one thread; 7.1 MB. No real microphone was used.
 
+## 13. A long job with people talking (2026-12-22/23, `tests/noise.py`, Sonnet low)
+
+A 20-round word game that needs an answer each round, while the lines of a family, a video or recogniser scraps arrive without a break.
+
+As text at speaking pace: before, 2 of 3 jobs were halted by a bystander ("okay stop shouting I can hear you" at "okay stop") and a real "stop" was
+missed in 2 of 3. With one decision on the whole sentence, hands still meanwhile: 3 of 3 won, no halt; a real "stop" ended the job 1.5 to 1.8 s after its last word.
+
+As sound (`--audio`: other voices 8 dB quieter, a cafeteria under it, the real voice part): before, all talk became one endless sentence, words were up to
+12.9 s late with a gap of 49 s, and a real "stop" was missed. On a busy machine (load 24) decodes took 2.5 to 4 s, so no pause was ever seen in time and no word confirmed. Now, last
+run of each kind: 3 of 3 won in 41 to 47 s, no halt, a question in between answered after 3.4 to 4.1 s, a real "stop" worked after 2.5 to 5.1 s.
+Speech accuracy didn't change (`voice/bench.py`: 5.6% streaming WER before and after; clause lag p50 582 and 606 ms).
+
+The listener alone (`tests/ear.py`, 2 rounds): 2 of 202 wrong, p50 842, p95 1135 ms.
+Known limits: words said right over a video can be taken for the video's; when the AI service is slow (4 to 6 s a verdict was seen for two minutes) so is "stop".
+
+## 14. Another recogniser? (2026-12-22, 76 clips of mostly African and Indian English, each decoded once, machine under load)
+
+| | Phonon-2.5 | Parakeet v2 int8 |
+|---|--:|--:|
+| WER clean / other speaker 10 dB / 5 dB quieter | 14.5 / 31.3 / 52.0% | 14.5 / 47.9 / 62.4% |
+| Words a minute out of babble, 20 / 10 dB below speech, behind the VAD | 0 / 1.5 | 25.5 / 32 |
+| The same, one quiet conversation | 104 / 104 | 108 / 98 |
+| Peak memory | 971 MB | 1318 MB |
+
+Phonon stays. Both write down a conversation nearby almost in full, so telling who is meant is the listener's work. Cohere Transcribe 2 Nano and Whisper turbo were not measured.
+
+## 15. Whole screens at once, in any browser (2026-12-23, private desktop 1920×1080 at 125%, Sonnet 5.6 low unless said, one run each)
+
+What a real session of 1104 s was spent on: the model 414 s (4.4 to 5 s a step), fixed waits 231 s, waiting because our own clicks were taken for
+the user's hand 195 s, reflex programs 189 s (about 160 s of them lost, because places in them counted from another corner than elsewhere).
+
+What was wrong:
+- At 125% clicks were cut off at 1535×863 of 1920×1080, so whatever lay further right or down was missed ("Verify" was at y 973), and each click looked like the user's.
+- Claude Code shows a model only the first 4096 characters of a tool's description (tested with a numbered list); ours had 4804. `reflex` stood at the end.
+- Firefox reports a press through its accessibility interface as done when nothing came of it (a button that had only just come up, 3 of 3 times).
+
+- After some silent steps Claude Code tells the model to keep the user updated, hence "Past halfway: 13 of 20". Switched off for our own process
+  (`CLAUDE_CODE_SILENT_TURN_REMINDER_*`, not documented): 5 such lines in two `tests/noise.py` runs before, none in two after, both games won.
+
+| `tests/speed.py`, from the request to the last word | Before | Now |
+|---|--:|--:|
+| Three boards of pictures, 24 clicks, `boards` in Chrome (tells nothing about itself) | not done after 170 s | 10.3 s, 4 turns, 0 wrong |
+| The same in Firefox | 17.9 s, 6 turns | 12.6 and 13.2 s, 4 turns, 0 wrong (a picture comes with the request) |
+| New thread, project, message, `threads`, in Chrome / Firefox | – | 7.4 / 8.8 s, 3 turns |
+| Six cards dragged to their slots, a box nobody could foresee after the second, `cards`, in Chrome / Firefox | – / 15.2 s | 7.1 / 8.0 s, 3 turns |
+| 15 s of hitting discs that jump about, `moles` | 59.2 s, 8 turns | 19.8 s, 2 turns; 48 hits, 0 misses, 86 ms p50 |
+
+Where the time of one turn goes (`cards`): reading the screen 17 to 51 ms, until the model begins 1.1 to 1.4 s, its program 0.5 to 0.7 s (each line runs as soon as it is
+written), six drags 0.7 s, checking what came of it and a new picture 0.4 to 1.1 s. So turns are what costs, and one program for all that can be seen or foreseen is what saves.
+With no model in between: two boards, 18 clicks in one program, 1.2 to 1.3 s (`tests/chain.py`); four steps by name through screens that weren't there yet, 0.5 to 0.8 s from the first click.
+
+| Model, effort (Firefox) | `boards` | `threads` | `cards` |
+|---|--:|--:|--:|
+| Sonnet 5.6 low | 12.6 to 13.2 s | 8.8 s | 8.0 to 8.6 s |
+| Sonnet 5.6 medium | 14.3 s | 9.3 s | 7.3 s |
+| Opus 5.6 low | 15.4 s | 6.6 s | 12.9 s |
+
+All got everything right. Eyesight alone (one picture, 14 targets of many sizes): Sonnet low, medium and high and Opus low and medium hit 14 of 14, median 1.0 px off; Haiku 5.5 is quicker
+(0.9 to 1.8 s) but took wrong targets. So low effort costs no accuracy here, and stays.
+
+Reading other browsers: Firefox 59 to 70 ms, Chrome started with `--force-renderer-accessibility` 122 ms at 125%. A Chrome started without it shows no page at all; it can be switched on
+at `chrome://accessibility`, but `threads` took 11.9 s as text against 7.4 s from pictures, so that isn't done.
+Our click by the extension: 0.07 to 0.1 ms, 100 of 100 arrived, the pointer was away in none of the captured pictures. `lookup` (a web search by a second model): 10.5 s.
+
+Not measured: Edge (not installed here), a real monitor's own cursor layer, several monitors, other providers.
+
 ## Not measured yet
 
 Real-voice WER and latency; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;

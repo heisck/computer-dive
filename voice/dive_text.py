@@ -92,7 +92,16 @@ class Committer:
             n += 1
         self.words += tail[:n]
         self.tail = tail[n:]
-        self._past = [(t, h) for t, h in self._past if t > audio_end - 1.5] + [(audio_end, hyp)]
+        # The newest one stays however old it is: on a busy machine decodes are seconds apart, and nothing would ever be confirmed.
+        self._past = [(t, h) for t, h in self._past[:-1] if t > audio_end - 1.5] + self._past[-1:] + [(audio_end, hyp)]
+
+    def take(self, n: int, at: float) -> list[Word]:
+        """Removes and returns the first `n` words, which end before `at`; what follows is a new utterance."""
+        out, done = self.all()[:n], len(self.words)
+        rest = self.all()[n:]
+        self.words, self.tail = rest[:max(0, done - n)], rest[max(0, done - n):]
+        self._past = [(t, [w for w in h if w.start >= at]) for t, h in self._past]
+        return out
 
     def flush(self) -> None:
         """End of utterance: everything heard is final."""

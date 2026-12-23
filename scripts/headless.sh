@@ -2,7 +2,7 @@
 # Runs a command inside a private, invisible GNOME desktop: its own D-Bus, PipeWire and compositor, so tests can click,
 # type and capture without touching the real screen.
 #   scripts/headless.sh <command...>
-# Env: SIZE=1280x800  DIVE_KEEP=1 keeps the logs. $HOME stays the real one (the AI CLI is signed in there), but commands
+# Env: SIZE=1280x800  SCALE=1.25 (as in Settings > Displays)  DIVE_KEEP=1 keeps the logs. $HOME stays the real one (the AI CLI is signed in there), but commands
 # the agent runs get a private one.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -23,7 +23,7 @@ if [ -f "$repo/shell-extension/metadata.json" ]; then
   uuid=$(sed -n 's/.*"uuid": *"\([^"]*\)".*/\1/p' "$repo/shell-extension/metadata.json")
   cp -r "$repo/shell-extension" "$rt/home/.local/share/gnome-shell/extensions/$uuid"
 fi
-unset PULSE_SERVER DISPLAY WAYLAND_DISPLAY XAUTHORITY
+unset PULSE_SERVER DISPLAY WAYLAND_DISPLAY XAUTHORITY GNOME_SETUP_DISPLAY  # all of them lead to the real desktop
 # For a test of an AI CLI whose sign-in is in the keyring, which is on the real session bus.
 export REAL_DBUS=${DBUS_SESSION_BUS_ADDRESS:-}
 export REAL_HOME=$real_home XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/home/.config" XDG_DATA_HOME="$rt/home/.local/share" \
@@ -47,6 +47,8 @@ dbus-run-session -- bash -c '
   # The pointer starts in the top-left corner, so the first move would open the overview.
   gsettings set org.gnome.desktop.interface enable-hot-corners false
   gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
+  # Its volume control crashes later on if it has to look for the sound server twice.
+  wait $p7
   gnome-shell --headless --virtual-monitor "$SIZE" --wayland-display dive-0 >"$DIVE_SHELL_LOG" 2>&1 & p3=$!
   for _ in $(seq 150); do
     [ -S "$XDG_RUNTIME_DIR/dive-0" ] && gdbus call --session -d org.gnome.Mutter.RemoteDesktop -o /org/gnome/Mutter/RemoteDesktop -m org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1 && break
@@ -55,6 +57,10 @@ dbus-run-session -- bash -c '
   export WAYLAND_DISPLAY=dive-0 DISPLAY=$(sed -n "s/.*Using public X11 display \(:[0-9]*\).*/\1/p" "$DIVE_SHELL_LOG" | head -1)
   export XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
   dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XAUTHORITY 2>/dev/null
+  if [ -n "${SCALE:-}" ]; then gdctl set --layout-mode logical --logical-monitor --primary --monitor Meta-0 --scale "$SCALE" >&2
+    # The part of GNOME that tells programs which go through XWayland, as our own windows do; without it they are drawn at twice their size.
+    /usr/libexec/gsd-xsettings >/dev/null 2>&1 & p8=$!
+    for _ in $(seq 50); do xrdb -query 2>/dev/null | grep -q "Xft.dpi" && break; sleep 0.1; done; fi
   # GNOME logs in with its overview open, sometimes a moment after it is up; go on once it has stayed closed.
   overview() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.freedesktop.DBus.Properties."$@" 2>/dev/null; }
   closed=0
@@ -65,7 +71,10 @@ dbus-run-session -- bash -c '
     esac
     sleep 0.1
   done
-  sleep 0.4; wait $p7
+  # Our extension comes up a little later than the shell itself.
+  if [ -n "$DIVE_UUID" ]; then gdbus wait --session --timeout 5 org.computerdive.Shell 2>/dev/null; fi
+  sleep 0.4
   "$@"; rc=$?
-  kill $p3 $p5 $p4 $p6 $p2 $p1 2>/dev/null; wait $p3 2>/dev/null; exit $rc
+  # GNOME first and at once: when it closes down by itself, or loses its sound server, its volume control crashes.
+  kill -9 $p3 2>/dev/null; wait $p3 2>/dev/null; kill $p5 $p4 $p6 $p2 $p1 2>/dev/null; exit $rc
 ' headless "$@" 2> >(grep --line-buffered -vE "^dbus-daemon|^goa-daemon|libgoaidentity|xdg-desktop-portal|^$" >&2)

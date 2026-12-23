@@ -47,6 +47,11 @@ pub struct Ear {
     pub down: std::sync::atomic::AtomicBool,
 }
 
+const SURE: &str = "\nLook again, now that the sentence is over: on `stop` the whole job is thrown away, on `room` it goes on. A plain order to halt, with nobody else spoken to, is for the assistant, also in the middle of other talk. So is anything against what it is doing. Words to or about a person, or that carry on the talk around it, are room. Words about something other than its work, such as the sound, the light or the food, don't end it either: you if it could see to them, else room.";
+
+/// How long a verdict may take. The service has slow minutes, with 4 to 6 seconds each; giving up then loses them all, and costs a new process every time.
+const PATIENCE: Duration = Duration::from_secs(9);
+
 /// The engine is replaced now and then, so whatever it gathers over a long day goes with it.
 const RENEW_AFTER: u32 = 150;
 
@@ -85,7 +90,7 @@ impl Ear {
         let t = Instant::now();
         let mine = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         let msg = format!("Doing: {}\nHeard: {text}", if doing.is_empty() { "nothing" } else { doing });
-        let give_up = tokio::time::Instant::now() + Duration::from_secs(4);
+        let give_up = tokio::time::Instant::now() + PATIENCE;
         let mut w = loop {
             let free = futures_util::future::select_all(self.workers.iter().map(|w| Box::pin(w.clone().lock_owned())));
             let mut w = tokio::select! {
@@ -111,7 +116,7 @@ impl Ear {
             return None;
         }
         let heard = match w.as_mut() {
-            Some(x) => match tokio::time::timeout(Duration::from_secs(4), ask(x, &msg)).await {
+            Some(x) => match tokio::time::timeout(PATIENCE, ask(x, &msg)).await {
                 Ok(h) => h.ok(),
                 Err(_) => None,
             },
@@ -147,6 +152,11 @@ impl Ear {
             }
         }
         Some(heard)
+    }
+
+    /// Asked again before the work is ended for it: is it really meant to stop? Nothing goes on meanwhile, so there is no hurry of a second.
+    pub async fn sure(&self, utt: u64, doing: &str, text: &str) -> Option<Heard> {
+        self.judge(utt, &format!("{doing}{SURE}"), text, false).await
     }
 
     /// The verdict on exactly these words, if they were judged while they were being said.

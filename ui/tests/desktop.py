@@ -1,5 +1,11 @@
-"""Eyes and hands inside the private desktop (scripts/headless.sh): Mutter RemoteDesktop + ScreenCast over D-Bus."""
+"""Eyes and hands inside the private desktop (scripts/headless.sh): Mutter RemoteDesktop + ScreenCast over D-Bus.
+Never anywhere else: it moves the pointer, types, and its tests switch GNOME's extensions off."""
+import os
+import sys
 import time
+
+if not os.environ.get("DIVE_HEADLESS"):
+    sys.exit("run this through scripts/headless.sh: outside it would take over your real desktop")
 
 import cairo
 import gi

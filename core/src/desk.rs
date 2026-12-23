@@ -5,7 +5,7 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -19,20 +19,112 @@ const ESCAPE: u32 = 0xff1b;
 
 pub struct Desk {
     pub bus: Connection,
-    session: OwnedObjectPath,
-    stream: OwnedObjectPath,
-    pub size: (u32, u32),
-    pub node: u32,
-    /// When we last moved the real pointer.
+    now: Mutex<Arc<Session>>,
+    /// Only one opens a new one.
+    opening: tokio::sync::Mutex<()>,
+    /// When we last moved the real pointer, and where to.
     pointed: Mutex<Option<Instant>>,
+    at: Mutex<(f64, f64)>,
+    /// Our extension can't press for us.
+    alone: AtomicBool,
+    /// While the user has the mouse themselves.
+    pub hold: Hold,
     frames: tokio::sync::Mutex<Option<Arc<Frames>>>,
     /// What we have put on the clipboard, by type. None until the first time.
     clip: tokio::sync::Mutex<Option<Arc<Clip>>>,
 }
 
+/// Keeps what comes next waiting for a while, without ending it.
+#[derive(Default)]
+pub struct Hold(Mutex<Option<Instant>>);
+
+impl Hold {
+    /// Nothing goes on for this long, counted from now.
+    pub fn on(&self, time: Duration) {
+        *self.0.lock().unwrap() = Some(Instant::now() + time);
+    }
+
+    pub fn off(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.0.lock().unwrap().is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Returns once nothing is held; true if there was a wait.
+    pub async fn free(&self) -> bool {
+        let was = self.is_on();
+        while self.is_on() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        was
+    }
+}
+
+/// GNOME's leave to use the pointer, the keyboard and the screen. It ends when the user presses "Stop Screen Sharing", for one.
+struct Session {
+    path: OwnedObjectPath,
+    stream: OwnedObjectPath,
+    node: u32,
+    /// As windows and pages count it: a 1920 wide screen set to 125% is 1536 wide.
+    size: (u32, u32),
+    /// Pixels of the screen itself to one of those. Frames come in them, and Mutter takes the pointer's place in them.
+    dense: f64,
+    over: Arc<AtomicBool>,
+}
+
 struct Clip {
     held: Mutex<Vec<(String, Vec<u8>)>>,
     given: tokio::sync::Notify,
+}
+
+impl Session {
+    async fn open(bus: &Connection) -> Result<Session> {
+        // So that the top bar isn't lit up for it. Without our extension it is.
+        let _ = tokio::time::timeout(Duration::from_secs(2), bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "ExpectSession", &())).await;
+        let rd = Proxy::new(bus, RD, "/org/gnome/Mutter/RemoteDesktop", RD).await?;
+        let path: OwnedObjectPath = rd.call("CreateSession", &()).await?;
+        let sess = Proxy::new(bus, RD, path.clone(), SESSION).await?;
+        let id: String = sess.get_property("SessionId").await?;
+        let sc = Proxy::new(bus, SC, "/org/gnome/Mutter/ScreenCast", SC).await?;
+        let opts: HashMap<&str, V> = HashMap::from([("remote-desktop-session-id", V::from(id))]);
+        let cast: OwnedObjectPath = sc.call("CreateSession", &(opts,)).await?;
+        let cast = Proxy::new(bus, SC, cast, "org.gnome.Mutter.ScreenCast.Session").await?;
+        // cursor-mode 0: the pointer is left out of the frames, so vision and games never see it.
+        let props: HashMap<&str, V> = HashMap::from([("cursor-mode", V::from(0u32))]);
+        let stream: OwnedObjectPath = cast.call("RecordMonitor", &("", props)).await?;
+        let st = Proxy::new(bus, SC, stream.clone(), "org.gnome.Mutter.ScreenCast.Stream").await?;
+        let mut added = st.receive_signal("PipeWireStreamAdded").await?;
+        let mut closed = sess.receive_signal("Closed").await?;
+        sess.call::<_, _, ()>("Start", &()).await?;
+        let msg = tokio::time::timeout(Duration::from_secs(5), added.next()).await.context("no screen stream")?.ok_or_else(|| anyhow!("no screen stream"))?;
+        let node: u32 = msg.body().deserialize()?;
+        let params: HashMap<String, OwnedValue> = st.get_property("Parameters").await.unwrap_or_default();
+        let size = params.get("size").and_then(|v| <(i32, i32)>::try_from(v.clone()).ok()).unwrap_or((1280, 800));
+        let dense = dense(bus).await.unwrap_or(1.0);
+        let over = Arc::new(AtomicBool::new(false));
+        let o = over.clone();
+        tokio::spawn(async move {
+            closed.next().await;
+            o.store(true, Ordering::SeqCst);
+        });
+        Ok(Session { path, stream, node, size: (size.0 as u32, size.1 as u32), dense, over })
+    }
+}
+
+type Monitor = (String, String, String, String);
+type Props = HashMap<String, OwnedValue>;
+type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
+type Logical = (i32, i32, f64, u32, bool, Vec<Monitor>, Props);
+
+/// The scale set for the main screen, where Mutter lays the desktop out in scaled pixels.
+async fn dense(bus: &Connection) -> Result<f64> {
+    const DC: &str = "org.gnome.Mutter.DisplayConfig";
+    let r = bus.call_method(Some(DC), "/org/gnome/Mutter/DisplayConfig", Some(DC), "GetCurrentState", &()).await?;
+    let (_, _, all, props): (u32, Vec<(Monitor, Vec<Mode>, Props)>, Vec<Logical>, Props) = r.body().deserialize()?;
+    let scaled = props.get("layout-mode").is_none_or(|v| u32::try_from(v).is_ok_and(|m| m == 1));
+    Ok(all.iter().find(|m| m.4).filter(|_| scaled).map_or(1.0, |m| m.2))
 }
 
 const SESSION: &str = "org.gnome.Mutter.RemoteDesktop.Session";
@@ -41,37 +133,48 @@ const PLAIN: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING
 impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
-        let rd = Proxy::new(&bus, RD, "/org/gnome/Mutter/RemoteDesktop", RD).await?;
-        let session: OwnedObjectPath = rd.call("CreateSession", &()).await?;
-        let sess = Proxy::new(&bus, RD, session.clone(), "org.gnome.Mutter.RemoteDesktop.Session").await?;
-        let id: String = sess.get_property("SessionId").await?;
-        let sc = Proxy::new(&bus, SC, "/org/gnome/Mutter/ScreenCast", SC).await?;
-        let opts: HashMap<&str, V> = HashMap::from([("remote-desktop-session-id", V::from(id))]);
-        let cast: OwnedObjectPath = sc.call("CreateSession", &(opts,)).await?;
-        let cast = Proxy::new(&bus, SC, cast, "org.gnome.Mutter.ScreenCast.Session").await?;
-        // cursor-mode 0: the pointer is left out of the frames, so vision and games never see it.
-        let props: HashMap<&str, V> = HashMap::from([("cursor-mode", V::from(0u32))]);
-        let stream: OwnedObjectPath = cast.call("RecordMonitor", &("", props)).await?;
-        let st = Proxy::new(&bus, SC, stream.clone(), "org.gnome.Mutter.ScreenCast.Stream").await?;
-        let mut added = st.receive_signal("PipeWireStreamAdded").await?;
-        sess.call::<_, _, ()>("Start", &()).await?;
-        let msg = tokio::time::timeout(Duration::from_secs(5), added.next()).await.context("no screen stream")?.ok_or_else(|| anyhow!("no screen stream"))?;
-        let node: u32 = msg.body().deserialize()?;
-        let params: HashMap<String, OwnedValue> = st.get_property("Parameters").await.unwrap_or_default();
-        let size = params.get("size").and_then(|v| <(i32, i32)>::try_from(v.clone()).ok()).unwrap_or((1280, 800));
-        let d = Arc::new(Desk { bus, session, stream, size: (size.0 as u32, size.1 as u32), node, pointed: Default::default(), frames: Default::default(), clip: Default::default() });
-        // Mutter creates the virtual keyboard on first use and apps miss that first press, so spend it on an unmapped key.
-        for down in [true, false] {
-            d.send("NotifyKeyboardKeycode", &(240u32, down)).await?;
-        }
-        // The same goes for the pointer, where the computer has none of its own.
-        d.send("NotifyPointerMotionRelative", &(0.0f64, 0.0f64)).await?;
+        let s = Session::open(&bus).await?;
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), alone: Default::default(), hold: Default::default(), frames: Default::default(), clip: Default::default() });
+        d.wake().await?;
         Ok(d)
     }
 
+    /// Mutter creates the virtual keyboard on first use and apps miss that first press, so spend it on an unmapped key.
+    async fn wake(&self) -> Result<()> {
+        for down in [true, false] {
+            self.send("NotifyKeyboardKeycode", &(240u32, down)).await?;
+        }
+        // The same goes for the pointer, where the computer has none of its own.
+        self.send("NotifyPointerMotionRelative", &(0.0f64, 0.0f64)).await
+    }
+
+    /// The session in use; a new one if the last was ended. Without this every click after that would go nowhere, without a word.
+    async fn session(&self) -> Result<Arc<Session>> {
+        let live = || Some(self.now.lock().unwrap().clone()).filter(|s| !s.over.load(Ordering::SeqCst));
+        if let Some(s) = live() {
+            return Ok(s);
+        }
+        let _one = self.opening.lock().await;
+        if let Some(s) = live() {
+            return Ok(s);
+        }
+        crate::trace("the desktop session was ended; opening a new one");
+        let s = Arc::new(Session::open(&self.bus).await.context("the screen and mouse session was ended, and a new one could not be opened")?);
+        *self.now.lock().unwrap() = s.clone();
+        *self.clip.lock().await = None;
+        Box::pin(self.wake()).await?;
+        // Apps need a moment to learn of the new pointer, and miss the first click otherwise.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Ok(s)
+    }
     /// Sends an input event without waiting for the compositor's answer: microseconds instead of a round trip.
     async fn send<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, method: &str, body: &B) -> Result<()> {
-        let m = zbus::message::Message::method_call(self.session.clone(), method)?
+        let s = self.session().await?;
+        self.send_in(&s, method, body).await
+    }
+
+    async fn send_in<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, s: &Session, method: &str, body: &B) -> Result<()> {
+        let m = zbus::message::Message::method_call(s.path.clone(), method)?
             .destination(RD)?
             .interface("org.gnome.Mutter.RemoteDesktop.Session")?
             .with_flags(zbus::message::Flags::NoReplyExpected)?
@@ -86,21 +189,38 @@ impl Desk {
         Ok(())
     }
 
+    pub fn size(&self) -> (u32, u32) {
+        self.now.lock().unwrap().size
+    }
+
+    /// Pixels of a frame to each of those.
+    pub fn dense(&self) -> f64 {
+        self.now.lock().unwrap().dense
+    }
+
     /// The real pointer is in our hands, or was a moment ago.
     pub fn pointing(&self) -> bool {
         self.pointed.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
     }
 
     pub async fn move_to(&self, x: f64, y: f64) -> Result<()> {
+        self.hold.free().await;
         *self.pointed.lock().unwrap() = Some(Instant::now());
         // Past the edge it would stop short, and that would look like the user's own hand.
-        let (x, y) = (x.clamp(0.0, self.size.0 as f64 - 1.0), y.clamp(0.0, self.size.1 as f64 - 1.0));
+        let s = self.session().await?;
+        let (x, y) = (x.clamp(0.0, s.size.0 as f64 - 1.0), y.clamp(0.0, s.size.1 as f64 - 1.0));
+        *self.at.lock().unwrap() = (x, y);
         // Told to the shell first, so it can tell our motion from the user's.
         self.expect(x, y).await;
-        self.send("NotifyPointerMotionAbsolute", &(self.stream.as_str(), x, y)).await
+        self.send_in(&s, "NotifyPointerMotionAbsolute", &(s.stream.as_str(), x * s.dense, y * s.dense)).await
     }
 
     pub async fn button(&self, b: &str, down: bool) -> Result<()> {
+        if self.hold.free().await {
+            // They have moved it meanwhile.
+            let (x, y) = *self.at.lock().unwrap();
+            self.move_to(x, y).await?;
+        }
         let code = match b {
             "right" => 0x111,
             "middle" => 0x112,
@@ -109,7 +229,36 @@ impl Desk {
         self.send("NotifyPointerButton", &(code, down)).await
     }
 
+    /// Has the shell press there and leave the user's pointer where it is. False without our extension, or with an older one.
+    async fn by_shell<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, method: &str, body: &B) -> Result<bool> {
+        if self.alone.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        // For this the session is needed too: with it goes the leave to use the pointer.
+        self.session().await?;
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.hold.free().await;
+            match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), method, body).await {
+                Ok(m) if m.body().deserialize::<bool>()? => return Ok(true),
+                // The user has a button down.
+                Ok(_) if Instant::now() < end => tokio::time::sleep(Duration::from_millis(20)).await,
+                Ok(_) => bail!("the user is holding a mouse button down"),
+                Err(e) => {
+                    crate::trace(&format!("the shell can't {method}, so the real pointer goes there: {e}"));
+                    self.alone.store(true, Ordering::Relaxed);
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
     pub async fn click(&self, x: f64, y: f64, button: &str, count: u32) -> Result<()> {
+        let s = self.size();
+        let at = (x.clamp(0.0, s.0 as f64 - 1.0), y.clamp(0.0, s.1 as f64 - 1.0));
+        if self.by_shell("Tap", &(at.0, at.1, button, count)).await? {
+            return Ok(());
+        }
         self.move_to(x, y).await?;
         for _ in 0..count {
             self.button(button, true).await?;
@@ -119,6 +268,10 @@ impl Desk {
     }
 
     pub async fn drag(&self, a: (f64, f64), b: (f64, f64)) -> Result<()> {
+        let path: Vec<(f64, f64)> = (0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect();
+        if self.by_shell("Drag", &(path,)).await? {
+            return Ok(());
+        }
         self.move_to(a.0, a.1).await?;
         self.button("left", true).await?;
         for i in 1..=12 {
@@ -131,6 +284,9 @@ impl Desk {
     }
 
     pub async fn sym(&self, sym: u32, down: bool) -> Result<()> {
+        if down {
+            self.hold.free().await;
+        }
         if down && sym == ESCAPE {
             // Or the shell would take it for the user's, which means stop.
             self.expect(-1.0, -1.0).await;
@@ -179,7 +335,7 @@ impl Desk {
         if let Some(c) = g.as_ref() {
             return Ok(c.clone());
         }
-        let p = Proxy::new(&self.bus, RD, self.session.clone(), SESSION).await?;
+        let p = Proxy::new(&self.bus, RD, self.session().await?.path.clone(), SESSION).await?;
         p.call::<_, _, ()>("EnableClipboard", &(HashMap::<&str, V>::new(),)).await?;
         let c = Arc::new(Clip { held: Default::default(), given: Default::default() });
         let mut asked = p.receive_signal("SelectionTransfer").await?;
@@ -205,15 +361,16 @@ impl Desk {
         let kinds: Vec<String> = c.held.lock().unwrap().iter().map(|h| h.0.clone()).collect();
         // Nothing at all means it is empty again.
         let opts: HashMap<&str, V> = if kinds.is_empty() { HashMap::new() } else { HashMap::from([("mime-types", V::from(kinds))]) };
-        self.bus.call_method(Some(RD), &self.session, Some(SESSION), "SetSelection", &(opts,)).await?;
+        self.bus.call_method(Some(RD), &self.session().await?.path, Some(SESSION), "SetSelection", &(opts,)).await?;
         Ok(())
     }
 
     /// What is on the user's clipboard, in the kinds that matter, to be put back.
     async fn copied(&self) -> Vec<(String, Vec<u8>)> {
         let mut out: Vec<(String, Vec<u8>)> = vec![];
+        let Ok(s) = self.session().await else { return out };
         for kind in [PLAIN[0], "text/html", "image/png", "text/uri-list", "x-special/gnome-copied-files"] {
-            let Ok(m) = self.bus.call_method(Some(RD), &self.session, Some(SESSION), "SelectionRead", &(kind,)).await else { continue };
+            let Ok(m) = self.bus.call_method(Some(RD), &s.path, Some(SESSION), "SelectionRead", &(kind,)).await else { continue };
             let Ok(fd) = m.body().deserialize::<zbus::zvariant::OwnedFd>() else { continue };
             let Ok(f) = tokio::net::unix::pipe::Receiver::from_owned_fd(fd.into()) else { continue };
             let mut v = vec![];
@@ -300,7 +457,7 @@ impl Desk {
             return Ok(f.clone());
         }
         *g = None;
-        Ok(g.insert(Frames::start(self.node).await?).clone())
+        Ok(g.insert(Frames::start(self.session().await?.node).await?).clone())
     }
 
     /// The frames if they are already coming in; never waits for them.

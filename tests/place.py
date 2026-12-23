@@ -1,0 +1,46 @@
+"""Where the words go, on a real (private) screen: over nothing, where the model wants them, out of the way of what comes up, and one after the
+other so that each can be read. The screen is photographed before and after. place.py        no AI needed"""
+from lib import *
+import threading, io
+from PIL import Image
+page = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "place.html")
+WORDS = " ".join(["The library opens at nine and closes late on Thursdays, except in the week before the festival."] * 120)
+page.write_text(f"""<title>place</title><body style="margin:0;height:100vh;overflow:hidden;font:15px sans-serif;background:#fff">
+<div id=t style="position:absolute;left:0;top:0;width:62%;height:100%;overflow:hidden">{WORDS}</div>
+<button style="position:absolute;right:120px;bottom:90px">Save it</button>
+""")
+FILL = lambda left, width: f"page((l, w) => {{ const s = document.getElementById('t').style; s.left = l; s.width = w; }}, '{left}', '{width}')"
+prefs = pathlib.Path(os.environ["XDG_CONFIG_HOME"], "computer-dive/ui.json"); prefs.parent.mkdir(parents=True, exist_ok=True); prefs.write_text('{"v": "top", "h": "right"}')
+c = Core("--no-model", "--no-voice", url=page.as_uri()); print(c.ready); fails = 0; t0 = time.time()
+ui = []; threading.Thread(target=lambda: [ui.append((time.time(), json.loads(l))) for l in c.ui], daemon=True).start()
+shots = REPO / "tests/shots"; shots.mkdir(exist_ok=True)
+def check(n, good, *x): global fails; fails += not good; print("ok  " if good else "FAIL", n, *x, flush=True)
+def go(code): return c.ask({"t": "go", "code": code})[0]["r"]
+def shot(name): p = shots / f"place-{name}.jpg"; c.ask({"t": "shot", "path": str(p)}); return Image.open(p).convert("L")
+def said(): return [(at, m) for at, m in ui if m["t"] in ("say", "say_move")]
+def busy(im, r):
+    """How much of the area has something in it, by the contrast in blocks of 8 pixels."""
+    x, y, w, h = map(int, r); im = im.crop((x, y, x + w, y + h)); n = b = 0
+    for j in range(0, h - 7, 8):
+        for i in range(0, w - 7, 8): lo, hi = im.crop((i, j, i + 8, j + 8)).getextrema(); n += 1; b += hi - lo > 40
+    return b / max(1, n)
+def changed(a, b):
+    """The box around what is new on the screen, without the bead's corner and the bars of the desktop and the browser (its icons come late)."""
+    from PIL import ImageChops
+    d = ImageChops.difference(a, b).point(lambda v: 255 if v > 60 else 0); d.paste(0, (d.width - 140, 0, d.width, 130)); d.paste(0, (0, 0, d.width, 120)); return d.getbbox()
+def tell(name, code, wait=1.6):
+    if name != "read": go("erase()"); time.sleep(.6)
+    before = clean; n = len(said()); r = go(code); time.sleep(wait); after = shot(name); m = [m for _, m in said()[n:]]
+    box = changed(before, after); return before, box, m, r
+time.sleep(4); go("wait(300)"); clean = shot("clean"); LONG = "The library opens at nine, closes late on Thursdays, and is shut all through the week before the festival."
+b, box, m, r = tell("short", "say('Opens at nine.')"); check("a short answer covers nothing", box and busy(b, (box[0], box[1], box[2] - box[0], box[3] - box[1])) < .02, box, m)
+b, box, m, r = tell("read", f"say({LONG!r})", 2.5); at = [t for t, x in said()]; check("the next one is held until the first is read", at[-1] - at[-2] > 1.8, f"{at[-1] - at[-2]:.1f} s")
+check("a long one covers nothing", box and box[0] > 780 and box[3] - box[1] < 200, box)
+go("erase()"); time.sleep(.6); rooms = go("log(room())"); check("free areas are listed", '"w"' in rooms and any(x["x"] >= 780 and x["h"] > 300 for x in json.loads(rooms[rooms.index("["):rooms.index("]") + 1])), rooms[:300])
+b, box, m, r = tell("corner", "say('Down here.', {at: 'bottom right'})"); check("at a corner", box and box[2] > 1200 and box[3] > 740 and busy(b, (box[0], box[1], box[2] - box[0], box[3] - box[1])) < .02, box, m)
+b, box, m, r = tell("beside", "say('Press this.', {at: 'Save it'})"); check("beside a control, not on it", box and box[0] > 900 and box[1] > 560 and busy(b, (box[0], box[1], box[2] - box[0], box[3] - box[1])) < .02, box, m)
+b, box, m, r = tell("over", "say('Not over the text.', {at: '200,400'})"); check("a place that is taken: the nearest free one", box and box[0] > 780 and abs(box[1] - 400) < 60, box, m)
+n = len(said()); go(FILL("38%", "62%")); time.sleep(1.6); m = [m for _, m in said()[n:]]; im = shot("moved"); check("moves when a page comes up under it", bool(m) and m[-1]["t"] == "say_move" and m[-1]["at"][0] < 480, m)
+b, box, m, r = tell("nowhere", "say('x', {at: 'no such thing'})"); check("an unknown place is said, and the words still come", "there is no" in r and bool(m), r[:200])
+go(FILL("0", "100%")); time.sleep(.4); b, box, m, r = tell("full", "say('Nowhere is free.')"); check("a full screen: shown all the same, in a bubble", bool(m) and m[-1].get("plain") is False, m)
+c.close(); print(f"{time.time() - t0:.0f} s", "FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

@@ -211,7 +211,7 @@ await test('answer: the cursor writes it where the core says, keeps up, and neve
   await overlay.waitForTimeout(1300);
   assert.equal(await dot(), null, 'the cursor did not go home');
 });
-await test('answer: the same words again change where they stand; the next thing done wipes them', async () => {
+await test('answer: the same words again change where they stand; the next thing done wipes them once they are read', async () => {
   const before = await noteBox();
   await send(overlay, { t: 'state', mode: 'thinking' });
   await overlay.waitForTimeout(400);
@@ -234,8 +234,46 @@ await test('answer: the same words again change where they stand; the next thing
   await send(overlay, { t: 'state', mode: 'thinking' });
   await send(overlay, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'click' });
   await overlay.waitForTimeout(600);
-  assert.ok(await overlay.locator('.note').isHidden());
+  assert.ok(await overlay.locator('.note').isVisible(), 'gone before anyone could read it');
+  await overlay.waitForTimeout(6500);
+  assert.ok(await overlay.locator('.note').isHidden(), 'still there after it was read');
   await send(overlay, { t: 'state', mode: 'idle' });
+});
+await test('answer: the next one waits until this one is read, whole or in pieces; what is taken back meanwhile is never seen', async () => {
+  const shown = async () => (await written()).trim();
+  await send(overlay, { t: 'say', text: 'Six words that take a moment.', n: 11, at: [100, 300, 400] });
+  await overlay.waitForTimeout(700);
+  await send(overlay, { t: 'say_delta', text: 'Never', start: true, n: 12, at: [100, 300, 400] });
+  await send(overlay, { t: 'erase', id: 'say' });
+  await send(overlay, { t: 'say_delta', text: 'The sec', start: true, n: 13, at: [500, 300, 400] });
+  await send(overlay, { t: 'say_delta', text: 'ond one' });
+  await send(overlay, { t: 'say', text: 'The second one.', n: 13 });
+  await overlay.waitForTimeout(1000);
+  assert.equal(await shown(), 'Six words that take a moment.');
+  await overlay.waitForTimeout(3000);
+  assert.equal(await shown(), 'The second one.');
+  const boxes = (await sent(overlay)).map((m) => m.msg || m).filter((m) => m.t === 'note' && m.box);
+  assert.deepEqual([boxes.at(-1).n, boxes.at(-1).box.slice(0, 2)], [13, [500, 300]]);
+  assert.ok(!boxes.some((m) => m.n === 12));
+  await send(overlay, { t: 'erase' });
+  await overlay.waitForTimeout(400);
+});
+await test('answer: moves to a larger place when it outgrows its own, and out of the way of what comes up', async () => {
+  const text = 'It begins short and then goes on for quite a bit longer than anyone expected it to';
+  await send(overlay, { t: 'say_delta', text: text.slice(0, 20), start: true, n: 21, at: [100, 300, 200], plain: true });
+  await send(overlay, { t: 'say_delta', text: text.slice(20), at: [600, 100, 420], plain: false });
+  await send(overlay, { t: 'say', text, n: 21 });
+  await overlay.waitForTimeout(1100);
+  const box = await noteBox();
+  assert.ok(box && Math.abs(box.x - 600) < 2 && Math.abs(box.y - 100) < 2 && box.width > 220 && box.width <= 420, JSON.stringify(box));
+  await send(overlay, { t: 'say_move', at: [40, 500, box.width + 1], plain: true, dark: true });
+  await overlay.waitForTimeout(400);
+  assert.ok(await overlay.locator('.note .bubble').isHidden());
+  const at = await overlay.locator('.note .text').boundingBox();
+  assert.ok(at && at.x < 80 && at.y > 480, JSON.stringify(at));
+  assert.deepEqual((await sent(overlay)).map((m) => m.msg || m).filter((m) => m.t === 'note').at(-1).box.slice(0, 2), [40, 500]);
+  await send(overlay, { t: 'erase' });
+  await overlay.waitForTimeout(400);
 });
 await test('answer: whole, plain, without a place: under the bead, then away by itself; a question stays', async () => {
   await send(overlay, { t: 'say', text: 'Done.', tone: 'done', plain: true, dark: false });
@@ -243,7 +281,7 @@ await test('answer: whole, plain, without a place: under the bead, then away by 
   const box = await overlay.locator('.note .text').boundingBox();
   assert.ok(box && box.y > 60 && box.y < 120 && box.x > 400 && box.x < 700, JSON.stringify(box));
   assert.ok(await overlay.locator('.note .bubble').isHidden());
-  await overlay.waitForTimeout(5400);
+  await overlay.waitForTimeout(6400);
   assert.ok(await overlay.locator('.note').isHidden(), 'never went');
   await send(overlay, { t: 'say', text: 'Send it? Say yes or no.', tone: 'ask' });
   await overlay.waitForTimeout(6500);
@@ -317,6 +355,22 @@ await test('bead: a circle that never moves or grows; its states show inside it,
   assert.ok(await panel.locator('#ask').isHidden());
   await send(panel, { t: 'state', mode: 'idle' });
   await shot('idle');
+});
+await test('bead: what it is after stands under it while it works, and moves nothing', async () => {
+  const still = await beadBox();
+  await send(panel, { t: 'state', mode: 'acting' });
+  await send(panel, { t: 'goal', text: 'winning the game' });
+  await shot('goal');
+  const goal = panel.locator('#goal'), orb = JSON.parse(still), box = await goal.boundingBox();
+  assert.equal(await goal.innerText(), 'winning the game');
+  assert.ok(box && box.y >= orb.y + orb.height && Math.abs(box.x + box.width / 2 - orb.x - orb.width / 2) < 1.5, JSON.stringify({ box, orb }));
+  assert.equal(await beadBox(), still);
+  assert.ok((await sent(panel)).some((m) => m.t === 'bounds' && m.rects.length === 2), 'the window is not cut to it');
+  await send(panel, { t: 'goal', text: 'x'.repeat(200) });
+  assert.ok(((await goal.boundingBox())?.width ?? 999) <= 220);
+  await send(panel, { t: 'goal', text: '' });
+  assert.ok(await goal.isHidden());
+  await send(panel, { t: 'state', mode: 'idle' });
 });
 await test('bead: idle does nothing at all', async () => {
   await panel.mouse.move(0, 131);

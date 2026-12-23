@@ -3,7 +3,7 @@
 (() => {
   /** Every id used here is in this page's HTML. @returns {any} */
   const $ = (id) => document.getElementById(id);
-  const dock = $('dock'), orb = $('orb'), ask = $('ask'), input = $('input'), mic = $('mic');
+  const dock = $('dock'), orb = $('orb'), goal = $('goal'), ask = $('ask'), input = $('input'), mic = $('mic');
   const Dive = window.dive;
   const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52); // orb.js
   const s = { mode: 'idle', connected: true, mic: true, typing: false };
@@ -16,6 +16,7 @@
     mic.setAttribute('aria-pressed', String(s.mic));
     mic.setAttribute('aria-label', s.mic ? 'Turn microphone off' : 'Turn microphone on');
     ask.hidden = !s.typing;
+    goal.hidden = s.typing || !goal.textContent;
     bounds();
   }
 
@@ -29,6 +30,8 @@
 
   // -- the core's states ---------------------------------------------------------------------------------------------
   Dive.on('state', (m) => setMode(m.mode === 'thinking' || m.mode === 'acting' ? 'working' : m.mode === 'listening' ? 'listening' : 'idle'));
+  // What it is after, in two or three words, for as long as it is at it.
+  Dive.on('goal', (m) => { goal.textContent = String(m.text ?? '').trim(); render(); });
   // The core says when listening starts; the end of speech comes from the microphone itself.
   Dive.on('vad', (m) => {
     if (m.speaking) { if (s.mode === 'listening') clearTimeout(quietVoice); return; }
@@ -40,12 +43,11 @@
   function setMic(on) {
     s.mic = on;
     Dive.core({ t: 'mic', on });
-    Dive.host({ t: 'sound', name: on ? 'on' : 'off' });
     if (!on && s.mode === 'listening') s.mode = 'idle';
     render();
   }
   orb.onclick = () => {
-    if (s.mode === 'working') { Dive.core({ t: 'stop' }); Dive.host({ t: 'sound', name: 'stop' }); return; }
+    if (s.mode === 'working') { Dive.core({ t: 'stop' }); return; }
     if (s.typing) closeInput(); else openInput();
   };
   orb.oncontextmenu = (e) => { e.preventDefault(); setMic(!s.mic); };
@@ -53,7 +55,6 @@
   $('quit').onclick = () => {
     closeInput();
     orb.classList.add('leave');
-    Dive.host({ t: 'sound', name: 'close' });
     setTimeout(() => Dive.core({ t: 'quit' }), 260);
   };
 
@@ -134,7 +135,7 @@
     if ('connected' in m) {
       if (m.connected && !s.connected) arrive();
       s.connected = !!m.connected;
-      if (!s.connected) setMode('idle');
+      if (!s.connected) { goal.textContent = ''; setMode('idle'); }
       else if (!s.mic) Dive.core({ t: 'mic', on: false }); // the core restarted: it must not listen again on its own
     }
     render();
@@ -145,7 +146,7 @@
   let sent = '';
   function bounds() {
     bead.scale(devicePixelRatio);
-    const rects = [orb, ask].filter((el) => !el.hidden).map((el) => {
+    const rects = [orb, goal, ask].filter((el) => !el.hidden).map((el) => {
       // offset* ignores the animations' transforms, so the rect is right from the first frame
       const x = el.offsetLeft + dock.offsetLeft, y = el.offsetTop + dock.offsetTop;
       return [x, y, el.offsetWidth, el.offsetHeight];
@@ -170,7 +171,7 @@
     }, 200);
   }
   const watch = new ResizeObserver(bounds);
-  for (const el of [orb, ask, dock]) watch.observe(el);
+  for (const el of [orb, goal, ask, dock]) watch.observe(el);
   addEventListener('resize', bounds);
   arrive();
   render();

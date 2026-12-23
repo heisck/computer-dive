@@ -114,14 +114,17 @@ fn blobs(s: &Shot, a: Area, hit: impl Fn(&[u8], usize) -> bool, min: i32) -> Vec
     out
 }
 
-fn obj<'js>(ctx: &Ctx<'js>, b: Blob) -> rquickjs::Result<Object<'js>> {
+/// The same on the screen, as the program gets it.
+type Seen = (f64, f64, f64, f64, i32);
+
+fn obj<'js>(ctx: &Ctx<'js>, b: Seen) -> rquickjs::Result<Object<'js>> {
     let o = Object::new(ctx.clone())?;
     o.set("x", b.0)?;
     o.set("y", b.1)?;
     o.set("w", b.2)?;
     o.set("h", b.3)?;
-    o.set("cx", b.0 as f64 + b.2 as f64 / 2.0)?;
-    o.set("cy", b.1 as f64 + b.3 as f64 / 2.0)?;
+    o.set("cx", b.0 + b.2 / 2.0)?;
+    o.set("cy", b.1 + b.3 / 2.0)?;
     o.set("n", b.4)?;
     Ok(o)
 }
@@ -219,7 +222,8 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
         let _ = d2.flush().await;
         n
     });
-    let (w, h) = desk.size;
+    let ((w, h), k) = (desk.size(), desk.dense());
+    // Everything the program sees and gives counts from the corner of the screen, as everywhere else.
     let a = area.map(|a| Area { x: a[0], y: a[1], w: a[2], h: a[3] }).unwrap_or(Area { x: 0, y: 0, w: w as i32, h: h as i32 });
     let mut seq = frames.seq.clone();
     let rt = tokio::runtime::Handle::current();
@@ -241,17 +245,24 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
         let reason = cx.with(|ctx| -> Result<String> {
             let g = ctx.globals();
             let (s, io) = (Object::new(ctx.clone())?, Object::new(ctx.clone())?);
+            s.set("x", a.x)?;
+            s.set("y", a.y)?;
             s.set("w", a.w)?;
             s.set("h", a.h)?;
             let sh = shot.clone();
-            s.set("px", Function::new(ctx.clone(), move |x: f64, y: f64| sh.borrow().at(a.x + x as i32, a.y + y as i32).map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])))?)?;
-            let sub = move |r: Option<Vec<f64>>| match r {
-                Some(r) if r.len() == 4 => Area { x: a.x + r[0] as i32, y: a.y + r[1] as i32, w: (r[2] as i32).min(a.w - r[0] as i32), h: (r[3] as i32).min(a.h - r[1] as i32) },
-                _ => a,
+            s.set("px", Function::new(ctx.clone(), move |x: f64, y: f64| sh.borrow().at((x * k) as i32, (y * k) as i32).map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])))?)?;
+            // The part to be searched, in the pixels of the frame, never beyond the play area.
+            let sub = move |r: Option<Vec<f64>>| {
+                let whole = [a.x, a.y, a.x + a.w, a.y + a.h].map(f64::from);
+                let q = match r.as_deref() {
+                    Some([x, y, w, h]) => [x.max(whole[0]), y.max(whole[1]), (x + w).min(whole[2]), (y + h).min(whole[3])],
+                    _ => whole,
+                }
+                .map(|v| (v * k).round() as i32);
+                Area { x: q[0], y: q[1], w: q[2] - q[0], h: q[3] - q[1] }
             };
-            // Results are always relative to the play area, whatever part of it was searched.
-            let shift = move |b: Blob, q: Area| (b.0 + q.x - a.x, b.1 + q.y - a.y, b.2, b.3, b.4);
-            let search = move |sh: &Shot, c: &str, tol: Option<i32>, r: Option<Vec<f64>>, min: Option<i32>| -> Vec<Blob> {
+            let shift = move |b: Blob, q: Area| ((b.0 + q.x) as f64 / k, (b.1 + q.y) as f64 / k, b.2 as f64 / k, b.3 as f64 / k, b.4);
+            let search = move |sh: &Shot, c: &str, tol: Option<i32>, r: Option<Vec<f64>>, min: Option<i32>| -> Vec<Seen> {
                 let Some(c) = colour(c) else { return vec![] };
                 let q = sub(r);
                 blobs(sh, q, |p, _| near(p, c, tol.unwrap_or(24)), min.unwrap_or(12)).into_iter().map(|b| shift(b, q)).collect()
@@ -311,21 +322,21 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                 )?;
             }
             let (t2, ts2) = (tx.clone(), ts.clone());
-            io.set("move", Function::new(ctx.clone(), move |x: f64, y: f64| t2((Io::Move(a.x as f64 + x, a.y as f64 + y), *ts2.borrow())))?)?;
+            io.set("move", Function::new(ctx.clone(), move |x: f64, y: f64| t2((Io::Move(x, y), *ts2.borrow())))?)?;
             let (t2, ts2) = (tx.clone(), ts.clone());
             let last = std::cell::Cell::new((f64::NAN, f64::NAN));
             io.set(
                 "click",
                 Function::new(ctx.clone(), move |ctx: Ctx<'_>, x: f64, y: f64| -> rquickjs::Result<()> {
-                    if !(0.0..=a.w as f64).contains(&x) || !(0.0..=a.h as f64).contains(&y) {
-                        return Err(rquickjs::Exception::throw_message(&ctx, &format!("{x},{y} is outside the play area, which is {}×{}; pixels count from its corner, not the screen's", a.w, a.h)));
+                    if !(a.x as f64..=(a.x + a.w) as f64).contains(&x) || !(a.y as f64..=(a.y + a.h) as f64).contains(&y) {
+                        return Err(rquickjs::Exception::throw_message(&ctx, &format!("{x},{y} is outside the play area, which is x {} to {}, y {} to {} on the screen", a.x, a.x + a.w, a.y, a.y + a.h)));
                     }
                     let t = *ts2.borrow();
                     // Clicking one spot as fast as it goes: enough of them are on their way.
                     if last.replace((x, y)) == (x, y) && behind.load(Ordering::Relaxed) > 6 {
                         return Ok(());
                     }
-                    for e in [Io::Move(a.x as f64 + x, a.y as f64 + y), Io::Button(true), Io::Button(false)] {
+                    for e in [Io::Move(x, y), Io::Button(true), Io::Button(false)] {
                         t2((e, t))?;
                     }
                     Ok(())

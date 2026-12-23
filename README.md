@@ -35,15 +35,19 @@ Set it with `--provider --model --effort --url`, with `DIVE_PROVIDER`, `DIVE_MOD
 `key_env` names the environment variable that holds a server's key; the key itself is never written anywhere. A server
 needs a model that calls tools, and one that sees pictures for `picture()`. `url` defaults to Ollama's.
 
-For moving windows by voice, and Esc or a hand on the mouse to stop it, install the GNOME extension, log out and in, then enable it:
+For moving windows by voice, Esc to stop it, clicks that leave your mouse pointer alone, and no "screen sharing" button in the top bar, install the GNOME extension, log out and in, then enable it:
 
 ```sh
 cp -r shell-extension ~/.local/share/gnome-shell/extensions/computer-dive@computerdive.org
 gnome-extensions enable computer-dive@computerdive.org    # after logging back in
 ```
 
-It does what you ask without asking back, terminal commands included. Esc, the stop button or telling it to leave it, in any words, stops it; so does taking the
-mouse while it is using the mouse.
+It does what you ask without asking back, terminal commands included. Esc, the stop button or telling it to leave it, in any words, stops it. It clicks
+with a cursor of its own and leaves yours alone; while you hold a button down it waits. A longer job shows what it is after in two or three words under the bead. Talk that isn't meant for it doesn't stop it.
+
+Each session is logged in `~/.local/state/computer-dive/sessions/` (readable only by you, the last 20): what was heard, also from other people in the
+room, how it was judged, what the model thought and did, and what was shown. Of screens only the first line is kept, pictures never.
+`scripts/session.py` shows the last one; `DIVE_LOG=off` keeps none, `DIVE_LOG=full` keeps whole screens too.
 
 You can set how it listens and what it does at a sound, just by saying so:
 
@@ -54,6 +58,8 @@ You can set how it listens and what it does at a sound, just by saying so:
 - `core/` the hub (Rust) · `voice/` speech · `ui/` the bead, its cursor, ink and widgets · `shell-extension/` GNOME windows and the stop key · `eyes/` screen frames
 - `scripts/headless.sh <command>` runs anything in a private invisible desktop; `tests/*.py` are run through it
 - `scripts/suite.sh` runs the tests three at a time (`ai` for those that use your subscription); `scripts/timeline.py LOG` shows where a run's time went
+- `tests/speed.py` times a real model in Firefox or Chrome as you would use them; `chain.py`, `browsers.py` and `scale.py` check the same without a model
+- `tests/noise.py` plays a long job while people talk around it; its session log goes to `tests/logs/`
 - `tests/hops.py` times jobs that go through pages, tabs, small windows and apps, beside a practised person
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — how the parts talk to each other
 

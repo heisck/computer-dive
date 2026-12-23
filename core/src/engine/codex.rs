@@ -304,7 +304,7 @@ impl Codex {
 impl Protocol for Codex {
     fn command(&mut self, c: Cmd) -> Vec<Do> {
         match c {
-            Cmd::User(t) => match &self.turn {
+            Cmd::User(t) | Cmd::Seen(t, _) => match &self.turn {
                 Turn::Idle => self.begin(&t),
                 Turn::Starting => {
                     self.queue.push(t);

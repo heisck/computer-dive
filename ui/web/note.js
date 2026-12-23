@@ -6,6 +6,9 @@
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const PAD_X = 16, PAD_Y = 11, SPEED = 60, WITHIN = 0.35; // characters per second at least; seconds behind the model at most
   const PLAIN = 15; // the usual letter size
+  const READ_LEAST = 2000; // ms, however short it is
+  /** How long it takes someone who also watches and talks to read this many words; the core counts the same. */
+  const reading = (words) => Math.min(15000, Math.max(READ_LEAST, 1200 + 280 * words));
   /** How much wider the column gets for bigger letters. */
   const bigger = (size) => Math.min(2.4, Math.max(1, (Number(size) || PLAIN) / PLAIN));
 
@@ -66,9 +69,13 @@
     /** @type {any} */ again = null; // the start of what may be the same answer in another look
     x = 0; y = 0; w = 0; h = 0; vw = 0; vh = 0; wide = 0; // the text's box, and the bubble on its way to it
     ready = 0; last = 0; long = false;
-    /** @param {HTMLElement} root @param {any} drop @param {() => void} changed @param {() => number[]} home */
-    constructor(root, drop, changed, home) {
+    leaves = false; // being wiped
+    n = 0; readBy = 0; // which answer it is, and when they will have read it
+    talking = false; talked = 0;
+    /** @param {HTMLElement} root @param {any} drop @param {() => void} changed @param {() => number[]} home @param {() => void} done */
+    constructor(root, drop, changed, home, done) {
       this.root = root;
+      this.done = done; // the cursor has nothing more to write
       this.drop = drop;
       this.changed = changed;
       this.home = home; // the bead: [x, y, w, h]
@@ -92,7 +99,7 @@
       this.raf = 0;
       clearTimeout(this.changing);
       this.again = null;
-      this.text = ''; this.final = false; this.open = false; this.tone = 'done';
+      this.text = ''; this.final = false; this.open = false; this.leaves = false; this.tone = 'done';
       this.parsed = parse('', true);
       this.words = [];
       this.pen = null;
@@ -104,6 +111,23 @@
       this.el.style.cssText = '';
       this.el.hidden = true;
     }
+
+    /** How long they still need for it, in ms. */
+    unread() {
+      if (!this.open || this.leaves) return 0;
+      if (this.writing || !this.final) return READ_LEAST;
+      return Math.max(0, this.readBy - performance.now());
+    }
+
+    /** Whether this is about something else than the answer that stands there or is being written. */
+    other(m) {
+      if (m.t === 'say_move') return false;
+      if (m.t === 'say_delta') return !!m.start && !((m.color || m.size) && this.text.trim().startsWith(String(m.text).trim()));
+      return this.final && String(m.text).trim() !== this.text.trim();
+    }
+
+    /** Whoever talks reads more slowly, so it doesn't leave meanwhile. */
+    spoken(on) { this.talking = on; }
 
     get writing() { return this.open && !(this.final && this.chars >= this.total); }
 
@@ -121,12 +145,35 @@
       this.el.style.top = `${this.y}px`;
       this.body.style.maxWidth = `${Math.min(width, innerWidth - 16 - this.x) - 2 * PAD_X}px`;
       this.look(m);
-      this.el.classList.toggle('plain', !!m.plain);
-      this.el.classList.toggle('on-dark', !!m.plain && !!m.dark);
+      this.ground(m);
+      if (m.n) this.n = m.n;
       this.open = true;
       this.drop.approach(this.x + PAD_X, this.y + PAD_Y + 10);
       this.ready = performance.now() + (calm.matches ? 0 : 190); // the dot gets there first
       this.wake();
+    }
+
+    /** To another place: it has outgrown this one, or something else has come up here. */
+    move(m) {
+      if (!this.open || !Array.isArray(m.at) || !m.at.every(Number.isFinite)) return;
+      const [x, y, width] = m.at;
+      this.x = Math.max(16, Math.min(x, innerWidth - 80));
+      this.y = Math.max(16, Math.min(y, innerHeight - 40));
+      this.wide = Math.min(width, innerWidth - 16 - this.x);
+      this.el.style.transition = calm.matches ? '' : 'left .18s cubic-bezier(.2, .8, .3, 1), top .18s cubic-bezier(.2, .8, .3, 1)';
+      this.el.style.left = `${this.x}px`;
+      this.el.style.top = `${this.y}px`;
+      this.body.style.maxWidth = `${this.wide - 2 * PAD_X}px`;
+      this.ground(m);
+      this.measure();
+      this.wake();
+      if (this.final && !this.writing) this.changed();
+    }
+
+    /** What it stands on: nothing at all, so it needs no bubble, light or dark. */
+    ground(m) {
+      this.el.classList.toggle('plain', !!m.plain);
+      this.el.classList.toggle('on-dark', !!m.plain && !!m.dark);
     }
 
     look(m) {
@@ -146,7 +193,7 @@
         m = this.again;
         this.again = null;
       }
-      if (m.start || !this.open || this.final) this.begin(m);
+      if (m.start || !this.open || this.final) this.begin(m); else this.move(m);
       this.text += String(m.text ?? '');
       this.update();
       // If the end never comes (the model stopped, the core restarted), what there is still goes away.
@@ -161,8 +208,10 @@
       const again = this.again;
       this.again = null;
       if (!text.trim()) return;
-      if (this.open && this.final && text.trim() === this.text.trim() && (m.color || m.size)) return this.restyle(m);
-      if (!this.open || this.final) this.begin({ ...again, ...m }); else if (m.tone) this.look(m);
+      if (m.n && this.open && !this.final) this.n = m.n;
+      if (this.open && this.final && text.trim() === this.text.trim() && (m.color || m.size || !m.at)) { if (m.n) this.n = m.n; return this.restyle(m); }
+      if (!this.open || this.final) this.begin({ ...again, ...m });
+      else { if (m.tone) this.look(m); this.move(m); }
       this.text = text;
       this.final = true;
       this.update();
@@ -176,11 +225,14 @@
       this.changing = setTimeout(() => {
         const size = m.size || parseFloat(this.el.style.getPropertyValue('--size'));
         this.look({ ...m, size });
-        // Bigger words get a wider column, and move left only as far as they must.
-        this.body.style.maxWidth = `${Math.min(440 * bigger(size), innerWidth - 32) - 2 * PAD_X}px`;
-        this.x = Math.max(16, Math.min(this.x, innerWidth - 16 - this.body.offsetWidth - 2 * PAD_X));
-        this.el.style.left = `${this.x}px`;
-        this.measure();
+        if (m.at) this.move(m);
+        else {
+          // Bigger words get a wider column, and move left only as far as they must.
+          if (m.size) this.body.style.maxWidth = `${Math.min(440 * bigger(size), innerWidth - 32) - 2 * PAD_X}px`;
+          this.x = Math.max(16, Math.min(this.x, innerWidth - 16 - this.body.offsetWidth - 2 * PAD_X));
+          this.el.style.left = `${this.x}px`;
+          this.measure();
+        }
         this.wake();
         this.changing = setTimeout(() => { this.el.classList.remove('marked'); this.finish(); }, 260);
       }, 280);
@@ -298,25 +350,38 @@
     /** Written: the dot lets go of the text, waits beside it for a moment and goes home. */
     finish() {
       if (this.drop.free()) this.drop.approach(this.x + this.w + 14, this.y + this.h - PAD_Y - 10);
-      setTimeout(() => this.drop.goHome(), 520);
+      this.done();
+      this.readBy = performance.now() + reading(this.count());
+      this.talked = 0;
       this.changed();
       this.rest();
     }
 
+    count() { return this.text.split(/\s+/).filter(Boolean).length; }
+
     // Long enough to read it: a question waits much longer for its reply.
-    rest(ms = this.tone === 'ask' ? 90000 : Math.min(45000, Math.max(5000, 3000 + this.parsed.words.length * 320))) {
+    rest(ms = this.tone === 'ask' ? 90000 : Math.max(6000, 1.8 * reading(this.count()))) {
       clearTimeout(this.leaving);
-      if (!this.over) this.leaving = setTimeout(() => this.erase(), ms);
+      if (this.over) return;
+      this.leaving = setTimeout(() => {
+        // Up to 20 s more while they talk; a room where it never gets quiet doesn't keep it for ever.
+        if (this.talking && this.talked < 20) { this.talked++; this.rest(1000); return; }
+        this.erase();
+      }, ms);
     }
 
     /** Wiped away from left to right, like off a board. */
     erase() {
       if (!this.open) return;
       const still = this.text;
+      this.leaves = true;
       const wipe = this.el.animate([{ clipPath: 'inset(-20px -40px -40px -20px)' }, { clipPath: 'inset(-20px -40px -40px 100%)' }],
         { duration: calm.matches ? 0 : 170, easing: 'cubic-bezier(.4,0,.7,1)', fill: 'forwards' });
       wipe.onfinish = () => { if (this.text === still) { this.clear(); this.changed(); } };
     }
+
+    /** Where it stands, once it is written. */
+    box() { return this.open && this.final && !this.writing ? [this.x, this.y, this.w, this.h].map(Math.round) : null; }
 
     /** Clicks go through a note, except one that has to be scrolled. */
     rects() { return this.open && this.final && this.long ? [[this.x, this.y, this.w, this.h]] : []; }
