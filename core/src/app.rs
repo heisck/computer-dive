@@ -762,6 +762,9 @@ impl App {
     fn cursor(&self, x: f64, y: f64, act: &str) {
         *self.spot.lock().unwrap() = Some((x, y));
         self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "ms": 60, "act": act}));
+        if let Some(d) = self.desk.clone() {
+            tokio::spawn(async move { d.keep_picture().await });
+        }
     }
 
     /// Points at the browser's own controls for what is done without them: `up` pixels above the page.
@@ -1476,6 +1479,7 @@ impl App {
         self.clear_way(&[(x, y)]).await;
         d.move_to(x, y).await?;
         d.flush().await?;
+        *d.aim.lock().unwrap() = Some((x, y));
         Ok(format!("pointing at \"{name}\""))
     }
 
@@ -1834,7 +1838,15 @@ impl App {
             match to {
                 Some(t) if t.eq_ignore_ascii_case("top") => d.key("ctrl+Home").await?,
                 Some(t) if t.eq_ignore_ascii_case("bottom") => d.key("ctrl+End").await?,
-                _ => d.wheel((by * 8.0).round() as i32, false).await?,
+                _ => {
+                    let w = self.windows().await;
+                    let f = front(&w).map(|w| ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0))).unwrap_or([0.0, 0.0, d.size().0 as f64, d.size().1 as f64]);
+                    let aim = d.aim.lock().unwrap().filter(|p| p.0 >= f[0] && p.0 < f[0] + f[2] && p.1 >= f[1] && p.1 < f[1] + f[3]);
+                    let at = self.point(on).or(aim).unwrap_or((f[0] + f[2] / 2.0, f[1] + f[3] / 2.0));
+                    self.cursor(at.0, at.1, "scroll");
+                    self.clear_way(&[at]).await;
+                    d.wheel(at, (by * 8.0).round() as i32, false).await?
+                }
             }
             return Ok("scrolled".into());
         }

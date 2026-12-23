@@ -46,12 +46,12 @@
       this.el = el;
       this.sprite = new Sprite('cursor', el, SIDE, SIDE);
       this.ripple = new Sprite('ring', ripple, RING, RING);
-      this.act = '';        // what it is doing where it is: type, scroll
+      this.act = '';        // what it is doing where it is: scroll
       this.touched = 0; this.at = [0, 0]; // when the click was whose rings still spread, and where
       this.out = false;     // out of the bead
       this.size = 0; this.sizeTo = 0;
       this.home = [innerWidth / 2, 70];
-      this.raf = 0; this.blink = 0;
+      this.raf = 0;
       this.path = outline(0); this.drawn = 0;
       /** @type {number[] | null} */
       this.frames = null;   // filled by the tests
@@ -191,15 +191,9 @@
       if (!Sprite.native) this.el.style.transform = `translate(${c.x}px,${c.y}px)`;
     }
 
-    /** What it does where it stands: a caret that blinks, or arrows. */
+    /** Arrows while it scrolls. Nothing for typing: a line that blinks beside it looks like a text cursor gone astray. */
     sign(g) {
-      clearTimeout(this.blink);
-      if (this.act === 'type') {
-        this.blink = setTimeout(() => { if (this.out && !this.raf) this.draw(); }, 400);
-        if (Math.floor(performance.now() / 400) % 2) return;
-        g.fillStyle = '#fff'; g.fillRect(24.5, -5.5, 5, 17);
-        g.fillStyle = BLUE; g.fillRect(26, -4, 2, 14);
-      } else if (this.act === 'scroll') {
+      if (this.act === 'scroll') {
         for (const [tip, base] of [[-4, 2.1], [12, 5.9]]) {
           g.beginPath(); g.moveTo(30.5, tip); g.lineTo(35, base); g.lineTo(26, base); g.closePath();
           g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.6; g.stroke();

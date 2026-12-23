@@ -19,6 +19,11 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="ExpectSession"/>
   <method name="Tap"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="s" name="button" direction="in"/><arg type="u" name="count" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Drag"><arg type="a(dd)" name="path" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="Scroll"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="i" name="steps" direction="in"/><arg type="b" name="across" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="Point"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="Press"><arg type="b" name="down" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="Rest"/>
+  <method name="KeepPicture"/>
   <signal name="WindowsChanged"/>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
 </interface></node>`;
@@ -39,7 +44,7 @@ export default class ComputerDive extends Extension {
 
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
-        const hand = this._hand = new Hand((x, y) => takeover.expect(x, y));
+        const hand = this._hand = new Hand(takeover);
         const sharing = this._sharing = new Sharing();
         const windows = this._windows = new Windows(() => this._signal('WindowsChanged', null));
         /** @type {Record<string, (...args: any[]) => any>} */
@@ -52,6 +57,11 @@ export default class ComputerDive extends Extension {
             ExpectSession: () => (hand.ready(), sharing.expect()),
             Tap: async (x, y, button, count) => new GLib.Variant('(b)', [await hand.tap(x, y, button, count)]),
             Drag: async path => new GLib.Variant('(b)', [await hand.drag(path)]),
+            Scroll: async (x, y, steps, across) => new GLib.Variant('(b)', [await hand.scroll(x, y, steps, across)]),
+            Point: (x, y) => new GLib.Variant('(b)', [hand.point(x, y)]),
+            Press: down => new GLib.Variant('(b)', [hand.press(down)]),
+            Rest: () => hand.rest(),
+            KeepPicture: () => hand.keep(),
         };
         const info = Gio.DBusNodeInfo.new_for_xml(INTERFACE).interfaces[0];
         this._object = Gio.DBus.session.register_object(PATH, info,
@@ -88,6 +98,7 @@ export default class ComputerDive extends Extension {
         this._clients.delete(sender);
         if (!this._clients.size)
             this._takeover?.watchKeys(false);
+        this._hand?.rest();
     }
 
     disable() {
@@ -95,8 +106,8 @@ export default class ComputerDive extends Extension {
         Gio.DBus.session.unregister_object(this._object);
         this._clients.forEach(id => Gio.bus_unwatch_name(id));
         this._clients.clear();
-        this._takeover?.destroy();
         this._hand?.destroy();
+        this._takeover?.destroy();
         this._windows?.destroy();
         this._sharing?.destroy();
         this._takeover = this._windows = this._sharing = this._hand = null;
