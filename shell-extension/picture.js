@@ -56,8 +56,8 @@ export class Picture {
         this._changes = this._tracker.connect('cursor-changed', () => this._changed());
         this._sprite = new Sprite();
         // Always there, though mostly with nothing to draw: one that is only just shown has no layout yet, and misses its first frame.
-        this._actor = new Clutter.Actor({content: this._sprite, reactive: false, width: ROOM, height: ROOM});
-        global.stage.add_child(this._actor);
+        this.actor = new Clutter.Actor({content: this._sprite, reactive: false, width: ROOM, height: ROOM});
+        global.stage.add_child(this.actor);
         this._paints = [global.stage.connect('paint-view', () => (this._sprite.onScreen = true)),
             global.stage.connect('after-paint', () => (this._sprite.onScreen = false))];
     }
@@ -95,7 +95,7 @@ export class Picture {
         this._seat.inhibit_unfocus();
         this._sprite.texture = this._was.texture;
         this._sprite.invalidate();
-        global.stage.set_child_above_sibling(this._actor, null);
+        global.stage.set_child_above_sibling(this.actor, null);
         this._draw();
         this._tracker.inhibit_cursor_visibility();
     }
@@ -140,7 +140,7 @@ export class Picture {
         const [x, y] = this._at.map((v, i) => Math.round(v * own - hot[i] * scale) / own);
         this._sprite.size = [texture.get_width() * scale / own, texture.get_height() * scale / own];
         // Not its position: that takes a new layout, and for one frame it would be seen where it stood the last time.
-        this._actor.set({translation_x: x, translation_y: y});
+        this.actor.set({translation_x: x, translation_y: y});
     }
 
     /** Shows the real one again once the user has moved it and its picture has come to rest. */
@@ -162,6 +162,6 @@ export class Picture {
         this._hide();
         this._tracker.disconnect(this._changes);
         this._paints.forEach(id => global.stage.disconnect(id));
-        this._actor.destroy();
+        this.actor.destroy();
     }
 }

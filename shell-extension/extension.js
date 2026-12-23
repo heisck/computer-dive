@@ -58,8 +58,8 @@ export default class ComputerDive extends Extension {
             Tap: async (x, y, button, count) => new GLib.Variant('(b)', [await hand.tap(x, y, button, count)]),
             Drag: async path => new GLib.Variant('(b)', [await hand.drag(path)]),
             Scroll: async (x, y, steps, across) => new GLib.Variant('(b)', [await hand.scroll(x, y, steps, across)]),
-            Point: (x, y) => new GLib.Variant('(b)', [hand.point(x, y)]),
-            Press: down => new GLib.Variant('(b)', [hand.press(down)]),
+            Point: async (x, y) => new GLib.Variant('(b)', [await hand.point(x, y)]),
+            Press: async down => new GLib.Variant('(b)', [await hand.press(down)]),
             Rest: () => hand.rest(),
             KeepPicture: () => hand.keep(),
         };
