@@ -48,6 +48,8 @@ use anyhow::Result;
 const HELP: &str = "dive run [--provider claude|codex|gemini|openai] [--model NAME] [--effort LEVEL] [--url URL]
          [--no-voice] [--no-ui] [--careful]                       start Computer Dive
                      (--careful asks before sending, paying, deleting and running commands)
+dive open            the same in the background, as the app icon and the shortcut do it
+dive quit            end it
 dive models          which AIs are installed and signed in, their models, and the one in use (*)
 dive say TEXT        send a request, as if typed in the panel, and wait for the result
 dive act JSON        run actions directly, no model
@@ -68,6 +70,12 @@ async fn start() -> Result<()> {
     let rest = || a[1..].join(" ");
     match a.first().map(String::as_str) {
         Some("run") => hub::run(&a[1..]).await,
+        Some("open") => hub::open(&a[1..]).await,
+        Some("quit") => hub::client(serde_json::json!({"t": "quit"})).await,
+        Some("version" | "--version") => {
+            println!("dive {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("mcp") => mcp::serve().await,
         Some("models") => settings::models(&a[1..]).await,
         Some("say") => hub::client(serde_json::json!({"t": "text", "text": rest()})).await,

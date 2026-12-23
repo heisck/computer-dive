@@ -4,5 +4,5 @@
   "description": "Lets the Computer Dive agent see window positions, draw its cursor, and hand control back the moment you touch the mouse or press Esc.",
   "shell-version": ["51"],
   "version": 1,
-  "url": "https://github.com/computer-dive"
+  "url": "https://github.com/heisck/computer-dive"
 }

@@ -379,7 +379,8 @@ impl Hub {
                 }
             }
             ("voice", "error") => self.app.say(m["detail"].as_str().unwrap_or("The microphone stopped"), "warn", &Value::Null),
-            ("ui", "quit") => {
+            ("ui" | "ctl", "quit") => {
+                let _ = tx.send(json!({"t": "end"}));
                 // Through the same door as a signal, so everything is put away.
                 let _ = tokio::process::Command::new("kill").arg(std::process::id().to_string()).status().await;
             }
@@ -1033,6 +1034,43 @@ impl Hub {
             }
         }
     }
+}
+
+/// Starts Computer Dive by itself, apart from whoever asked for it (the app grid, a shortcut, a terminal), unless it runs already.
+pub async fn open(args: &[String]) -> Result<()> {
+    let up = async || UnixStream::connect(paths::socket()).await.is_ok();
+    if up().await {
+        println!("Computer Dive is already running");
+        return Ok(());
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let state = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".local/state")).join("computer-dive");
+    std::fs::create_dir_all(&state)?;
+    let at = state.join("dive.log");
+    write_private(&at, "")?;
+    let log = std::fs::OpenOptions::new().append(true).open(&at)?;
+    let mut cmd = tokio::process::Command::new(std::env::current_exe()?);
+    cmd.arg("run").args(args).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0);
+    // The desktop doesn't always look where the AI CLIs are installed.
+    let (had, own) = (std::env::var_os("PATH").unwrap_or_default(), home.join(".local/bin"));
+    if !std::env::split_paths(&had).any(|p| p == own) {
+        cmd.env("PATH", std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&had)))?);
+    }
+    let mut child = cmd.spawn()?;
+    for _ in 0..600 {
+        if up().await {
+            return Ok(());
+        }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let said = std::fs::read_to_string(&at).unwrap_or_default();
+    let why = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason");
+    // From the app grid nobody sees what is printed.
+    let _ = tokio::process::Command::new("notify-send").args(["-a", "Computer Dive", "Computer Dive didn't start", why]).status().await;
+    bail!("it didn't start: {why} (more in {})", at.display())
 }
 
 pub async fn client(m: Value) -> Result<()> {

@@ -1,0 +1,36 @@
+# A tag such as v0.1.0 builds the programs that install.sh downloads. An older Ubuntu, so that they run on older systems too.
+name: Release
+on:
+  push: {tags: ["v*"]}
+permissions: {contents: write}
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {arch: x86_64, on: ubuntu-22.04}
+          - {arch: aarch64, on: ubuntu-22.04-arm}
+    runs-on: ${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked && cargo build --release --locked
+        working-directory: core
+      - name: Package
+        run: |
+          name=computer-dive-linux-${{ matrix.arch }}
+          scripts/package.sh "out/$name"
+          "out/$name/dive" version
+          tar -czf "$name.tar.gz" -C out "$name"
+          sha256sum "$name.tar.gz" >"$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with: {name: "${{ matrix.arch }}", path: "computer-dive-linux-*"}
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: {merge-multiple: true}
+      - run: gh release create "$GITHUB_REF_NAME" computer-dive-linux-* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env: {GH_TOKEN: "${{ github.token }}"}

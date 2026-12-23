@@ -14,7 +14,7 @@ stt/.venv/bin/python voice/dive_voice.py --wav clip.wav --wav-fast     # no paci
 ```
 
 Needs `parec` (or `pw-record`), the venv in `requirements.txt`, the Phonon model in `~/.cache/fermion` and the Silero
-model in `~/.cache/computer-dive/vad/` (downloaded from the silero-vad v5.1.2 release on first start).
+model in `~/.cache/computer-dive/vad/` (downloaded from the silero-vad v6.3 release on first start).
 Environment: `DIVE_STT_THREADS` (default: half the logical CPUs, at most 6), `DIVE_STT_MODEL`, `DIVE_VAD_MODEL`,
 `DIVE_GATE=1` (load the local gate), `DIVE_GATE_DIR`.
 

@@ -1,0 +1,31 @@
+name: Checks
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    defaults: {run: {working-directory: core}}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal -c clippy && rustup default stable
+      - run: cargo clippy --release --locked -- -D warnings
+      - run: cargo test --release --locked
+  pages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright-core install --with-deps chromium
+      - run: bun run check
+  voice:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+      - run: pip install -q numpy onnxruntime soundfile pytest
+      - run: python -m pytest -q voice/tests
+      - run: shellcheck -S warning install.sh scripts/package.sh

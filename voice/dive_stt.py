@@ -10,8 +10,8 @@ import numpy as np
 from dive_text import Word, make_word
 
 SR = 16000
-VAD_URL = "https://github.com/snakers4/silero-vad/raw/v5.1.2/src/silero_vad/data/silero_vad.onnx"
-VAD_PATH = Path(os.environ.get("DIVE_VAD_MODEL", Path.home() / ".cache/computer-dive/vad/silero_vad.onnx"))
+VAD_URL = "https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad.onnx"
+VAD_PATH = Path(os.environ.get("DIVE_VAD_MODEL", Path.home() / ".cache/computer-dive/vad/silero_vad-v6.3.onnx"))
 MODEL = os.environ.get("DIVE_STT_MODEL", "phonon-2.5-en")
 #: 6 of the i5-1335U's 12 threads: as fast as 4 or faster in the timings here (clearly faster when the machine is busy).
 #: 8 is faster again under load but takes more CPU from the rest of the agent. DIVE_STT_THREADS overrides.
