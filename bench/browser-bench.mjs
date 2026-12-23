@@ -1,17 +1,16 @@
 // Measures browser-side costs for the YouTube task: page loads, text screen description vs screenshot, and the
 // deterministic execution floor (no model) for: open MKBHD's channel -> latest video -> seek to most-replayed part.
 import { chromium } from "playwright-core";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 
-const exe = join(homedir(), ".cache/ms-playwright/chromium-1255/chrome-linux64/chrome");
 const t = () => performance.now();
 const ms = (a) => Math.round(t() - a);
 const out = {};
 let a = t();
-const ctx = await chromium.launchPersistentContext(process.env.PROFILE ?? mkdtempSync(join(process.env.SCRATCH ?? "/tmp", "cd-prof-")), {
-  executablePath: exe, headless: false, viewport: { width: 1280, height: 800 }, args: ["--ozone-platform=wayland"],
+const ctx = await chromium.launchPersistentContext(process.env.PROFILE ?? mkdtempSync(join(process.env.SCRATCH ?? tmpdir(), "cd-prof-")), {
+  headless: false, viewport: { width: 1280, height: 800 }, args: ["--ozone-platform=wayland"],
 });
 const page = ctx.pages()[0] ?? await ctx.newPage();
 out.launchMs = ms(a);
