@@ -521,6 +521,11 @@ impl Frames {
 
     /// Copies the newest frame out. Returns (width, height, capture time in µs since boot, BGRx bytes).
     pub fn latest(&self, out: &mut Vec<u8>) -> (usize, usize, u64) {
+        self.rows(1, out)
+    }
+
+    /// The same with only every so many-th row of it.
+    pub fn rows(&self, every: usize, out: &mut Vec<u8>) -> (usize, usize, u64) {
         // SAFETY: the writer never touches the slot named in the header until two newer frames exist; the sequence
         // number is checked again after the copy and the copy is repeated if the slot was reused.
         unsafe {
@@ -533,9 +538,12 @@ impl Frames {
                 let slot = (seq % 3) as usize;
                 let ts = rd(4 + slot);
                 out.clear();
-                out.reserve(n);
-                std::ptr::copy_nonoverlapping(p.add(HEAD + slot * n), out.as_mut_ptr(), n);
-                out.set_len(n);
+                let (row, rows) = if every == 1 { (n, 1) } else { (w * 4, h.div_ceil(every)) };
+                out.reserve(row * rows);
+                for i in 0..rows {
+                    std::ptr::copy_nonoverlapping(p.add(HEAD + slot * n + i * every * row), out.as_mut_ptr().add(i * row), row);
+                }
+                out.set_len(row * rows);
                 if rd(0) < seq + 2 {
                     return (w, h, ts);
                 }

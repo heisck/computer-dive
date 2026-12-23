@@ -2107,6 +2107,11 @@ impl App {
         format!("{head}\n{}{more}", lines.into_iter().take(max).collect::<Vec<_>>().join("\n"))
     }
 
+    /// Nobody will ask what came of the last action.
+    pub fn unwatch(&self) {
+        *self.view.lock().unwrap() = None;
+    }
+
     /// When the last action was over.
     fn over(&self) -> Instant {
         self.ended.lock().unwrap().unwrap_or_else(Instant::now)
@@ -2114,8 +2119,9 @@ impl App {
 
     /// The screen as it is once what was done has come to rest, and a picture of it if one is wanted (Some; of an area, if given).
     pub async fn outcome(&self, who: &str, max: usize, shot: Option<Option<[i32; 4]>>) -> (Result<String>, Option<Result<(String, Vec<u8>)>>) {
-        let view = self.view.lock().unwrap().clone();
-        let (Some(v), Some(a), Place::Desk) = (view.filter(|v| v.lives()), &self.a11y, self.here().await) else {
+        // Nobody looks at it again after this, so it isn't followed any longer. Without an action since, it only is while it is being read.
+        let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
+        let (Some(v), Some(a), Place::Desk) = (view, &self.a11y, self.here().await) else {
             self.settle().await;
             let seen = self.look(who, false, max).await;
             return (seen, match shot { Some(area) => { self.still().await; Some(self.screenshot(area).await) } None => None });
@@ -2158,7 +2164,7 @@ impl App {
     /// Lets the page finish reacting before it is described.
     pub async fn settle(&self) {
         if *self.place.lock().unwrap() == Place::Desk {
-            let view = self.view.lock().unwrap().clone();
+            let view = self.view.lock().unwrap().take();
             if let Some(v) = view.filter(|v| v.lives()) {
                 v.calm(self.over(), Duration::from_millis(500)).await;
                 return;

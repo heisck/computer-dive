@@ -19,12 +19,17 @@ pub struct Glance {
 
 impl Glance {
     pub fn take(f: &Frames, dense: f64, px: &mut Vec<u8>) -> Glance {
-        let (w, ..) = f.latest(px);
-        Self::of(px, w, dense)
+        let (w, ..) = f.rows(STEP, px);
+        Self::thin(px, 1, w, dense)
     }
 
+    /// Of a whole frame.
     pub fn of(px: &[u8], w: usize, dense: f64) -> Glance {
-        let at = px.chunks_exact(w.max(1) * 4).step_by(STEP).flat_map(|r| r.as_chunks::<4>().0.iter().step_by(STEP).map(|p| [p[0], p[1], p[2]])).collect();
+        Self::thin(px, STEP, w, dense)
+    }
+
+    fn thin(px: &[u8], every: usize, w: usize, dense: f64) -> Glance {
+        let at = px.chunks_exact(w.max(1) * 4).step_by(every).flat_map(|r| r.as_chunks::<4>().0.iter().step_by(STEP).map(|p| [p[0], p[1], p[2]])).collect();
         Glance { w: w.div_ceil(STEP), gap: STEP as f64 / dense, at }
     }
 
@@ -120,7 +125,7 @@ impl Watch {
                 match tokio::time::timeout(Duration::from_millis(60), seq.changed()).await {
                     Ok(Err(_)) => return,
                     // Not more often than the eye would.
-                    Ok(Ok(())) => tokio::time::sleep(Duration::from_millis(12)).await,
+                    Ok(Ok(())) => tokio::time::sleep(Duration::from_millis(28)).await,
                     Err(_) => {}
                 }
             }

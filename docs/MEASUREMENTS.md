@@ -350,6 +350,37 @@ Before it saw the whole screen at the end of a job, the lookout once took a fini
 Five or more of the seven are one conversation with another person about making images, which in words looks just like a request. First word to first action, as text
 without sound, 5 sentences: 5.5 s when it begins during the sentence, 7.8 s when it doesn't.
 
+## 18. From a step to the next look (2026-12-23, `tests/sight.py`; three real sessions, 760 programs, read on this computer only)
+
+Where the time of a step went: the model 3895 s (median 3.9 s from being told to its program being written; 80% of what it writes is a program of about 100 letters after a short
+thought), programs with a fixed `wait(ms)` 1816 s (median 2.0 s), reflexes 1072 s, all other programs 476 s, looking afterwards 508 s (0.54 s with a picture, 16 ms without).
+586 of 915 results came with a picture. 89 programs did nothing but look or wait. 65% of the time a click on a place was used, 7% a name: most windows said little or nothing about themselves.
+
+Now the screen is followed from the moment an action begins, so when the program is over it is known since when it has been at rest; the text is read and the picture taken at the same time, and
+again if anything moved meanwhile. Median of 6, private desktop at 125%, one at a time; "right" = told the result and not the state on the way:
+
+| Step | Firefox before | Firefox now | Chrome before | Chrome now |
+|---|--:|--:|--:|--:|
+| `picture()` alone | 410 ms | 68 ms | 467 ms | 76 ms |
+| click, `picture()` (colours fade for 0.4 s) | 1247 ms | 765 ms | 1277 ms | 746 ms |
+| click, `wait(2000)`, `picture()` | 1930 ms | 856 ms | 1836 ms | 854 ms |
+| click, `wait(2000)` | 1437 ms | 816 ms | 999 ms | 793 ms |
+| click, the answer comes at once | 308 ms | 372 ms | 432 ms | 358 ms |
+| click, the answer comes after 260 ms | 612 ms, 4 of 6 right | 614 ms, 6 of 6 | 700 ms, 5 of 6 | 624 ms, 6 of 6 |
+| click, the answer comes after a fade of 0.4 s | 341 ms, 2 of 6 right | 607 ms, 6 of 6 | 997 ms, 6 of 6 | 628 ms, 6 of 6 |
+| a key that does nothing | 278 ms | 498 ms | 330 ms | 501 ms |
+
+Chrome was measured with the build before the last one, which looked at the screen about twice as often. A wrong look costs a turn of the model, 3.9 s, so waiting 0.2 s longer where nothing happens is worth it.
+On a page that never rests a step takes 1351 ms, before 1210 ms.
+
+- A picture comes by itself where the screen changed but the words say nothing new. In the sessions 34 of 129 results without a picture were followed by a turn only to look.
+- Buttons and the like without a name are told of, with their icon or place; they were left out without a word.
+- The keyboard going to another control is one line, not four.
+
+Processor, a film over the whole screen: 0.4% of a core before; while an action is followed 11%, after the result was read 0.4% again (21% for 30 s in a first version).
+`tests/speed.py` in Firefox, one run each: `threads` 8.4 s before, 7.0 s now; `cards` 8.9 s before, 10.4 s now, 3 turns every time: within the spread of single runs, so no gain is shown there.
+In our own browser, whose pages are asked and not watched, an answer that comes 260 ms after a click is still missed.
+
 ## Not measured yet
 
 Real-voice WER and latency; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;

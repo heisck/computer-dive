@@ -869,6 +869,7 @@ impl Brain {
     /// The turn is over.
     fn finish(self: &Arc<Self>, m: &Value, halted: bool) {
         self.app.unheard.send_replace(false);
+        self.app.unwatch();
         self.hints.lock().unwrap().clear();
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
         self.busy.send_replace(false);
