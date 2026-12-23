@@ -367,7 +367,7 @@ private memory 24 → 17 MB. While somebody talks, no difference beyond the spre
 
 No memory to speak of was saved. The voice process holds about 800 MB of its own: 630 MB the model (600 M encoder weights, a byte each, in fermion's
 own buffers), 130 MB torch, the rest Python, numpy and the VAD. Nothing is held twice and load buffers are already handed back.
-No gain from: `malloc_trim` (8 to 20 MB after a decode, taken again by the next), `MALLOC_ARENA_MAX` and the trim thresholds, ONNX's arena off.
+No gain from: `malloc_trim` (8 to 44 MB after a decode, taken again by the next), `MALLOC_ARENA_MAX` and the trim thresholds, ONNX's arena off.
 fermion's other CPU paths take more (tried on Colab, two cores: 985 to 2,700 MB against 785) and hear differently or slower.
 The core grows from 10 to about 50 MB once the screen has been looked at: freed screen copies that glibc keeps. Holding its mmap threshold
 gives back 32 MB but makes a fresh 1920×1080 copy 4.5 to 6 ms instead of 0.5, so it is not done.
