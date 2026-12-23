@@ -560,7 +560,7 @@ impl Desktop {
             false
         };
         let label_below = |i: &Item| items.iter().filter(|c| c.2 == i.0 || by.get(&c.2).is_some_and(|p| p.2 == i.0)).find(|c| !c.6.is_empty()).map(|c| c.6.clone()).unwrap_or_default();
-        let picked: Vec<(&Item, &'static str)> = items
+        let mut picked: Vec<(&Item, &'static str)> = items
             .iter()
             .filter_map(|i| {
                 let s = bits(&i.9);
@@ -571,8 +571,9 @@ impl Desktop {
                 }
                 (s >> SHOWING & 1 == 1 && !r.is_empty() && inside(&i.0) && !(r == "text" && (i.6.is_empty() || labelled_parent(i)))).then_some((i, r))
             })
-            .take(400)
             .collect();
+        let left = picked.len().saturating_sub(400);
+        picked.truncate(400);
         let above = |i: &Item, what: u32| std::iter::successors(by.get(&i.2), |p| by.get(&p.2)).take(40).find(|p| p.7 == what).map(|p| p.0.clone());
         // A cell with something to press in it is only that.
         let filled: HashSet<Ref> = picked.iter().filter(|p| !matches!(p.1, "cell" | "text")).filter_map(|p| above(p.0, CELL)).collect();
@@ -650,7 +651,7 @@ impl Desktop {
             above(i, PAGE).is_some() && matches!((view, a), (Some(v), Some(a)) if within(v, a))
         };
         // A browser's own buttons, the same in every look, take one line.
-        let (mut rim, browser) = (vec![], page_now.browser());
+        let (mut rim, mut nameless, browser) = (vec![], vec![], page_now.browser());
         for (((i, r), b), v) in picked.into_iter().zip(boxes).zip(values) {
             let b = b.unwrap_or((0, 0, 0, 0));
             let around = browser && above(i, PAGE).is_none();
@@ -664,7 +665,9 @@ impl Desktop {
             }
             // A button with just a picture has its name in its tooltip.
             let name = [i.6.clone(), label_below(i), i.8.clone()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty()).unwrap_or_default();
-            if name.is_empty() && !["textbox", "terminal", "slider"].contains(&r) {
+            // What can be pressed is told of also without one, and where it is.
+            let bare = name.is_empty() && !["textbox", "terminal", "slider"].contains(&r);
+            if bare && (around || b.2 < 3 || b.3 < 3 || !["button", "link", "checkbox", "radio", "toggle", "switch", "combobox", "menuitem", "tab"].contains(&r)) {
                 continue;
             }
             let id = number(&mut ids, &i.0);
@@ -694,6 +697,12 @@ impl Desktop {
                 nodes.push(n);
                 continue;
             }
+            if bare {
+                let at = n.area.map_or(String::new(), |a| format!(" at {:.0},{:.0}", a[0] + a[2] / 2.0, a[1] + a[3] / 2.0));
+                nameless.push(format!("d{id} {r}{at}{}", if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) }));
+                nodes.push(n);
+                continue;
+            }
             rows.push((
                 b.1,
                 b.0,
@@ -709,6 +718,14 @@ impl Desktop {
         rows.sort_by_key(|r| (r.0 / 12, r.1));
         text.extend(rows.into_iter().map(|r| r.2));
         text.dedup();
+        if !nameless.is_empty() {
+            let more = nameless.len().saturating_sub(12);
+            nameless.truncate(12);
+            text.push(format!("(without a name: {}{})", nameless.join("; "), if more > 0 { format!("; and {more} more") } else { String::new() }));
+        }
+        if left > 0 {
+            text.push(format!("(and {left} more things than can be told; `read` finds nothing of them, scroll to them or take a picture)"));
+        }
         if !rim.is_empty() {
             text.push(format!("(the browser's own: {})", clip(&rim.join(" | "), 300)));
         }
@@ -826,7 +843,7 @@ impl Desktop {
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.last.lock().unwrap().iter().filter(|n| n.name.len() < 40 && !n.rim).map(|n| n.name.clone()).collect()
+        self.last.lock().unwrap().iter().filter(|n| !n.name.is_empty() && n.name.len() < 40 && !n.rim).map(|n| n.name.clone()).collect()
     }
 
     /// Whether the window last looked at holds a page, a browser's or an app's.

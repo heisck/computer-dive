@@ -76,14 +76,25 @@
   const foreign = () => { for (const [el] of walk(document.documentElement)) if (el.localName === "iframe" && !el.contentDocument) { const r = el.getBoundingClientRect(); if (r.width >= 40 && r.height >= 16) return [innerWidth, innerHeight]; } return null; };
   /** Whether something around it, of the same name, stands for it. */
   const twice = (el, n, set) => { for (let p = el.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) if (set.has(p) && name(p) === n) return true; return false; };
-  const look = ({ max = 160, text = true } = {}) => {
-    const lines = [], seen = new Set(); let count = 0, more = 0;
+  /** What a picture in a control without a name is called by who made the page. */
+  const icon = (el) => {
+    for (const e of [el, ...[...el.querySelectorAll("*")].slice(0, 8)]) {
+      const of = e.getAttribute("data-icon") || e.getAttribute("data-lucide") || (e.localName === "use" && (e.getAttribute("href") || e.getAttribute("xlink:href") || "").split("#")[1]);
+      if (of) return clean(of, 30);
+      for (const c of e.classList) { const m = c.match(/^(?:fa|bi|mdi|ti|ri|lucide|glyphicon|octicon|icon)-([a-z][a-z-]{2,})$|^([a-z][a-z-]{2,})-icon$/i); if (m && !/^(solid|regular|light|brands|spin|fw|icon|small|large|button)$/.test(m[1] || m[2])) return clean(m[1] || m[2], 30); }
+    }
+    return "";
+  };
+  /** `aside`: a look for ourselves, after which the model still has to be told what the page called out. */
+  const look = ({ max = 160, text = true, aside = false } = {}) => {
+    const lines = [], seen = new Set(), bare = []; let count = 0, more = 0;
     const inter = collect(false), set = new Set(inter.map((x) => x.el));
     const items = [];
     for (const { el, b } of inter) {
       const n = name(el), r = role(el);
-      if (!n && !TEXTY.has(r) && r !== "slider") continue;
       if (twice(el, n, set) || !hittable(el, b)) continue;
+      // What can be pressed is told of also without a name.
+      if (!n && !TEXTY.has(r) && r !== "slider") { was.set(idOf(el), [r, ""]); bare.push([b, idOf(el), r, icon(el), state(el)]); continue; }
       seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n)]);
       if (el.localName === "select") s.push("options: " + clean([...el.options].map((o) => o.text.trim()).join(" | "), 160));
       items.push([b, `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`]);
@@ -99,7 +110,12 @@
     items.sort((a, c) => Math.round(a[0][1] / 12) - Math.round(c[0][1] / 12) || a[0][0] - c[0][0]);
     for (const [, l] of items) { if (count >= max) { more++; continue; } lines.push(l); count++; }
     if (more) lines.push(`… ${more} more`);
-    alerts();
+    if (bare.length) {
+      // Its place in words: what stands beside it, else what is nearest above.
+      const by = ([x, y, w, h]) => { let best = null, least = 1e9; for (const [o, l] of items) { const q = l.match(/"([^"]+)"|^[-#] (.+)/); if (!q) continue; const dy = Math.abs(o[1] + o[3] / 2 - y - h / 2), d = Math.max(0, o[0] - x - w, x - o[0] - o[2]) + (dy < 14 ? 0 : 60 + 3 * dy); if (d < least) { least = d; best = q[1] || q[2]; } } return best && least < 300 ? ` by "${clean(best, 30)}"` : ""; };
+      lines.push(`(without a name: ${bare.slice(0, 12).map(([b, id, r, i, s]) => `${id} ${r}${i && ` with the icon ${i}`}${by(b)}${s.length ? ` (${s.join(", ")})` : ""}`).join("; ")}${bare.length > 12 ? `; and ${bare.length - 12} more` : ""})`);
+    }
+    if (!aside) alerts();
     const v = document.querySelector("video"), se = document.scrollingElement;
     return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
       media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };

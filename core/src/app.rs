@@ -1,11 +1,11 @@
 //! The hub's state and everything the agent can do.
-use crate::change::Glance;
+use crate::change::{Glance, Watch};
 use crate::{a11y, browser::{Browser, Frame}, cdp, desk::{Desk, Hold}, gate, matching, paths, place, reflex, system};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
@@ -69,8 +69,14 @@ pub struct App {
     acted: Mutex<Option<Instant>>,
     /// The windows there were before the last action in an app.
     scene: Mutex<String>,
-    /// The screen before it.
-    view: Mutex<Option<Glance>>,
+    /// What the screen has done since it began.
+    view: Mutex<Option<Arc<Watch>>>,
+    /// When the last action was over.
+    ended: Mutex<Option<Instant>>,
+    /// The screen on the last whole picture the model was given.
+    pictured: Mutex<Option<Glance>>,
+    /// How many lines the last look had to tell.
+    news: AtomicUsize,
     /// Clicks on places, of which only the screen can tell whether they did anything.
     pressed: Mutex<Pressed>,
     /// The window in use tells little or nothing about itself, so the model needs to see it.
@@ -153,6 +159,13 @@ impl Note {
 pub enum Out {
     Text(String),
     Image(String, Vec<u8>),
+}
+
+/// The line of a control without the word that it has the keyboard.
+fn bare(line: &str) -> String {
+    let Some((l, st)) = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) else { return line.into() };
+    let left: Vec<&str> = st.split(", ").filter(|s| *s != "focused").collect();
+    if left.len() == st.split(", ").count() { line.into() } else if left.is_empty() { l.into() } else { format!("{l} ({})", left.join(", ")) }
 }
 
 fn s<'a>(a: &'a Value, k: &str) -> &'a str {
@@ -273,6 +286,9 @@ impl App {
             sharp: Default::default(),
             legible: Default::default(),
             acted: Default::default(),
+            ended: Default::default(),
+            pictured: Default::default(),
+            news: Default::default(),
             writing: Default::default(),
         })
     }
@@ -558,6 +574,14 @@ impl App {
         Some(Glance::take(&*d.frames_now()?, d.dense(), &mut vec![]))
     }
 
+    /// Follows the screen from here on, if anything looks at it.
+    fn watch(&self) -> Option<Arc<Watch>> {
+        let d = self.desk.as_ref()?;
+        let (f, dense, me) = (d.frames_now()?, d.dense(), self.me.clone());
+        let before = Glance::take(&f, dense, &mut vec![]);
+        Some(Arc::new(Watch::start(&f, dense, before, move || me.upgrade().map(|a| a.avoid()).unwrap_or_default())))
+    }
+
     /// Presses places one after the other, as fast as an app can take them.
     async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
@@ -598,16 +622,23 @@ impl App {
         Ok(())
     }
 
-    /// Whether anything was clicked or dragged by its place since this was last asked, and where that left the screen just as it was before.
-    pub async fn unmoved(&self) -> (bool, Vec<String>) {
+    /// Whether anything was clicked or dragged by its place since the last look.
+    pub fn by_place(&self) -> bool {
+        let p = self.pressed.lock().unwrap();
+        !p.at.is_empty() || !p.drags.is_empty()
+    }
+
+    /// Where clicks and drags by place since this was last asked left the screen just as it was before.
+    pub async fn unmoved(&self) -> Vec<String> {
         let p = std::mem::take(&mut *self.pressed.lock().unwrap());
         if p.at.is_empty() && p.drags.is_empty() {
-            return (false, vec![]);
+            return vec![];
         }
-        let until = Instant::now() + Duration::from_millis(450);
+        // What a click does shows by then, and it may have been waited for already.
+        let until = self.over() + Duration::from_millis(450);
         let cursor = |at: (f64, f64)| [at.0 - 30.0, at.1 - 30.0, 70.0, 70.0];
         loop {
-            let Some(now) = self.glance() else { return (true, vec![]) };
+            let Some(now) = self.glance() else { return vec![] };
             // Our own windows, and our cursor where it stands now.
             let mut ours = self.ours.lock().unwrap().clone();
             ours.extend(p.at.last().into_iter().chain(p.drags.last().map(|d| &d.0[1])).map(|&at| cursor(at)));
@@ -628,7 +659,7 @@ impl App {
                 }
             }
             if still.is_empty() || Instant::now() > until {
-                return (true, still);
+                return still;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
@@ -792,7 +823,12 @@ impl App {
             self.act_inner(a).await
         };
         tokio::select! {
-            r = work => r,
+            r = work => {
+                if !["say", "wait", "read"].contains(&s(a, "do")) {
+                    *self.ended.lock().unwrap() = Some(Instant::now());
+                }
+                r
+            }
             _ = stop => {
                 if a["do"] == "script" && let Some(b) = self.browser_ready() {
                     b.halt_script().await;
@@ -867,7 +903,7 @@ impl App {
         *self.acted.lock().unwrap() = Some(Instant::now());
         if self.desk.is_some() && *self.place.lock().unwrap() == Place::Desk && !matches!(what, "say" | "wait" | "read") {
             *self.scene.lock().unwrap() = self.windows_now().await;
-            *self.view.lock().unwrap() = self.glance();
+            *self.view.lock().unwrap() = self.watch();
         }
         match what {
             "open" => {
@@ -1955,6 +1991,11 @@ impl App {
 
     /// The same for any window, which stays where it is.
     pub async fn look_at(&self, who: &str, full: bool, max: usize, which: Option<&str>) -> Result<String> {
+        self.describe(who, full, max, which, None).await
+    }
+
+    /// `seen`: what the window in use says, if it has just been read.
+    async fn describe(&self, who: &str, full: bool, max: usize, which: Option<&str>, seen: Option<(Vec<Value>, Option<a11y::Window>)>) -> Result<String> {
         if let Some(w) = which {
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let l = a.look(&self.windows().await, Some(w)).await?;
@@ -1967,10 +2008,13 @@ impl App {
             self.blind.store(false, Ordering::Relaxed);
         }
         let said = self.browser_ready().map(|b| if aside { b.saying() } else { b.said() }).unwrap_or_default();
-        let desk = self.here().await == Place::Desk;
+        let desk = seen.is_some() || self.here().await == Place::Desk;
         if desk {
             let a = self.a11y.as_ref().unwrap();
-            let (w, seen) = self.read_front(a).await;
+            let (w, seen) = match seen {
+                Some(s) => s,
+                None => self.read_front(a).await,
+            };
             if let Some(l) = seen {
                 *self.names.lock().unwrap() = a.names();
                 if let Some(b) = self.browser_ready() {
@@ -2007,14 +2051,15 @@ impl App {
         }
         let Some(b) = self.browser_ready() else { return Ok("Nothing is open yet.".into()) };
         b.ready(Duration::from_secs(4)).await;
-        let v = b.eval(&format!("__dive.look({{max:{max}}})")).await?;
+        let v = b.eval(&format!("__dive.look({{max:{max},aside:{aside}}})")).await?;
         let read = |v: &Value| v["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
         let mut lines = read(&v);
         let mut max = max;
         if v["frames"].as_u64().unwrap_or(0) > 0 {
             let (w, h) = (v["w"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(0.0));
             let frames = b.frames(w, h, false).await;
-            for r in futures_util::future::join_all(frames.iter().map(|f| b.eval_frame(f, w, h, "__dive.look({max:40})"))).await.into_iter().flatten() {
+            let inside = format!("__dive.look({{max:40,aside:{aside}}})");
+            for r in futures_util::future::join_all(frames.iter().map(|f| b.eval_frame(f, w, h, &inside))).await.into_iter().flatten() {
                 let inside = read(&r);
                 if !inside.is_empty() {
                     lines.push(format!("[in a frame from {}]", gate::host(s(&r, "url"))));
@@ -2046,13 +2091,21 @@ impl App {
     fn delta(&self, who: &str, head: &str, lines: Vec<String>, full: bool, max: usize) -> String {
         let key = head.split(" [").next().unwrap_or(head).to_string();
         let old = self.scenes.lock().unwrap().insert(who.into(), (key.clone(), lines.clone()));
+        let news = |n: usize| if who != "hub" { self.news.store(n, Ordering::Relaxed) };
+        news(lines.len());
         if !full
             && let Some((k, o)) = old
             && k == key
         {
-            let (was, now): (HashSet<&String>, HashSet<&String>) = (o.iter().collect(), lines.iter().collect());
-            let add: Vec<String> = lines.iter().filter(|l| !was.contains(l)).map(|l| format!("+ {l}")).collect();
-            let gone: Vec<String> = o.iter().filter(|l| !now.contains(l)).map(|l| format!("gone {}", l.split('"').next().unwrap_or(l).trim())).collect();
+            // The keyboard going from one thing to another is one piece of news, not four.
+            let (was, now): (HashSet<String>, HashSet<String>) = (o.iter().map(|l| bare(l)).collect(), lines.iter().map(|l| bare(l)).collect());
+            let mut add: Vec<String> = lines.iter().filter(|l| !was.contains(&bare(l))).map(|l| format!("+ {l}")).collect();
+            let gone: Vec<String> = o.iter().filter(|l| !now.contains(&bare(l))).map(|l| format!("gone {}", l.split('"').next().unwrap_or(l).trim())).collect();
+            news(add.len() + gone.len());
+            let keys = |all: &[String]| all.iter().find(|l| bare(l) != **l).map(|l| bare(l));
+            if let Some(k) = keys(&lines).filter(|k| Some(k) != keys(&o).as_ref() && was.contains(k)) {
+                add.push(format!("focused now: {k}"));
+            }
             if add.is_empty() && gone.is_empty() {
                 return format!("{head}\nnothing changed");
             }
@@ -2066,9 +2119,68 @@ impl App {
         format!("{head}\n{}{more}", lines.into_iter().take(max).collect::<Vec<_>>().join("\n"))
     }
 
+    /// Nobody will ask what came of the last action.
+    pub fn unwatch(&self) {
+        *self.view.lock().unwrap() = None;
+    }
+
+    /// When the last action was over.
+    fn over(&self) -> Instant {
+        self.ended.lock().unwrap().unwrap_or_else(Instant::now)
+    }
+
+    /// The screen as it is once what was done has come to rest, and a picture of it if one is wanted (Some; of an area, if given).
+    pub async fn outcome(&self, who: &str, max: usize, shot: Option<Option<[i32; 4]>>) -> (Result<String>, Option<Result<(String, Vec<u8>)>>) {
+        // Nobody looks at it again after this, so it isn't followed any longer. Without an action since, it only is while it is being read.
+        let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
+        let (Some(v), Some(a), Place::Desk) = (view, &self.a11y, self.here().await) else {
+            self.settle().await;
+            let seen = self.look(who, false, max).await;
+            return (seen, match shot { Some(area) => { self.still().await; Some(self.screenshot(area).await) } None => None });
+        };
+        let end = Instant::now() + Duration::from_millis(900);
+        loop {
+            let t = Instant::now();
+            let calm = v.calm(self.over(), Duration::from_millis(500)).await;
+            let began = Instant::now();
+            let m = v.now();
+            let picture = async {
+                let area = shot?;
+                if !calm {
+                    self.still().await;
+                }
+                Some(self.screenshot(area).await)
+            };
+            let (seen, picture) = tokio::join!(self.read_front(a), picture);
+            crate::debug(&format!("outcome: rest {} ms ({calm}, {:.4} different, moved {} ms ago, done {} ms ago), look {} ms", (began - t).as_millis(), m.far, (began - m.since).as_millis(), (began - self.over()).as_millis(), began.elapsed().as_millis()));
+            // It moved on while it was being read: what was read may be half of the one and half of the other.
+            if calm && v.now().faint > began && Instant::now() < end {
+                continue;
+            }
+            return (self.describe(who, false, max, None, Some(seen)).await, picture);
+        }
+    }
+
+    /// Whether the text of the last look says next to nothing of what has changed on the screen since the model last saw a picture of it.
+    pub fn untold(&self) -> bool {
+        if !self.sharp.load(Ordering::Relaxed) || self.news.load(Ordering::Relaxed) > 1 {
+            return false;
+        }
+        let ours = self.avoid();
+        match (self.glance(), &*self.pictured.lock().unwrap()) {
+            (Some(now), Some(was)) => now.moved(was, &ours) > crate::change::NEW,
+            (now, _) => now.is_some(),
+        }
+    }
+
     /// Lets the page finish reacting before it is described.
     pub async fn settle(&self) {
         if *self.place.lock().unwrap() == Place::Desk {
+            let view = self.view.lock().unwrap().take();
+            if let Some(v) = view.filter(|v| v.lives()) {
+                v.calm(self.over(), Duration::from_millis(500)).await;
+                return;
+            }
             // Apps don't say when they are done; three looks alike in a row will do.
             let Some(a) = &self.a11y else { return };
             let w = self.others().await;
@@ -2100,11 +2212,8 @@ impl App {
             };
             if *self.place.lock().unwrap() == Place::Desk {
                 let view = self.view.lock().unwrap().clone();
-                if done.as_deref() != Some("open")
-                    && let (Some(before), Some(d)) = (view, &self.desk)
-                    && let Some(f) = d.frames_now()
-                {
-                    return crate::change::rest(&f, d.dense(), &before, || self.avoid()).await;
+                if let Some(v) = view.filter(|v| done.as_deref() != Some("open") && v.lives()) {
+                    return v.rest(self.over()).await;
                 }
                 // An app doesn't say when it is ready; a window that has come or gone, and stays so, does.
                 let before = self.scene.lock().unwrap().clone();
@@ -2408,6 +2517,9 @@ impl App {
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(&rgb, ow as u32, oh as u32, image::ExtendedColorType::Rgb8)?;
             if widest < f64::MAX {
                 *self.shot.lock().unwrap() = (x as f64 / dense, y as f64 / dense, step / dense);
+                if area.is_none() {
+                    *self.pictured.lock().unwrap() = Some(Glance::of(&px, w, dense));
+                }
             }
             let k = step / dense;
             let scale = if (k - 1.0).abs() < 0.004 && (x, y) == (0, 0) { "; a place in it is that place on the screen, `640,400`".into() } else if (k - 1.0).abs() > 0.004 { format!("; 1 image pixel = {k:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else { "; a place in it is `i640,400`".to_string() };
@@ -2636,6 +2748,13 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_is_told_apart_from_the_rest_of_a_line() {
+        assert_eq!(super::bare("d3 button \"Save (all)\" (on, focused)"), "d3 button \"Save (all)\" (on)");
+        assert_eq!(super::bare("4 textbox \"To\" = \"me (you)\" (focused)"), "4 textbox \"To\" = \"me (you)\"");
+        assert_eq!(super::bare("- what they focused (focused on)"), "- what they focused (focused on)");
+    }
 
     #[test]
     fn an_apps_windows_may_go_by_a_longer_name() {
