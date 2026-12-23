@@ -55,7 +55,8 @@ export class Picture {
         this._tracker = global.backend.get_cursor_tracker();
         this._changes = this._tracker.connect('cursor-changed', () => this._changed());
         this._sprite = new Sprite();
-        this._actor = new Clutter.Actor({content: this._sprite, visible: false, reactive: false, width: ROOM, height: ROOM});
+        // Always there, though mostly with nothing to draw: one that is only just shown has no layout yet, and misses its first frame.
+        this._actor = new Clutter.Actor({content: this._sprite, reactive: false, width: ROOM, height: ROOM});
         global.stage.add_child(this._actor);
         this._paints = [global.stage.connect('paint-view', () => (this._sprite.onScreen = true)),
             global.stage.connect('after-paint', () => (this._sprite.onScreen = false))];
@@ -96,7 +97,6 @@ export class Picture {
         this._sprite.invalidate();
         global.stage.set_child_above_sibling(this._actor, null);
         this._draw();
-        this._actor.show();
         this._tracker.inhibit_cursor_visibility();
     }
 
@@ -106,8 +106,8 @@ export class Picture {
         this._standing = false;
         this._tracker.uninhibit_cursor_visibility();
         this._seat.uninhibit_unfocus();
-        this._actor.hide();
         this._sprite.texture = null;
+        this._sprite.invalidate();
     }
 
     _changed() {
