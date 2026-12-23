@@ -61,8 +61,9 @@
     if (m.id != null && m.id !== 'say') return;
     // Only the newest is taken back. Before anyone saw it, what they are reading and what waits before it stay.
     if (waiting.length && m.id === 'say') {
-      let from = waiting.findLastIndex((w) => w.t === 'say_delta' && w.start);
-      if (from < 0) from = waiting.findLastIndex((w) => w.t === 'say');
+      let from = waiting.findLastIndex((w) => w.t !== 'say_move');
+      // Back to where it began: its first piece, or right after the answer before it.
+      while (from > 0 && !waiting[from].start && waiting[from - 1].t !== 'say') from--;
       waiting.splice(Math.max(0, from));
       return;
     }

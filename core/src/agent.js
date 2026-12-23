@@ -85,7 +85,8 @@
     }
     return "";
   };
-  const look = ({ max = 160, text = true } = {}) => {
+  /** `aside`: a look for ourselves, after which the model still has to be told what the page called out. */
+  const look = ({ max = 160, text = true, aside = false } = {}) => {
     const lines = [], seen = new Set(), bare = []; let count = 0, more = 0;
     const inter = collect(false), set = new Set(inter.map((x) => x.el));
     const items = [];
@@ -114,7 +115,7 @@
       const by = ([x, y, w, h]) => { let best = null, least = 1e9; for (const [o, l] of items) { const q = l.match(/"([^"]+)"|^[-#] (.+)/); if (!q) continue; const dy = Math.abs(o[1] + o[3] / 2 - y - h / 2), d = Math.max(0, o[0] - x - w, x - o[0] - o[2]) + (dy < 14 ? 0 : 60 + 3 * dy); if (d < least) { least = d; best = q[1] || q[2]; } } return best && least < 300 ? ` by "${clean(best, 30)}"` : ""; };
       lines.push(`(without a name: ${bare.slice(0, 12).map(([b, id, r, i, s]) => `${id} ${r}${i && ` with the icon ${i}`}${by(b)}${s.length ? ` (${s.join(", ")})` : ""}`).join("; ")}${bare.length > 12 ? `; and ${bare.length - 12} more` : ""})`);
     }
-    alerts();
+    if (!aside) alerts();
     const v = document.querySelector("video"), se = document.scrollingElement;
     return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
       media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };

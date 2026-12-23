@@ -12,6 +12,8 @@ use zbus::OwnedObjectPath;
 
 pub type Ref = (String, OwnedObjectPath);
 type Item = (Ref, Ref, Ref, i32, i32, Vec<String>, String, u32, String, Vec<u32>);
+/// A box as an app tells it.
+type Extents = (i32, i32, i32, i32);
 
 const ACC: &str = "org.a11y.atspi.Accessible";
 const ACTIVE: u32 = 1;
@@ -33,6 +35,10 @@ const LINK: u32 = 88;
 /// What can be worked in a page, and where its words are.
 const CONTROLS: [u32; 20] = [7, 8, 11, 32, 33, TAB, 35, 40, 43, 44, 45, 51, 52, 59, 62, 79, LINK, 91, 129, 130];
 const WORDS: [u32; 7] = [29, 61, 73, 81, 83, SECTION, 116];
+/// How long a box has to stay where it is to count as at rest: as it is found, and after a scroll. While a page scrolls
+/// smoothly, Chromium tells where things are only every 150 ms or so.
+const AT_REST: Duration = Duration::from_millis(100);
+const SCROLLED: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -51,6 +57,9 @@ pub struct Node {
     pub web: bool,
     /// The browser's own, around the page. What is in the page comes first.
     pub rim: bool,
+    /// Its box as the app told it, and how many of the app's pixels there were to one of ours: to find it again once it has moved.
+    raw: (i32, i32, i32, i32),
+    scale: f64,
 }
 
 impl Node {
@@ -68,8 +77,9 @@ pub struct Page {
     /// The browser's tabs, and which of them is in front. None in an app that only is built like one.
     pub tabs: Vec<(Ref, String)>,
     pub tab: usize,
-    /// What the tabs are in.
+    /// What the tabs are in, and the window that is in.
     strip: Option<Ref>,
+    frame: Option<Ref>,
     /// Where the address stands, and its place on the screen.
     pub bar: Option<(Ref, [f64; 4])>,
     /// How many screens it is long, and how many of them are above what shows.
@@ -108,6 +118,8 @@ pub struct Desktop {
     roused: Mutex<HashMap<Ref, Instant>>,
     /// The page in the window last looked at.
     page: Mutex<Page>,
+    /// Where that window stood then, and the part of it the page showed in.
+    stood: Mutex<(Option<Value>, Option<[f64; 4]>)>,
 }
 
 pub struct Window {
@@ -153,7 +165,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), text: Default::default(), kits: Default::default(), roused: Default::default(), page: Default::default() })
+        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), text: Default::default(), kits: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -433,20 +445,32 @@ impl Desktop {
             None => match (self.active(front.and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32).await, front.and_then(|w| w["title"].as_str())) {
                 (Err(_), Some(t)) if !t.is_empty() => self.window(t).await.ok().filter(|w| w.3 == t).ok_or_else(|| anyhow!("the window in use can't be read")),
                 // Chrome goes on calling its window active after another came to the front.
-                (Ok(r), Some(t)) if !t.is_empty() && r.3 != t => Ok(self.window(t).await.ok().filter(|w| w.3 == t).unwrap_or(r)),
+                (Ok(r), Some(t)) if r.3 != t => match if t.is_empty() { None } else { self.window(t).await.ok().filter(|w| w.3 == t) } {
+                    Some(w) => Ok(w),
+                    // Some go by another name here than on screen. But not by that of another window, nor are they another program's.
+                    None if front.is_some_and(|f| self.runs(&r.0, f)) && !windows.iter().any(|w| w["focused"] != true && w["title"] == r.3.as_str()) => Ok(r),
+                    None => Err(anyhow!("the window in use can't be read")),
+                },
                 (r, _) => r,
             },
         }
     }
 
+    /// Whether the window is of the app's program, as far as can be told.
+    fn runs(&self, app: &Ref, window: &Value) -> bool {
+        let pid = self.pids.lock().unwrap().get(&app.0).copied().unwrap_or(0);
+        pid == 0 || window["pid"].as_u64().is_none_or(|p| p == 0 || p == pid as u64)
+    }
+
     /// The page in front, its address and its tabs, without reading it. None where there is no page, or not yet.
     pub async fn page(&self, windows: &[Value]) -> Option<Page> {
-        let (app, frame, ..) = self.the(windows, None).await.ok()?;
-        let mut p = Page { at: self.matches(&frame, &[SHOWING], &[PAGE]).await.ok()?.into_iter().next(), strip: self.page.lock().unwrap().strip.clone().filter(|s| s.0 == app.0), ..Default::default() };
+        let (_, frame, ..) = self.the(windows, None).await.ok()?;
+        let strip = Some(self.page.lock().unwrap().clone()).filter(|p| p.frame.as_ref() == Some(&frame)).and_then(|p| p.strip);
+        let mut p = Page { at: self.matches(&frame, &[SHOWING], &[PAGE]).await.ok()?.into_iter().next(), strip, frame: Some(frame.clone()), ..Default::default() };
         let (url, tabs) = tokio::join!(self.address(p.at.as_ref()), self.tabs(p.strip.as_ref()));
         (p.url, (p.tabs, p.tab)) = (url, tabs);
         if p.tabs.is_empty() {
-            // Its tabs aren't known yet, or are those of another of its windows.
+            // Its tabs aren't known yet.
             let (all, inside) = tokio::join!(self.matches(&frame, &[], &[TAB]), async { match &p.at { Some(at) => self.matches(at, &[], &[TAB]).await.unwrap_or_default(), None => vec![] } });
             if let Some(tab) = all.ok()?.into_iter().find(|t| !inside.contains(t)) {
                 p.strip = self.above(&tab).await;
@@ -463,7 +487,7 @@ impl Desktop {
         all.remove("URI").or_else(|| all.remove("DocURL")).unwrap_or_default()
     }
 
-    /// The tabs in a browser's strip, and which one is in front. None if they can't be seen: it is another window's.
+    /// The tabs in a browser's strip, and which one is in front.
     async fn tabs(&self, strip: Option<&Ref>) -> (Vec<(Ref, String)>, usize) {
         let Some(at) = strip else { return Default::default() };
         let all: Vec<Ref> = self.call(at, ACC, "GetChildren", &()).await.unwrap_or_default();
@@ -579,7 +603,7 @@ impl Desktop {
             tokio::join!(async { if strip.is_some() { self.address(at.as_ref()).await } else { String::new() } }, self.tabs(strip.as_ref()), long)
         };
         let (boxes, whole, (url, (tabs, tab), screens)) = tokio::join!(join_all(picked.iter().map(|(i, _)| self.extents(i.0.clone()))), self.extents(frame.clone()), about);
-        let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, bar: None, screens };
+        let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens };
         let off = mine.map(|w| {
             let [x, y, wide, high] = ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0));
             // Some count from the edge of their shadow, which GNOME leaves out.
@@ -613,8 +637,9 @@ impl Desktop {
         let mut ids = self.ids.lock().unwrap();
         let mut rows: Vec<(i32, i32, String)> = vec![];
         let mut words = vec![];
+        let scale = |i: &Item| if own && above(i, PAGE).is_some() { dense } else { 1.0 };
         let place = |i: &Item, b: (i32, i32, i32, i32)| {
-            let k = if own && above(i, PAGE).is_some() { dense } else { 1.0 };
+            let k = scale(i);
             off.filter(|_| b.2 > 0).map(|o| [b.0 as f64 / k + o.0, b.1 as f64 / k + o.1, b.2 as f64 / k, b.3 as f64 / k])
         };
         // The page's own box is counted as what is in it.
@@ -623,7 +648,7 @@ impl Desktop {
             off.map(|o| [b.0 as f64 / k + o.0, b.1 as f64 / k + o.1, b.2 as f64 / k, b.3 as f64 / k])
         });
         let web = |i: &Item, a: Option<[f64; 4]>| {
-            above(i, PAGE).is_some() && matches!((view, a), (Some(v), Some(a)) if (v[0]..v[0] + v[2]).contains(&(a[0] + a[2] / 2.0)) && (v[1]..v[1] + v[3]).contains(&(a[1] + a[3] / 2.0)))
+            above(i, PAGE).is_some() && matches!((view, a), (Some(v), Some(a)) if within(v, a))
         };
         // A browser's own buttons, the same in every look, take one line.
         let (mut rim, mut nameless, browser) = (vec![], vec![], page_now.browser());
@@ -634,7 +659,7 @@ impl Desktop {
                 let t = clip(&i.6, 140);
                 if !t.is_empty() {
                     rows.push((b.1, b.0, format!("- {t}")));
-                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around });
+                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, raw: b, scale: scale(i) });
                 }
                 continue;
             }
@@ -658,6 +683,8 @@ impl Desktop {
                 behind,
                 web: web(i, place(i, b)),
                 rim: around,
+                raw: b,
+                scale: scale(i),
             };
             let (st, val) = (state(n.states), if n.password { "" } else { &n.value });
             if around {
@@ -703,6 +730,7 @@ impl Desktop {
             text.push(format!("(the browser's own: {})", clip(&rim.join(" | "), 300)));
         }
         self.page.lock().unwrap().clone_from(&page_now);
+        *self.stood.lock().unwrap() = (mine.cloned(), view);
         // The window goes by the page in it, with the browser's name after it.
         let title = page_now.tabs.get(page_now.tab).map(|t| t.1.clone()).filter(|t| !t.is_empty()).unwrap_or(title);
         *self.last.lock().unwrap() = nodes;
@@ -722,6 +750,49 @@ impl Desktop {
             .filter(|s| s.0 >= 45.0)
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|s| s.1.clone())
+    }
+
+    /// A control of the last description where it is now: the page may have moved under it since. None if it is gone or out of view,
+    /// or its window is not where it stood.
+    pub async fn now(&self, mut n: Node, windows: &[Value]) -> Option<Node> {
+        let (was, view) = self.stood.lock().unwrap().clone();
+        if was.is_some_and(|was| !windows.iter().any(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k]))) {
+            return None;
+        }
+        let Some(area) = n.area else { return Some(n) };
+        if self.state(&n.at).await >> SHOWING & 1 == 0 {
+            return None;
+        }
+        let raw = self.still(&n.at, AT_REST).await.filter(|b| b.2 > 0)?;
+        let now = moved(area, n.raw, raw, n.scale);
+        (n.area, n.raw) = (Some(now), raw);
+        // Partly out of the page, a click there would land on what is around it.
+        n.web &= view.is_none_or(|v| within(v, now));
+        Some(n)
+    }
+
+    /// Whether the control that went by this number is no more.
+    pub async fn gone(&self, on: &str) -> bool {
+        let Some(at) = self.numbered_ref(on) else { return false };
+        !self.alive(&at).await
+    }
+
+    fn numbered_ref(&self, on: &str) -> Option<Ref> {
+        numbered(on).and_then(|id| self.ids.lock().unwrap().0.iter().find(|i| *i.1 == id).map(|i| i.0.clone()))
+    }
+
+    /// Its box once it has stayed where it is for `quiet`; not waited for longer than a second and a half.
+    async fn still(&self, at: &Ref, quiet: Duration) -> Option<(i32, i32, i32, i32)> {
+        let end = Instant::now() + Duration::from_millis(1500);
+        let (mut was, mut since) = (self.extents(at.clone()).await?, Instant::now());
+        while since.elapsed() < quiet && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let now = self.extents(at.clone()).await?;
+            if now != was {
+                (was, since) = (now, Instant::now());
+            }
+        }
+        Some(was)
     }
 
     /// The same among the plain words, which can only be pressed where they are.
@@ -772,7 +843,7 @@ impl Desktop {
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.last.lock().unwrap().iter().filter(|n| n.name.len() < 40 && !n.rim).map(|n| n.name.clone()).collect()
+        self.last.lock().unwrap().iter().filter(|n| !n.name.is_empty() && n.name.len() < 40 && !n.rim).map(|n| n.name.clone()).collect()
     }
 
     /// Whether the window last looked at holds a page, a browser's or an app's.
@@ -809,7 +880,7 @@ impl Desktop {
 
     /// Brings what is somewhere else on the page into view. True if there is such a thing.
     pub async fn reach(&self, on: &str) -> bool {
-        let known = numbered(on).and_then(|id| self.ids.lock().unwrap().0.iter().find(|i| *i.1 == id).map(|i| i.0.clone()));
+        let known = self.numbered_ref(on);
         let Some(page) = self.page.lock().unwrap().at.clone() else { return false };
         let mut found = known;
         for roles in [&CONTROLS[..], &WORDS[..]] {
@@ -834,6 +905,7 @@ impl Desktop {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        self.still(&at, SCROLLED).await;
         true
     }
 
@@ -846,20 +918,42 @@ impl Desktop {
         let boxes = self.each(&all[..all.len().min(400)], |at| self.extents(at.clone())).await;
         let mid = (view.0 + view.2 / 2, view.1 + view.3 / 2);
         let far = |b: &(i32, i32, i32, i32)| (b.0 + b.2 / 2 - mid.0).abs() + (b.1 + b.3 / 2 - mid.1).abs();
-        let (at, b) = all.iter().zip(boxes).filter_map(|(at, b)| Some((at, b.filter(|b| b.3 > 0 && b.3 < view.3 / 2)?))).min_by_key(|x| far(&x.1))?;
-        let to = b.1 - (by * view.3 as f64).round() as i32;
-        const WINDOW: u32 = 1;
-        if !self.call::<_, bool>(at, "org.a11y.atspi.Component", "ScrollToPoint", &(WINDOW, b.0, to)).await.unwrap_or(false) {
-            return None;
-        }
-        let end = Instant::now() + Duration::from_millis(300);
-        loop {
-            let now = self.extents(at.clone()).await?;
-            if now.1 != b.1 || Instant::now() > end {
-                return Some((b.1 - now.1) as f64 / view.3 as f64);
+        let mut near: Vec<_> = all.iter().zip(boxes).filter_map(|(at, b)| Some((at, b.filter(|b| b.3 > 0 && b.3 < view.3 / 2)?))).collect();
+        near.sort_by_key(|x| far(&x.1));
+        // The nearest may be on a bar or a panel that stays where it is, so some that are well apart from each other.
+        let mut some: Vec<(&Ref, Extents)> = vec![];
+        for (at, b) in near {
+            if some.len() < 4 && some.iter().all(|(_, s)| (s.0 - b.0).abs() > view.2 / 8 || (s.1 - b.1).abs() > view.3 / 8) {
+                some.push((at, b));
             }
-            tokio::time::sleep(Duration::from_millis(8)).await;
         }
+        const WINDOW: u32 = 1;
+        let mut asked = false;
+        for (n, (at, b)) in some.iter().enumerate() {
+            let to = b.1 - (by * view.3 as f64).round() as i32;
+            if !self.call::<_, bool>(at, "org.a11y.atspi.Component", "ScrollToPoint", &(WINDOW, b.0, to)).await.unwrap_or(false) {
+                continue;
+            }
+            asked = true;
+            let end = Instant::now() + Duration::from_millis(if n == 0 { 300 } else { 150 });
+            loop {
+                // Any of them: one that sticks can scroll the page and stay.
+                let now = join_all(some.iter().map(|(at, _)| self.extents((*at).clone()))).await;
+                let most = some.iter().zip(now).filter_map(|((at, b), now)| Some((*at, b.1, now?.1))).max_by_key(|m| (m.1 - m.2).abs());
+                if let Some((moved, was, mut is)) = most.filter(|m| (m.1 - m.2).abs() > view.3 / 100) {
+                    // Where it was sent is where it stops; short of that it may still be on its way.
+                    if moved != *at || (is - to).abs() > 2 {
+                        is = self.still(moved, SCROLLED).await?.1;
+                    }
+                    return Some((was - is) as f64 / view.3 as f64);
+                }
+                if Instant::now() > end {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        }
+        asked.then_some(0.0)
     }
 
     /// All the text of the page, in its order, also what is out of view.
@@ -980,8 +1074,20 @@ fn number(ids: &mut (HashMap<Ref, u32>, u32), at: &Ref) -> u32 {
 }
 
 /// `d12`
-fn numbered(on: &str) -> Option<u32> {
+pub fn numbered(on: &str) -> Option<u32> {
     on.strip_prefix('d')?.parse().ok()
+}
+
+/// Where a box of ours is now that the app tells `now` for what it told `was` for.
+fn moved(area: [f64; 4], was: (i32, i32, i32, i32), now: (i32, i32, i32, i32), scale: f64) -> [f64; 4] {
+    let [x, y, w, h] = area;
+    let by = |a: i32, b: i32| (b - a) as f64 / scale;
+    [x + by(was.0, now.0), y + by(was.1, now.1), w + by(was.2, now.2), h + by(was.3, now.3)]
+}
+
+/// Whether the middle of a box is in the view.
+fn within(view: [f64; 4], a: [f64; 4]) -> bool {
+    (view[0]..view[0] + view[2]).contains(&(a[0] + a[2] / 2.0)) && (view[1]..view[1] + view[3]).contains(&(a[1] + a[3] / 2.0))
 }
 
 fn state(states: u64) -> Vec<&'static str> {
@@ -1012,4 +1118,17 @@ fn clip(s: &str, n: usize) -> String {
     let s = s.replace(|c| ('\u{e000}'..='\u{f8ff}').contains(&c), " ");
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() > n { s.chars().take(n - 1).chain(['…']).collect() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_box_moves_as_the_app_says_in_our_pixels() {
+        // On a screen at 125 %, where a browser counts in the screen's own pixels.
+        let now = moved([100.0, 200.0, 80.0, 24.0], (125, 250, 100, 30), (125, 200, 100, 30), 1.25);
+        assert_eq!(now, [100.0, 160.0, 80.0, 24.0]);
+        assert!(within([0.0, 100.0, 800.0, 600.0], now) && !within([0.0, 100.0, 800.0, 600.0], moved(now, (0, 0, 1, 1), (0, -200, 1, 1), 1.0)));
+        assert_eq!((numbered("d12"), numbered("download"), numbered("12")), (Some(12), None, None));
+    }
 }

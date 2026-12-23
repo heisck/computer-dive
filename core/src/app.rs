@@ -161,6 +161,13 @@ pub enum Out {
     Image(String, Vec<u8>),
 }
 
+/// The line of a control without the word that it has the keyboard.
+fn bare(line: &str) -> String {
+    let Some((l, st)) = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) else { return line.into() };
+    let left: Vec<&str> = st.split(", ").filter(|s| *s != "focused").collect();
+    if left.len() == st.split(", ").count() { line.into() } else if left.is_empty() { l.into() } else { format!("{l} ({})", left.join(", ")) }
+}
+
 fn s<'a>(a: &'a Value, k: &str) -> &'a str {
     a[k].as_str().unwrap_or("")
 }
@@ -950,7 +957,7 @@ impl App {
                 }
                 let end = Instant::now() + Duration::from_millis(wait);
                 if self.here().await == Place::Desk {
-                    while self.desk_text(q).await.is_none() && !self.on_page(q).await.is_some_and(|t| matching::norm(&t).contains(&matching::norm(q))) {
+                    while !self.desk_has(q).await {
                         if Instant::now() > end {
                             bail!("\"{q}\" did not appear");
                         }
@@ -967,7 +974,11 @@ impl App {
                 let q = if text.is_empty() { &target } else { text };
                 if self.here().await == Place::Desk {
                     // A page is read whole, whatever of it is in view.
-                    let t = match self.on_page(q).await.or(self.desk_text(q).await) {
+                    let seen = match self.looked().await {
+                        Some(a) => Self::on_page(a, q).await.or_else(|| Some(a.read(q)).filter(|t| !t.is_empty())),
+                        None => None,
+                    };
+                    let t = match seen {
                         Some(t) => t,
                         // What was asked about is often on the page they came from.
                         None => {
@@ -1427,21 +1438,25 @@ impl App {
         Ok(format!("clicked {} \"{name}\"{many}{now}", s(&v, "role")))
     }
 
-    /// What the app in use says about `q`.
-    async fn desk_text(&self, q: &str) -> Option<String> {
+    /// The window in use, looked at once. None if it can't be read.
+    async fn looked(&self) -> Option<&a11y::Desktop> {
         let a = self.a11y.as_ref()?;
         a.look(&self.others().await, None).await.ok()?;
-        Some(a.read(q)).filter(|t| !t.is_empty())
+        Some(a)
     }
 
-    /// What the page in the window in use says about `q`, also where it isn't in view; all of it without a `q`. None if there is no page, or nothing.
-    async fn on_page(&self, q: &str) -> Option<String> {
-        let a = self.a11y.as_ref()?;
-        a.look(&self.others().await, None).await.ok()?;
+    /// What the page in the window last looked at says about `q`, also where it isn't in view; all of it without a `q`. None if there is no page, or nothing.
+    async fn on_page(a: &a11y::Desktop, q: &str) -> Option<String> {
         if !a.paged() {
             return None;
         }
         Some(matching::pick(&a.whole().await?, q)).filter(|t| !t.is_empty())
+    }
+
+    /// Whether the window in use says `q`: what shows first, and only where that doesn't, the whole of its page.
+    async fn desk_has(&self, q: &str) -> bool {
+        let Some(a) = self.looked().await else { return false };
+        !a.read(q).is_empty() || Self::on_page(a, q).await.is_some_and(|t| matching::norm(&t).contains(&matching::norm(q)))
     }
 
     /// Clicks every control of that name in the window in use, down to the end of its page.
@@ -1503,8 +1518,10 @@ impl App {
     async fn desk_node(&self, on: &str, wait: u64) -> Result<a11y::Node> {
         let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
         let end = Instant::now() + Duration::from_millis(wait);
-        if on.starts_with('d')
+        // By its number it is at hand from an earlier look, but may have moved since. Else, or if it has, it is looked for afresh.
+        if a11y::numbered(on).is_some()
             && let Some(n) = a.find(on)
+            && let Some(n) = a.now(n, &self.others().await).await
         {
             return Ok(n);
         }
@@ -1514,6 +1531,9 @@ impl App {
             let seen = a.look(&w, None).await;
             if let Some(n) = a.find(on).or_else(|| a.find_words(on)) {
                 return Ok(n);
+            }
+            if a.gone(on).await {
+                bail!("{on} is no longer there; look again");
             }
             // Elsewhere on the page, perhaps.
             if a.paged() && tried.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
@@ -1834,15 +1854,17 @@ impl App {
     async fn scroll(&self, on: &str, to: Option<&str>, by: f64) -> Result<String> {
         if self.here().await == Place::Desk {
             let d = self.desk.as_ref().unwrap();
-            if let Some(a) = &self.a11y {
-                a.look(&self.others().await, None).await?;
-                let words = to.filter(|t| !["top", "bottom"].contains(&t.to_lowercase().as_str())).or(Some(on).filter(|o| !o.is_empty() && self.point(o).is_none()));
+            let words = to.filter(|t| !["top", "bottom"].contains(&t.to_lowercase().as_str())).or(Some(on).filter(|o| !o.is_empty() && self.point(o).is_none()));
+            // Where the window can't be read the wheel and the keys still do.
+            if let Some(a) = self.looked().await {
                 if let Some(w) = words {
                     return if a.reach(w).await { Ok(format!("\"{w}\" is in view")) } else { bail!("nothing called \"{w}\" to scroll to in this window") };
                 }
                 if to.is_none() && a.paged() && let Some(went) = a.turn(by).await {
                     return Ok(if went.abs() < 0.01 { format!("already at the {}, nothing moved", if by > 0.0 { "end" } else { "top" }) } else { format!("scrolled {went:.1} screens") });
                 }
+            } else if let Some(w) = words {
+                bail!("this window can't be read, so there's no scrolling to \"{w}\" in it; scroll by screens and go by the picture");
             }
             let _h = self.hands.lock().await;
             match to {
@@ -1967,9 +1989,13 @@ impl App {
             let l = a.look(&self.windows().await, Some(w)).await?;
             return Ok(self.delta(who, &format!("{} — {} [behind; pressing and filling its controls by number leaves it there]", l.app, l.title), l.text, full, max));
         }
-        self.unseen.store(false, Ordering::Relaxed);
-        self.blind.store(false, Ordering::Relaxed);
-        let said = self.browser_ready().map(|b| b.said()).unwrap_or_default();
+        // The hub looks for itself, also in the middle of a long program: what the model is still to be told stays for the model.
+        let aside = who == "hub";
+        if !aside {
+            self.unseen.store(false, Ordering::Relaxed);
+            self.blind.store(false, Ordering::Relaxed);
+        }
+        let said = self.browser_ready().map(|b| if aside { b.saying() } else { b.said() }).unwrap_or_default();
         let desk = seen.is_some() || self.here().await == Place::Desk;
         if desk {
             let a = self.a11y.as_ref().unwrap();
@@ -1983,7 +2009,9 @@ impl App {
                     b.named().await;
                 }
                 let behind = self.browser_ready().and_then(|b| b.active().ok()).filter(|t| t.url != "about:blank").map(|t| format!(" [your own browser is behind it, on \"{}\"]", t.title)).unwrap_or_default();
-                self.blind.store(l.mute || l.text.len() < 5, Ordering::Relaxed);
+                if !aside {
+                    self.blind.store(l.mute || l.text.len() < 5, Ordering::Relaxed);
+                }
                 if l.text.len() > 1 {
                     let mut head = format!("{} — {}", l.app, l.title);
                     let p = &l.page;
@@ -2003,20 +2031,23 @@ impl App {
             // Never another window's text in its place.
             if let Some(f) = w.iter().find(|w| w["focused"] == true) {
                 self.names.lock().unwrap().clear();
-                self.blind.store(true, Ordering::Relaxed);
+                if !aside {
+                    self.blind.store(true, Ordering::Relaxed);
+                }
                 return Ok(format!("{} — {}\n(This window can't be read as text: go by the picture, click places, use the keyboard.)", s(f, "app"), s(f, "title")));
             }
         }
         let Some(b) = self.browser_ready() else { return Ok("Nothing is open yet.".into()) };
         b.ready(Duration::from_secs(4)).await;
-        let v = b.eval(&format!("__dive.look({{max:{max}}})")).await?;
+        let v = b.eval(&format!("__dive.look({{max:{max},aside:{aside}}})")).await?;
         let read = |v: &Value| v["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
         let mut lines = read(&v);
         let mut max = max;
         if v["frames"].as_u64().unwrap_or(0) > 0 {
             let (w, h) = (v["w"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(0.0));
             let frames = b.frames(w, h, false).await;
-            for r in futures_util::future::join_all(frames.iter().map(|f| b.eval_frame(f, w, h, "__dive.look({max:40})"))).await.into_iter().flatten() {
+            let inside = format!("__dive.look({{max:40,aside:{aside}}})");
+            for r in futures_util::future::join_all(frames.iter().map(|f| b.eval_frame(f, w, h, &inside))).await.into_iter().flatten() {
                 let inside = read(&r);
                 if !inside.is_empty() {
                     lines.push(format!("[in a frame from {}]", gate::host(s(&r, "url"))));
@@ -2048,15 +2079,21 @@ impl App {
     fn delta(&self, who: &str, head: &str, lines: Vec<String>, full: bool, max: usize) -> String {
         let key = head.split(" [").next().unwrap_or(head).to_string();
         let old = self.scenes.lock().unwrap().insert(who.into(), (key.clone(), lines.clone()));
-        self.news.store(lines.len(), Ordering::Relaxed);
+        let news = |n: usize| if who != "hub" { self.news.store(n, Ordering::Relaxed) };
+        news(lines.len());
         if !full
             && let Some((k, o)) = old
             && k == key
         {
-            let (was, now): (HashSet<&String>, HashSet<&String>) = (o.iter().collect(), lines.iter().collect());
-            let add: Vec<String> = lines.iter().filter(|l| !was.contains(l)).map(|l| format!("+ {l}")).collect();
-            let gone: Vec<String> = o.iter().filter(|l| !now.contains(l)).map(|l| format!("gone {}", l.split('"').next().unwrap_or(l).trim())).collect();
-            self.news.store(add.len() + gone.len(), Ordering::Relaxed);
+            // The keyboard going from one thing to another is one piece of news, not four.
+            let (was, now): (HashSet<String>, HashSet<String>) = (o.iter().map(|l| bare(l)).collect(), lines.iter().map(|l| bare(l)).collect());
+            let mut add: Vec<String> = lines.iter().filter(|l| !was.contains(&bare(l))).map(|l| format!("+ {l}")).collect();
+            let gone: Vec<String> = o.iter().filter(|l| !now.contains(&bare(l))).map(|l| format!("gone {}", l.split('"').next().unwrap_or(l).trim())).collect();
+            news(add.len() + gone.len());
+            let keys = |all: &[String]| all.iter().find(|l| bare(l) != **l).map(|l| bare(l));
+            if let Some(k) = keys(&lines).filter(|k| Some(k) != keys(&o).as_ref() && was.contains(k)) {
+                add.push(format!("focused now: {k}"));
+            }
             if add.is_empty() && gone.is_empty() {
                 return format!("{head}\nnothing changed");
             }
@@ -2099,7 +2136,7 @@ impl App {
             let (seen, picture) = tokio::join!(self.read_front(a), picture);
             crate::debug(&format!("outcome: rest {} ms ({calm}, {:.4} different, moved {} ms ago, done {} ms ago), look {} ms", (began - t).as_millis(), m.far, (began - m.since).as_millis(), (began - self.over()).as_millis(), began.elapsed().as_millis()));
             // It moved on while it was being read: what was read may be half of the one and half of the other.
-            if calm && v.now().since > began && Instant::now() < end {
+            if calm && v.now().faint > began && Instant::now() < end {
                 continue;
             }
             return (self.describe(who, false, max, None, Some(seen)).await, picture);
@@ -2108,7 +2145,7 @@ impl App {
 
     /// Whether the text of the last look says next to nothing of what has changed on the screen since the model last saw a picture of it.
     pub fn untold(&self) -> bool {
-        if !self.sharp.load(Ordering::Relaxed) || self.news.load(Ordering::Relaxed) > 4 {
+        if !self.sharp.load(Ordering::Relaxed) || self.news.load(Ordering::Relaxed) > 1 {
             return false;
         }
         let ours = self.avoid();
@@ -2693,6 +2730,13 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_is_told_apart_from_the_rest_of_a_line() {
+        assert_eq!(super::bare("d3 button \"Save (all)\" (on, focused)"), "d3 button \"Save (all)\" (on)");
+        assert_eq!(super::bare("4 textbox \"To\" = \"me (you)\" (focused)"), "4 textbox \"To\" = \"me (you)\"");
+        assert_eq!(super::bare("- what they focused (focused on)"), "- what they focused (focused on)");
+    }
 
     #[test]
     fn an_apps_windows_may_go_by_a_longer_name() {

@@ -2,6 +2,8 @@
 use crate::{desk::Desk, matching};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Runs a system tool. `DIVE_DRY=1` only says what would run, so tests never touch the real Wi-Fi or Bluetooth.
@@ -28,36 +30,64 @@ fn clock(t: &str) -> Option<f64> {
     t.trim().trim_end_matches('s').split(':').try_fold(0.0, |all, part| part.parse::<f64>().ok().map(|p| all * 60.0 + p))
 }
 
+/// What a player is asked is answered in this time, or it has stopped answering.
+async fn soon<T, E: Into<anyhow::Error>>(f: impl Future<Output = std::result::Result<T, E>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_millis(1000), f).await.map_err(|_| anyhow!("the player does not answer"))?.map_err(Into::into)
+}
+
+/// The level each player had when it was muted, to go back to.
+static MUTED: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
+
+/// What unmuting goes back to: what was remembered, else what it is at, else all the way.
+fn unmuted(was: Option<f64>, now: f64) -> f64 {
+    was.filter(|v| *v > 0.0).unwrap_or(if now > 0.0 { now } else { 1.0 })
+}
+
 /// Works whatever plays on this computer through the controls (MPRIS) that players and browsers give the desktop.
 pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String> {
     const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
     const AT: &str = "/org/mpris/MediaPlayer2";
-    let names = zbus::fdo::DBusProxy::new(bus).await?.list_names().await?;
-    let mut all = vec![];
-    for n in names.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
-        let p = zbus::Proxy::new(bus, n.to_string(), AT, PLAYER).await?;
-        let state = p.get_property::<String>("PlaybackStatus").await.unwrap_or_default();
-        all.push((["Playing", "Paused"].iter().position(|s| *s == state).unwrap_or(2), p));
-    }
+    let names = soon(async { zbus::fdo::DBusProxy::new(bus).await?.list_names().await.map_err(zbus::Error::from) }).await?;
+    // All at once, so that one that hangs holds up none of the others. Its properties are asked for each time: a kept
+    // Position would be that of the first look, since players don't say when it moves.
+    let all = futures_util::future::join_all(names.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")).map(|n| async move {
+        let p: zbus::Proxy = zbus::proxy::Builder::new(bus).destination(n.to_string()).path(AT).interface(PLAYER).cache_properties(zbus::proxy::CacheProperties::No).build().await?;
+        let state = soon(p.get_property::<String>("PlaybackStatus")).await;
+        anyhow::Ok((state, p))
+    }))
+    .await;
+    let mut silent = false;
+    let mut all: Vec<_> = all
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter_map(|(state, p)| {
+            silent |= state.as_ref().is_err_and(|e| e.to_string().ends_with("does not answer"));
+            let state = state.ok()?;
+            Some((["Playing", "Paused"].iter().position(|s| *s == state).unwrap_or(2), p))
+        })
+        .collect();
     all.sort_by_key(|p| p.0);
     let Some((_, p)) = all.into_iter().next() else {
+        if silent {
+            bail!("what plays does not answer, so it can't be worked from outside; use its own buttons");
+        }
         bail!("nothing that plays can be controlled yet: a page only says so once its video has started; click its play button");
     };
-    let meta = p.get_property::<std::collections::HashMap<String, zbus::OwnedVariant>>("Metadata").await.unwrap_or_default();
+    let meta = soon(p.get_property::<HashMap<String, zbus::OwnedVariant>>("Metadata")).await.unwrap_or_default();
     let title = meta.get("xesam:title").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
     let long = meta.get("mpris:length").and_then(|v| v.downcast_ref::<i64>().ok().or_else(|| v.downcast_ref::<u64>().ok().map(|n| n as i64))).unwrap_or(0) as f64 / 1e6;
-    let at = async || p.get_property::<i64>("Position").await.unwrap_or(0) as f64 / 1e6;
-    let state = async || p.get_property::<String>("PlaybackStatus").await.unwrap_or_default();
+    let at = async || soon(p.get_property::<i64>("Position")).await.unwrap_or(0) as f64 / 1e6;
+    let state = async || soon(p.get_property::<String>("PlaybackStatus")).await.unwrap_or_default();
     let (was, from) = (state().await, at().await);
     let want = match op {
-        "play" | "resume" => { p.call_method("Play", &()).await?; Some("Playing") }
-        "pause" | "stop" => { p.call_method("Pause", &()).await?; Some("Paused") }
-        "toggle" => { p.call_method("PlayPause", &()).await?; Some(if was == "Playing" { "Paused" } else { "Playing" }) }
+        "play" | "resume" => { soon(p.call_method("Play", &())).await?; Some("Playing") }
+        "pause" | "stop" => { soon(p.call_method("Pause", &())).await?; Some("Paused") }
+        "toggle" => { soon(p.call_method("PlayPause", &())).await?; Some(if was == "Playing" { "Paused" } else { "Playing" }) }
         "next" | "previous" => {
-            if !p.get_property::<bool>(if op == "next" { "CanGoNext" } else { "CanGoPrevious" }).await.unwrap_or(false) {
+            if !soon(p.get_property::<bool>(if op == "next" { "CanGoNext" } else { "CanGoPrevious" })).await.unwrap_or(false) {
                 bail!("\"{title}\" has no {op} one to go to here");
             }
-            p.call_method(if op == "next" { "Next" } else { "Previous" }, &()).await?;
+            soon(p.call_method(if op == "next" { "Next" } else { "Previous" }, &())).await?;
             None
         }
         "seek" => {
@@ -72,7 +102,7 @@ pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String>
             } else {
                 clock(to).ok_or_else(|| anyhow!("seek takes '1:20', '+10', '-10' or '50%', not \"{to}\""))?
             }.max(0.0);
-            p.call_method("Seek", &(((goal - from) * 1e6) as i64)).await?;
+            soon(p.call_method("Seek", &(((goal - from) * 1e6) as i64))).await?;
             let end = Instant::now() + Duration::from_millis(900);
             while (at().await - goal).abs() > 3.0 {
                 if Instant::now() > end { bail!("\"{title}\" stayed at {from:.0}s; it can't be moved this way, so use its own slider or keys") }
@@ -81,14 +111,25 @@ pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String>
             None
         }
         "volume" | "mute" | "unmute" => {
-            let v = match op { "mute" => 0.0, "unmute" => 1.0, _ => to.trim().trim_end_matches('%').parse::<f64>().map_err(|_| anyhow!("volume takes 0 to 100"))? / 100.0 };
-            p.set_property("Volume", v.clamp(0.0, 1.0)).await.map_err(|_| anyhow!("\"{title}\" doesn't let its volume be set from outside; system('volume', …) sets the computer's"))?;
+            let player = p.destination().to_string();
+            let now = soon(p.get_property::<f64>("Volume")).await.unwrap_or(0.0);
+            let v = match op {
+                "mute" => {
+                    if now > 0.0 {
+                        MUTED.lock().unwrap().get_or_insert_default().insert(player, now);
+                    }
+                    0.0
+                }
+                "unmute" => unmuted(MUTED.lock().unwrap().get_or_insert_default().remove(&player), now),
+                _ => to.trim().trim_end_matches('%').parse::<f64>().map_err(|_| anyhow!("volume takes 0 to 100"))? / 100.0,
+            };
+            soon(p.set_property("Volume", v.clamp(0.0, 1.0))).await.map_err(|_| anyhow!("\"{title}\" doesn't let its volume be set from outside; system('volume', …) sets the computer's"))?;
             None
         }
         "rate" => {
             let v = to.trim().trim_end_matches('x').parse::<f64>().map_err(|_| anyhow!("rate takes a number such as 1.5"))?;
-            p.set_property("Rate", v).await.map_err(|_| anyhow!("\"{title}\" doesn't let its speed be set from outside; use its own menu"))?;
-            if p.get_property::<f64>("Rate").await.is_ok_and(|r| (r - v).abs() > 0.01) { bail!("the speed of \"{title}\" can't be set from outside; use its own menu") }
+            soon(p.set_property("Rate", v)).await.map_err(|_| anyhow!("\"{title}\" doesn't let its speed be set from outside; use its own menu"))?;
+            if soon(p.get_property::<f64>("Rate")).await.is_ok_and(|r| (r - v).abs() > 0.01) { bail!("the speed of \"{title}\" can't be set from outside; use its own menu") }
             None
         }
         _ => bail!("media has play, pause, toggle, next, previous, seek, volume, mute, unmute and rate here, not \"{op}\""),
@@ -326,5 +367,12 @@ mod tests {
         assert_eq!(super::panel("bluetooth settings"), Some("bluetooth"));
         assert_eq!(super::panel("wallpaper"), Some("background"));
         assert_eq!(super::panel("lunch"), None);
+    }
+
+    #[test]
+    fn unmuting_goes_back_to_the_level_there_was() {
+        assert_eq!(super::unmuted(Some(0.3), 0.0), 0.3);
+        assert_eq!(super::unmuted(None, 0.6), 0.6);
+        assert_eq!(super::unmuted(None, 0.0), 1.0);
     }
 }
