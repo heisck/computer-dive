@@ -350,6 +350,29 @@ Before it saw the whole screen at the end of a job, the lookout once took a fini
 Five or more of the seven are one conversation with another person about making images, which in words looks just like a request. First word to first action, as text
 without sound, 5 sentences: 5.5 s when it begins during the sentence, 7.8 s when it doesn't.
 
+## 18. Footprint (2026-12-23, `bench/footprint.py`, i5-1335U shared with other work, load 5 to 13)
+
+Before and after run back to back, twice; both figures of each are given. The bead is the web process and `dive_ui.py` together.
+
+| What | Before | After |
+|---|---|---|
+| Quiet room: bead CPU | 2.4, 2.1 % | 0.1, 0.0 % |
+| Quiet room: core CPU | 0.3, 0.2 % | 0.0, 0.0 % |
+| Quiet room: wake-ups a second, all processes | 592, 569 | 426, 359 |
+| After speech: bead CPU | 2.6, 2.5 % | 0.4, 0.2 % |
+| After speech: screen capture, 1280×800 | 16.7, 14.4 % | 12.5, 9.1 % |
+
+Screen capture with the whole 1920×1080 screen changing: 31.7, 34.7, 33.2 % of a core before and 16.3, 15.3, 16.0 % after (load about 10);
+private memory 24 → 17 MB. While somebody talks, no difference beyond the spread. `smooth.py`: 59.6 pictures a second working, listening and flying.
+
+No memory to speak of was saved. The voice process holds about 800 MB of its own: 630 MB the model (600 M encoder weights, a byte each, in fermion's
+own buffers), 130 MB torch, the rest Python, numpy and the VAD. Nothing is held twice and load buffers are already handed back.
+No gain from: `malloc_trim` (8 to 20 MB after a decode, taken again by the next), `MALLOC_ARENA_MAX` and the trim thresholds, ONNX's arena off.
+fermion's other CPU paths take more (tried on Colab, two cores: 985 to 2,700 MB against 785) and hear differently or slower.
+The core grows from 10 to about 50 MB once the screen has been looked at: freed screen copies that glibc keeps. Holding its mmap threshold
+gives back 32 MB but makes a fresh 1920×1080 copy 4.5 to 6 ms instead of 0.5, so it is not done.
+PSS leaves out swapped memory, so on a full machine these figures can look smaller than they are.
+
 ## Not measured yet
 
 Real-voice WER and latency; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
