@@ -98,7 +98,8 @@ impl Watch {
         let (f, mut seq) = (Arc::downgrade(f), f.seq.clone());
         let task = tokio::spawn(async move {
             let (mut px, mut last, mut close) = (vec![], before.clone(), before.clone());
-            loop {
+            // Looking costs a little of the processor, and what comes much later isn't from this action.
+            while began.elapsed() < Duration::from_secs(30) {
                 seq.mark_unchanged();
                 {
                     let Some(f) = f.upgrade() else { return };

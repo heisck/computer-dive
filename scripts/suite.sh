@@ -11,7 +11,7 @@ mkdir -p tests/logs
 # A screen like many laptops have: 1920×1080 shown at 125%.
 big="SCALE=1.25 SIZE=1920x1080"
 quick=("tests/people.py stand" "tests/people.py stand2" "tests/people.py free" tests/{place,sharing,live,this,acts,reflex,desk_control,apps,instant,together,sound,frames,learn,paste,openai,snap,first_click,front,kept,coaching,holding,opening,early}.py "tests/theirs.py "{chrome,firefox}
-  "$big tests/chain.py "{firefox,chrome} "$big tests/browsers.py "{firefox,chrome-read} "$big tests/scale.py")
+  "$big tests/chain.py "{firefox,chrome} "$big tests/browsers.py "{firefox,chrome-read} "$big tests/sight.py "{firefox,chrome-read,own} "$big tests/scale.py")
 ai=("$big tests/speed.py "{boards,threads,cards,moles}" firefox" "tests/noise.py "{family,video,scraps} "tests/noise.py "{family,video}" --audio" "tests/people.py hostile" "tests/people.py live"{1..11} "tests/learning.py "{form,game,wish} "tests/listen.py sonnet "{1,2,4} tests/play.py tests/over_video.py "tests/hops.py "{studio,shops,desk}" $RANDOM")
 case "${1:-}" in "") set -- "${quick[@]}" ;; ai) set -- "${ai[@]}" ;; esac
 # A copy, so that a build meanwhile changes nothing for the tests.
