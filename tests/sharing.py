@@ -1,5 +1,5 @@
 """GNOME's "Stop Screen Sharing" button: not lit up for us, still there for others, and pressing it doesn't leave us with dead hands.
-The user's hand on the mouse makes us wait only where we need the pointer itself. sharing.py        no AI needed"""
+The user's hand on the mouse never makes us wait: we have a pointer of our own, as far as apps can tell. sharing.py        no AI needed"""
 from lib import *
 import threading
 from PIL import Image
@@ -32,7 +32,7 @@ def pause(hand):
     out = []; h = threading.Thread(target=lambda: out.append(c.ask({"t": "go", "code": "let at = Date.now(), long = 0; for (let i = 0; i < 40; i++) { hover(`${300 + i * 5},500`); wait(20); const t = Date.now(); if (i) long = Math.max(long, t - at); at = t } log(`longest ${long} ms`)"})[0]["r"])); h.start(); d.pump(.5)
     for i in range(12 if hand else 0): d.move(400 + 9 * i, 400); d.pump(.02)
     h.join(30); return int(out[0].split("longest ")[1].split()[0])
-pause(False); alone, both = pause(False), pause(True); check("where it does need the pointer, a hand on the mouse makes it wait", both > 1200 > alone, f"longest pause {alone} ms, {both} ms with the hand")
+pause(False); alone, both = pause(False), pause(True); check("nor does pointing at things wait for a hand on the mouse", max(alone, both) < 1200, f"longest pause {alone} ms, {both} ms with the hand")
 c.close(); time.sleep(.5)
 subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", "[]"]); time.sleep(1)
 c = start(); at = lit(c, "without"); check("without the extension it is lit", at is not None, at)

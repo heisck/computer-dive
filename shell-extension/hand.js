@@ -60,6 +60,8 @@ export class Hand {
     _stray = [];
     /** The button that we press. */
     _ours = 0;
+    /** How many presses of it are still to come by. */
+    _due = 0;
     _grabbed = 0;
     /** @type {any} */
     _grab = null;
@@ -157,7 +159,9 @@ export class Hand {
      * There, `what`, and back, all in one go. Comes with a copy of the motion that led there, once GNOME has been through all of it.
      * @param {number} x @param {number} y @param {() => void} [what] @returns {Promise<any>}
      */
-    _go(x, y, what) {
+    async _go(x, y, what) {
+        if (this._theirs())
+            return null;
         const from = this._at();
         const over = new Promise(done => (this._trip = {to: [x, y], from, there: null, done}));
         this._watching();
@@ -171,8 +175,11 @@ export class Hand {
         this._device.notify_relative_motion(now(), dx, dy);
         what?.();
         this._device.notify_relative_motion(now(), -dx, -dy);
-        const late = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LOST_MS, () => (this._arrived(), GLib.SOURCE_REMOVE));
-        return over.finally(() => GLib.source_remove(late));
+        let late = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LOST_MS, () => (late = 0, this._arrived(), GLib.SOURCE_REMOVE));
+        const there = await over;
+        if (late)
+            GLib.source_remove(late);
+        return there;
     }
 
     _arrived() {
@@ -262,8 +269,19 @@ export class Hand {
                 this._stop();
         } else if (this._down || this._lifting || trip?.there) {
             // The pointer itself is with the agent, so this one has the wrong place.
-            if (type === SCROLL || button === this._ours)
+            if (type === SCROLL)
                 return;
+            if (button === this._ours) {
+                // Ours come first; one too many is the user's.
+                if (type === BUTTON_PRESS && this._due > 0)
+                    this._due--;
+                else if (type === BUTTON_PRESS)
+                    this._caught = true;
+                if (!this._caught)
+                    return;
+                if (type === BUTTON_RELEASE)
+                    this._caught = false;
+            }
             if (type === BUTTON_PRESS)
                 this._stray.push(button);
             this._stop();
@@ -323,6 +341,13 @@ export class Hand {
                 await sleep(5);
             }
         }
+        // Up to the very moment it is home the user may press again.
+        const caught = this._caught;
+        if (this._device)
+            this._back();
+        await sleep(5);
+        if (this._caught && !caught && !this._stray.includes(BUTTONS.left))
+            this._stray.push(BUTTONS.left);
         this._lifting = false;
         this._caught = false;
     }
@@ -351,13 +376,14 @@ export class Hand {
 
     /**
      * False: not now, the user is holding a button down.
-     * @param {number} x @param {number} y @param {number} ours @param {() => void} what
+     * @param {number} x @param {number} y @param {number} ours @param {number} presses how often `what` presses it @param {() => void} what
      */
-    async _there(x, y, ours, what) {
+    async _there(x, y, ours, presses, what) {
         if (!this._mayI())
             return false;
         this._busy = true;
         this._ours = ours;
+        this._due = presses;
         // Where it is staying already it goes on staying, and the click has all the time it needs.
         const stays = this._held && !this._down && Math.hypot(x - this._held[0], y - this._held[1]) < 1.5;
         const stay = stays ? 0 : this._stay(x, y);
@@ -365,7 +391,10 @@ export class Hand {
             this._drop();
         this._picture.keep();
         try {
-            const there = await this._go(x, y, what);
+            let went = false;
+            const there = await this._go(x, y, () => (went = true, what()));
+            if (!went)
+                return false;
             if (stay || stays)
                 this._pose(there);
             if (this._device && stay) {
@@ -383,7 +412,7 @@ export class Hand {
     /** @param {number} x @param {number} y @param {keyof typeof BUTTONS} button @param {number} count */
     tap(x, y, button, count) {
         const which = BUTTONS[button] ?? BUTTONS.left;
-        return this._there(x, y, which, () => {
+        return this._there(x, y, which, count, () => {
             for (let i = 0; i < count; i++) {
                 this._press(which, PRESSED);
                 this._press(which, RELEASED);
@@ -395,7 +424,7 @@ export class Hand {
     scroll(x, y, steps, across) {
         const {UP, DOWN, LEFT, RIGHT} = Clutter.ScrollDirection;
         const way = across ? steps < 0 ? LEFT : RIGHT : steps < 0 ? UP : DOWN;
-        return this._there(x, y, 0, () => {
+        return this._there(x, y, 0, 0, () => {
             for (let i = 0; i < Math.min(Math.abs(steps), 200); i++)
                 this._device.notify_discrete_scroll(now(), way, Clutter.ScrollSource.WHEEL);
         });
@@ -409,7 +438,8 @@ export class Hand {
         this._drop();
         const last = path[path.length - 1];
         try {
-            this._start(...path[0]);
+            if (!this._start(...path[0]))
+                return false;
             // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
             const start = now(), whole = DRAG_MS * 1000 * path.length / (path.length + 1);
             for (let i = 0; i < path.length - 1;) {
@@ -426,7 +456,7 @@ export class Hand {
                 await this._letUp(...last);
             }
         } finally {
-            if (this._device)
+            if (this._device && this._down)
                 this._back();
             // Before anything else of ours: what is pressed while our button is down is lost.
             await this._giveBack();
@@ -440,10 +470,16 @@ export class Hand {
         this._ours = BUTTONS.left;
         this._picture.keep();
         this._picture.stand();
+        if (this._theirs()) {
+            this._picture.back();
+            return false;
+        }
+        this._due = 1;
         this._down = true;
         this._watching();
         this._to(x, y);
         this._press(BUTTONS.left, PRESSED);
+        return true;
     }
 
     /**
@@ -513,16 +549,13 @@ export class Hand {
         if (down) {
             if (!this._mayI())
                 return false;
-            this._start(x, y);
-            return true;
+            return this._start(x, y);
         }
         this._busy = true;
         try {
             this._to(x, y);
             await this._letUp(x, y);
         } finally {
-            if (this._device)
-                this._back();
             await this._giveBack();
             this._busy = false;
         }
@@ -554,7 +587,12 @@ export class Hand {
 
     _mayI() {
         this.ready();
-        return !this._busy && (this._down || !(global.get_pointer()[2] & HELD));
+        return !this._busy && (this._down || !this._theirs());
+    }
+
+    /** The user is holding a button down. To be asked right before the pointer goes, or what they hold would go with it. */
+    _theirs() {
+        return !!(global.get_pointer()[2] & HELD);
     }
 
     destroy() {
