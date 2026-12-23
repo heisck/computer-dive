@@ -326,6 +326,30 @@ Our click by the extension: 0.07 to 0.1 ms, 100 of 100 arrived, the pointer was 
 
 Not measured: Edge (not installed here), a real monitor's own cursor layer, several monitors, other providers.
 
+## 16. Learning by doing (2026-12-23, `tests/{kept,learning,coaching}.py`, Sonnet 5.6 low, lookout Haiku 5.5, coach Sonnet 5.6 medium; one run each unless said)
+
+| What | First time | Next time, in a new session |
+|---|---|---|
+| A running game never seen before (20 s, then 25 s asked for) | 71.7 s, 2 runs | 38.9 s, 1 run, with the program it had kept |
+| A booking form with other words | 4.6 s | 3.8 s, in 2 steps both times: within the spread of single runs |
+| A kept program asked for in its own words, no model | | done in 84, 99, 341 and 737 ms (the last two on a busy machine) |
+
+The lookout, replayed on 4 real jobs from the session logs (10, 11, 22 and 59 programs): 8 to 58 calls a job, $0.0013 to $0.0052 for the whole job at list prices.
+A call takes about 1 to 1.5 s beside the work, the first of a job 1.2 to 6. It called `stuck` in 3, 1, 5 and 8 of them. Read by hand, most were right (typing into the wrong field
+over and over; probing a game board blindly), some came a step early. The coach is one call of 1,200 to 6,700 new tokens and up to 2,400 written, 6 to 17 s.
+Before it saw the whole screen at the end of a job, the lookout once took a finished booking for undone; whoever changes its text should check for that.
+
+## 17. Who is being spoken to (2026-12-23, 583 utterances of 3 real sessions labelled by hand afterwards, 265 of them held out and scored twice)
+
+| | Before | After |
+|---|---|---|
+| Meant for it, not taken | 50 of 218 | 13 of 218 |
+| Not meant for it, taken | 3 of 27 | 7 of 27 |
+| Verdict, median | 912 ms | 939 ms |
+
+Five or more of the seven are one conversation with another person about making images, which in words looks just like a request. First word to first action, as text
+without sound, 5 sentences: 5.5 s when it begins during the sentence, 7.8 s when it doesn't.
+
 ## Not measured yet
 
 Real-voice WER and latency; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;

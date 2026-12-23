@@ -7,8 +7,8 @@ from dive_text import make_word
 BLOCK = 320
 
 
-def run(script, speech, total_s, ducked=False, gate=None, doing=""):
-    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio."""
+def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=()):
+    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; cuts: [(at_s, utt)] when the core asks for one."""
     audio = np.zeros(int(total_s * SR), np.float32)
     for a, b in speech:
         audio[int(a * SR):int(b * SR)] = 0.3
@@ -23,6 +23,9 @@ def run(script, speech, total_s, ducked=False, gate=None, doing=""):
             lo, hi = job.start / SR, job.end / SR
             words = [make_word(w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi]
             session.on_result(job, words)
+        for at, utt in cuts:
+            if i <= at * SR < i + BLOCK:
+                session.cut(utt)
     session.finish()
     return out
 
@@ -206,3 +209,19 @@ def test_an_unfinished_sentence_survives_a_pause_on_a_slow_machine():
     script = [("Open", 0.5, 0.7), ("the", 0.8, 0.9), ("downloads", 1.8, 2.3), ("folder.", 2.4, 2.8)]
     out = slow(script, [(0.5, 0.9), (1.8, 2.8)], 9, 2.0)
     assert [c["text"] for c in of(out, "clause")] == ["Open the downloads folder"]
+
+
+def test_the_core_can_begin_on_a_sentence_that_is_still_being_said():
+    script = [("Find", 0.5, 0.7), ("the", 0.8, 0.9), ("cheapest", 1.0, 1.4), ("flight", 1.5, 1.8), ("to", 1.9, 2.0), ("Kumasi", 2.1, 2.6),
+              ("on", 2.7, 2.8), ("Friday", 2.9, 3.3)]
+    clauses = of(run(script, [(0.5, 3.3)], 5.0, cuts=[(2.4, 1)]), "clause")
+    # "to" says nothing without what follows, so it waits
+    assert [(c["text"], c["final"], c.get("cut")) for c in clauses] == [("Find the cheapest flight", False, True), ("to Kumasi on Friday", True, None)]
+    # another utterance, or nothing that could stand by itself: nothing goes out early
+    assert len(of(run(script, [(0.5, 3.3)], 5.0, cuts=[(2.4, 7), (1.2, 1), (1.6, 1)]), "clause")) == 1
+
+
+def test_a_sentence_that_was_begun_on_always_gets_its_end():
+    script = [("Find", 0.5, 0.7), ("the", 0.8, 0.9), ("cheapest", 1.0, 1.4), ("flight", 1.5, 1.8), ("um", 1.9, 2.4)]
+    clauses = of(run(script, [(0.5, 2.4)], 5.0, cuts=[(2.35, 1)]), "clause")
+    assert [(c["text"], c["final"]) for c in clauses] == [("Find the cheapest flight", False), ("", True)]

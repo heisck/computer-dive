@@ -169,13 +169,13 @@
       }
     }
 
-    // Plain text is handwritten; text with `fill` is a callout card, set in type so longer notes stay readable.
+    // Plain text is handwritten; text with `fill` is a callout card, set in type so longer notes stay readable, and so is text in a font asked for.
     text(s, c, width, halos, inks, layer, plan, appear) {
       const x = num(s.x), y = num(s.y), size = Math.min(160, Math.max(11, num(s.size, s.fill ? 15 : 30)));
       const string = String(s.text ?? '').slice(0, 600);
-      const room = Math.max(120, innerWidth - x - 16);
+      const room = Math.max(120, num(s.w) || innerWidth - x - 16);
       const scale = size / 19;
-      const written = s.fill ? null : window.Hand.layout(string, room / scale);
+      const written = s.fill || (s.font && !/^(hand|cursive)/i.test(s.font)) ? null : window.Hand.layout(string, room / scale);
       if (written) {
         const weight = s.width ? width : Math.max(2, size / 11);
         for (const stroke of written.strokes) {
@@ -189,10 +189,11 @@
       card.className = s.fill ? 'callout' : 'typed';
       card.textContent = string;
       card.style.fontSize = `${size}px`;
-      card.style.maxWidth = `${Math.min(room, 320 + size * 4)}px`;
+      card.style.maxWidth = `${s.fill && !num(s.w) ? Math.min(room, 320 + size * 4) : room}px`;
+      card.style.fontFamily = window.dive.font(s.font);
       card.style.left = `${x}px`;
       card.style.top = `${y}px`;
-      if (s.color) card.style.setProperty('--accent-ink', c);
+      if (s.color) { card.style.setProperty('--accent-ink', c); card.style.setProperty('--edge', halo(c)); }
       if (s.color && s.fill) card.style.color = c;
       layer.append(card);
       appear(card, [{ clipPath: 'inset(0 100% 0 0)', opacity: 0 }, { clipPath: 'inset(0 0 0 0)', opacity: 1 }], 160);

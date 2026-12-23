@@ -6,6 +6,7 @@ mod brain;
 mod browser;
 mod cdp;
 mod change;
+mod coach;
 mod desk;
 mod ear;
 mod engine;
@@ -13,6 +14,7 @@ mod gate;
 mod hub;
 mod intake;
 mod keys;
+mod learned;
 mod live;
 mod matching;
 mod mcp;
@@ -55,6 +57,9 @@ dive mcp             (used by the AI CLI)";
 
 fn main() -> Result<()> {
     settings::take_keys();
+    // A terminal inside Chrome or an Electron app hands this down, and whatever we open would then hide itself from us.
+    // SAFETY: only one thread runs, so nobody reads the environment meanwhile.
+    unsafe { std::env::remove_var("NO_AT_BRIDGE") };
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(start())
 }
 

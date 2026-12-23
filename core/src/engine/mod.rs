@@ -77,6 +77,17 @@ pub async fn look_up(c: &Choice, question: &str) -> Result<String> {
     claude::look_up(c.model(), question).await
 }
 
+/// Someone to think something over on the side, who can look things up where the provider allows it.
+pub async fn advisor(c: &Choice, system: &str) -> Result<(Engine, mpsc::UnboundedReceiver<Msg>)> {
+    let spec = Spec { choice: c.clone(), system: system.into(), token: None, over: Default::default() };
+    if c.provider != Provider::Claude {
+        return start(spec).await;
+    }
+    let ((tx, cmds), (out, rx)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+    claude::begin(&spec, "WebSearch,WebFetch", cmds, out)?;
+    Ok((Engine(tx), rx))
+}
+
 /// The first of the CLIs that is installed and signed in; Claude if none is, so its error is what is said.
 pub async fn detect() -> Provider {
     for p in [Provider::Claude, Provider::Codex, Provider::Gemini] {

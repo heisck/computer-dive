@@ -2,7 +2,7 @@
 use crate::{desk::Desk, matching};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Runs a system tool. `DIVE_DRY=1` only says what would run, so tests never touch the real Wi-Fi or Bluetooth.
 async fn tool(args: &[&str]) -> Result<String> {
@@ -21,6 +21,86 @@ async fn tool(args: &[&str]) -> Result<String> {
 
 fn best<T>(name: &str, all: Vec<(String, T)>) -> Option<(String, T)> {
     all.into_iter().map(|x| (matching::score(&matching::norm(name), &x.0, ""), x)).filter(|x| x.0 >= 50.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+}
+
+/// Seconds, from '95', '1:35', '1:02:03' or '95s'.
+fn clock(t: &str) -> Option<f64> {
+    t.trim().trim_end_matches('s').split(':').try_fold(0.0, |all, part| part.parse::<f64>().ok().map(|p| all * 60.0 + p))
+}
+
+/// Works whatever plays on this computer through the controls (MPRIS) that players and browsers give the desktop.
+pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String> {
+    const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+    const AT: &str = "/org/mpris/MediaPlayer2";
+    let names = zbus::fdo::DBusProxy::new(bus).await?.list_names().await?;
+    let mut all = vec![];
+    for n in names.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")) {
+        let p = zbus::Proxy::new(bus, n.to_string(), AT, PLAYER).await?;
+        let state = p.get_property::<String>("PlaybackStatus").await.unwrap_or_default();
+        all.push((["Playing", "Paused"].iter().position(|s| *s == state).unwrap_or(2), p));
+    }
+    all.sort_by_key(|p| p.0);
+    let Some((_, p)) = all.into_iter().next() else {
+        bail!("nothing that plays can be controlled yet: a page only says so once its video has started; click its play button");
+    };
+    let meta = p.get_property::<std::collections::HashMap<String, zbus::zvariant::OwnedValue>>("Metadata").await.unwrap_or_default();
+    let title = meta.get("xesam:title").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
+    let long = meta.get("mpris:length").and_then(|v| v.downcast_ref::<i64>().ok().or_else(|| v.downcast_ref::<u64>().ok().map(|n| n as i64))).unwrap_or(0) as f64 / 1e6;
+    let at = async || p.get_property::<i64>("Position").await.unwrap_or(0) as f64 / 1e6;
+    let state = async || p.get_property::<String>("PlaybackStatus").await.unwrap_or_default();
+    let (was, from) = (state().await, at().await);
+    let want = match op {
+        "play" | "resume" => { p.call_method("Play", &()).await?; Some("Playing") }
+        "pause" | "stop" => { p.call_method("Pause", &()).await?; Some("Paused") }
+        "toggle" => { p.call_method("PlayPause", &()).await?; Some(if was == "Playing" { "Paused" } else { "Playing" }) }
+        "next" | "previous" => {
+            if !p.get_property::<bool>(if op == "next" { "CanGoNext" } else { "CanGoPrevious" }).await.unwrap_or(false) {
+                bail!("\"{title}\" has no {op} one to go to here");
+            }
+            p.call_method(if op == "next" { "Next" } else { "Previous" }, &()).await?;
+            None
+        }
+        "seek" => {
+            let to = to.trim();
+            let goal = if let Some(n) = to.strip_suffix('%').and_then(|n| n.trim().parse::<f64>().ok()) {
+                if long <= 0.0 { bail!("it isn't known how long \"{title}\" is; give a time") }
+                long * n / 100.0
+            } else if let Some(n) = to.strip_prefix('+').and_then(clock) {
+                from + n
+            } else if let Some(n) = to.strip_prefix('-').and_then(clock) {
+                from - n
+            } else {
+                clock(to).ok_or_else(|| anyhow!("seek takes '1:20', '+10', '-10' or '50%', not \"{to}\""))?
+            }.max(0.0);
+            p.call_method("Seek", &(((goal - from) * 1e6) as i64)).await?;
+            let end = Instant::now() + Duration::from_millis(900);
+            while (at().await - goal).abs() > 3.0 {
+                if Instant::now() > end { bail!("\"{title}\" stayed at {from:.0}s; it can't be moved this way, so use its own slider or keys") }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            None
+        }
+        "volume" | "mute" | "unmute" => {
+            let v = match op { "mute" => 0.0, "unmute" => 1.0, _ => to.trim().trim_end_matches('%').parse::<f64>().map_err(|_| anyhow!("volume takes 0 to 100"))? / 100.0 };
+            p.set_property("Volume", v.clamp(0.0, 1.0)).await.map_err(|_| anyhow!("\"{title}\" doesn't let its volume be set from outside; system('volume', …) sets the computer's"))?;
+            None
+        }
+        "rate" => {
+            let v = to.trim().trim_end_matches('x').parse::<f64>().map_err(|_| anyhow!("rate takes a number such as 1.5"))?;
+            p.set_property("Rate", v).await.map_err(|_| anyhow!("\"{title}\" doesn't let its speed be set from outside; use its own menu"))?;
+            if p.get_property::<f64>("Rate").await.is_ok_and(|r| (r - v).abs() > 0.01) { bail!("the speed of \"{title}\" can't be set from outside; use its own menu") }
+            None
+        }
+        _ => bail!("media has play, pause, toggle, next, previous, seek, volume, mute, unmute and rate here, not \"{op}\""),
+    };
+    if let Some(w) = want {
+        let end = Instant::now() + Duration::from_millis(1200);
+        while state().await != w {
+            if Instant::now() > end { bail!("\"{title}\" is still {}", state().await.to_lowercase()) }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    Ok(format!("{op}: \"{title}\" at {:.0}s{}, {}", at().await, if long > 0.0 { format!(" of {long:.0}s") } else { String::new() }, state().await.to_lowercase()))
 }
 
 const PANELS: &[(&str, &[&str])] = &[
@@ -188,25 +268,54 @@ pub async fn window(d: &Desk, op: &str, on: &str) -> Result<String> {
         Some(hit.ok_or_else(|| anyhow!("no window like \"{on}\"; open: {}", all.iter().map(label).collect::<Vec<_>>().join(" | ")))?)
     };
     let id = w.and_then(|w| w["id"].as_u64()).unwrap_or(0);
-    let name = w.and_then(|w| w["app"].as_str()).unwrap_or("window");
-    if d.window_action(id, op).await? {
-        return Ok(format!("{op} {name}"));
+    if !d.window_action(id, op).await? {
+        // Without our extension GNOME's shortcuts still cover the common ones, for the window in use.
+        let key = match op {
+            "minimize" => "super+h",
+            "maximize" => "super+Up",
+            "restore" => "super+Down",
+            "left" => "super+Left",
+            "right" => "super+Right",
+            "close" => "alt+F4",
+            _ => bail!("\"{op}\" needs the Computer Dive GNOME extension"),
+        };
+        if !on.is_empty() && w.is_none_or(|w| w["focused"] != true) {
+            bail!("only the window in use can be moved without the Computer Dive GNOME extension");
+        }
+        d.key(key).await?;
     }
-    // Without our extension GNOME's shortcuts still cover the common ones, for the window in use.
-    let key = match op {
-        "minimize" => "super+h",
-        "maximize" => "super+Up",
-        "restore" => "super+Down",
-        "left" => "super+Left",
-        "right" => "super+Right",
-        "close" => "alt+F4",
-        _ => bail!("\"{op}\" needs the Computer Dive GNOME extension"),
-    };
-    if !on.is_empty() && w.is_none_or(|w| w["focused"] != true) {
-        bail!("only the window in use can be moved without the Computer Dive GNOME extension");
+    match w {
+        Some(w) => took(d, op, w).await,
+        None => Ok(format!("{op} the window in use")),
     }
-    d.key(key).await?;
-    Ok(format!("{op} {name}"))
+}
+
+/// What came of it. GNOME says yes before a window has moved, and some windows won't.
+async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
+    let title: String = was["title"].as_str().unwrap_or_default().chars().take(50).collect();
+    let which = format!("{} (\"{title}\")", was["app"].as_str().unwrap_or("the window"));
+    let shape = |w: &Value| ["x", "y", "w", "h", "workspace", "minimized"].map(|k| w[k].clone());
+    let end = Instant::now() + Duration::from_millis(if op == "close" { 3000 } else { 800 });
+    while Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Without our extension there is nothing to go by.
+        let Ok(all) = d.windows().await else { return Ok(format!("{op} {which}; whether it did can't be told here")) };
+        let done = match (op, all.iter().find(|w| w["id"] == was["id"])) {
+            ("close", now) => now.is_none(),
+            (_, None) => bail!("{which} is gone"),
+            ("minimize", Some(w)) => w["minimized"] == true,
+            ("raise", Some(w)) => w["focused"] == true,
+            (_, Some(w)) => shape(w) != shape(was),
+        };
+        if done {
+            return Ok(format!("{op} {which}"));
+        }
+    }
+    match op {
+        "close" => bail!("{which} is still open; it may be asking about something"),
+        "minimize" | "raise" => bail!("{op} did nothing to {which}"),
+        _ => Ok(format!("{op} changed nothing about {which}: it was so already, or it can't be")),
+    }
 }
 
 #[cfg(test)]

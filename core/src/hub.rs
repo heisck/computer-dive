@@ -33,16 +33,18 @@ struct Hub {
     given: Mutex<(u64, String)>,
     /// Halted, and nothing said since: a widget may not start new work by itself.
     hushed: AtomicBool,
-    /// What people in the room said to each other lately: talk rarely comes as a single sentence.
-    room: Mutex<Vec<(Instant, String)>>,
-    /// The sentence being said, last, and a few before it: a verdict on half of one can come when the next has begun.
+    /// The sentence being said, last, and those before it: talk rarely comes as a single sentence, and a verdict on half of one can come when the next has begun.
     speech: Mutex<Vec<Speech>>,
+    /// What the user was shown lately, which much of what they say answers to.
+    shown: Mutex<Vec<(Instant, String)>>,
     /// What was decided about the last sentence that sounded like "stop": which one, its words, the verdict.
     weighed: tokio::sync::Mutex<(u64, String, Option<Heard>)>,
     /// When the user was last told that nobody is listening for "stop".
     warned: Mutex<Option<Instant>>,
     /// The request being carried out without the model.
     quick: Mutex<Option<String>>,
+    /// Somebody is speaking right now, words or not.
+    voiced: AtomicBool,
     voice: broadcast::Sender<Value>,
     guess: Mutex<String>,
     media: AtomicBool,
@@ -59,8 +61,38 @@ struct Speech {
     utt: u64,
     text: String,
     whole: bool,
+    began: Instant,
     at: Instant,
+    /// When the last new word came.
+    grew: Instant,
+    /// Some of it came as a clause, so it wasn't just a cough.
+    said: bool,
+    /// It is meant for us.
+    ours: bool,
+    /// The model has a part of it.
+    taken: bool,
+    /// Nothing more of it is coming, and what came has been seen to.
+    over: bool,
+    /// It was cut short to begin on it.
+    cut: bool,
+    /// When the last piece of it came.
+    sent: Option<Instant>,
+    /// Pieces of it that didn't seem meant for us.
+    left: Vec<String>,
 }
+
+/// How far back the listener is told what was said and shown.
+const LATELY: Duration = Duration::from_secs(120);
+/// How long something that didn't seem meant for us can still turn out to belong to what is.
+const BELONGS: Duration = Duration::from_secs(30);
+/// A sentence without a new word for so long isn't being said any more, whatever became of its end.
+const SILENT: Duration = Duration::from_secs(5);
+/// Unless a voice is still heard: on a busy computer its words can be many seconds late.
+const LATE: Duration = Duration::from_secs(15);
+/// Goes to the model when the end of a sentence it has the first part of brought nothing new.
+const THAT_WAS_IT: &str = "(That was the whole sentence.)";
+/// `doing`, for the rest of a sentence whose first part is being worked on; else it looks like a change of mind about its beginning.
+const BEGUN: &str = "what this very sentence asks for, begun while they are still saying it";
 
 struct Said {
     text: String,
@@ -114,7 +146,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
     let brain = Brain::new(app.clone(), brain, token.clone());
     let (inbox, mut rx) = mpsc::unbounded_channel();
-    let hub = Arc::new(Hub { app: app.clone(), brain: brain.clone(), token: token.clone(), inbox, ear: Ear::new(ear), braked: AtomicU64::new(0), typed: AtomicU64::new(0), cut: Default::default(), from: AtomicU64::new(0), given: Default::default(), hushed: AtomicBool::new(false), room: Default::default(), speech: Default::default(), weighed: Default::default(), warned: Default::default(), quick: Default::default(), voice: broadcast::channel(64).0, guess: Default::default(), media: AtomicBool::new(false), aloud: AtomicBool::new(false), muted: AtomicBool::new(false), clear: AtomicBool::new(false) });
+    let hub = Arc::new(Hub { app: app.clone(), brain: brain.clone(), token: token.clone(), inbox, ear: Ear::new(ear), braked: AtomicU64::new(0), typed: AtomicU64::new(0), cut: Default::default(), from: AtomicU64::new(0), given: Default::default(), hushed: AtomicBool::new(false), speech: Default::default(), shown: Default::default(), weighed: Default::default(), warned: Default::default(), quick: Default::default(), voiced: AtomicBool::new(false), voice: broadcast::channel(64).0, guess: Default::default(), media: AtomicBool::new(false), aloud: AtomicBool::new(false), muted: AtomicBool::new(false), clear: AtomicBool::new(false) });
 
     // What it decides, and what the user is shown.
     for (from, mut feed) in [("core", brain.log.subscribe()), ("shown", app.ui.subscribe())] {
@@ -129,6 +161,16 @@ pub async fn run(args: &[String]) -> Result<()> {
             }
         });
     }
+    let (h, mut feed) = (hub.clone(), app.ui.subscribe());
+    tokio::spawn(async move {
+        loop {
+            match feed.recv().await {
+                Ok(v) if v["t"] == "say" => h.showed(v["text"].as_str().unwrap_or_default()),
+                Err(broadcast::error::RecvError::Closed) => break,
+                _ => {}
+            }
+        }
+    });
     let h = hub.clone();
     tokio::spawn(async move {
         while let Ok((s, _)) = listener.accept().await {
@@ -164,7 +206,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         hub.ear.start().await
     };
-    let (b, m, e) = tokio::join!(app.browser(), warm, ear);
+    // Its own browser only comes up by itself where addresses open in it.
+    let browser = async { if app.own { app.browser().await.map(drop) } else { Ok(app.find_browser().await) } };
+    let (b, m, e) = tokio::join!(browser, warm, ear);
     if let Err(e) = e {
         eprintln!("dive: listener: {e:#}");
     }
@@ -265,6 +309,9 @@ impl Hub {
             let Ok(m) = serde_json::from_str::<Value>(&l) else { continue };
             self.message(&role, &hello, m, &tx).await;
         }
+        if role == "voice" {
+            self.fell_silent();
+        }
         if let Some(p) = pipe {
             p.abort();
         }
@@ -291,16 +338,26 @@ impl Hub {
             }
             ("voice", "clause") => {
                 let (utt, whole) = (m["utt"].as_u64().unwrap_or(0) + 1, m["final"] != false);
-                self.said(utt, &text, whole);
-                self.hear(text, utt, whole);
+                self.said(utt, &text, whole, true);
+                self.about(utt, |s| (s.cut, s.sent) = (s.cut || m["cut"] == true, Some(Instant::now())));
+                if !text.is_empty() {
+                    self.hear(text, utt, whole);
+                } else if self.about(utt, |s| s.taken) == Some(true) {
+                    let _ = self.inbox.send(Said { text: THAT_WAS_IT.into(), utt, whole, at: Instant::now(), id: utt, heard: None, aside: true });
+                } else {
+                    self.over(utt);
+                }
             }
             ("voice", "partial") => {
                 let h = self.clone();
                 let utt = m["utt"].as_u64().unwrap_or(0) + 1;
-                self.said(utt, &text, false);
+                self.said(utt, &text, false, false);
                 tokio::spawn(async move { tokio::join!(h.listen(utt, &text, true), h.predict(text.clone())) });
             }
             ("voice", "level" | "vad") => {
+                if m["t"] == "vad" {
+                    self.voiced.store(m["speaking"] == true, Ordering::Relaxed);
+                }
                 if m["t"] == "vad" && m["speaking"] == true && !*self.brain.busy.borrow() {
                     self.app.show(json!({"t": "state", "mode": "listening"}));
                 }
@@ -361,6 +418,9 @@ impl Hub {
             ("ui", "note") => self.app.noted(m["n"].as_u64().unwrap_or(0), serde_json::from_value(m["box"].clone()).unwrap_or_default()),
             ("ui", "mic") => {
                 self.muted.store(m["on"] == false, Ordering::Relaxed);
+                if m["on"] == false {
+                    self.fell_silent();
+                }
                 let _ = self.voice.send(m);
             }
             ("ui", "widget_event") => {
@@ -442,13 +502,121 @@ impl Hub {
         }
     }
 
-    fn said(&self, utt: u64, text: &str, whole: bool) {
+    fn said(&self, utt: u64, text: &str, whole: bool, clause: bool) {
         let mut all = self.speech.lock().unwrap();
+        let now = Instant::now();
+        let mut s = match all.iter().position(|s| s.utt == utt) {
+            Some(i) => all.remove(i),
+            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![] },
+        };
         // A clause is only a part of its sentence; half-heard words come with all that was said before them.
-        let had = all.iter().position(|s| s.utt == utt).map(|i| all.remove(i).text).filter(|had| had.len() > text.len());
-        all.push(Speech { utt, text: had.unwrap_or_else(|| text.into()), whole, at: Instant::now() });
-        let old = all.len().saturating_sub(8);
+        if !clause || text.len() > s.text.len() {
+            if s.text != text {
+                s.grew = now;
+            }
+            s.text = text.into();
+        }
+        (s.whole, s.at, s.said) = (whole, now, s.said || clause);
+        all.push(s);
+        let old = all.len().saturating_sub(24);
         all.drain(..old);
+    }
+
+    /// Reads or changes what is known about a sentence.
+    fn about<T>(&self, utt: u64, f: impl FnOnce(&mut Speech) -> T) -> Option<T> {
+        self.speech.lock().unwrap().iter_mut().find(|s| s.utt == utt).map(f)
+    }
+
+    fn showed(&self, text: &str) {
+        let mut all = self.shown.lock().unwrap();
+        // The same words again only changed their look.
+        if all.last().is_none_or(|s| s.1 != text) {
+            all.push((Instant::now(), text.into()));
+        }
+        let old = all.len().saturating_sub(10);
+        all.drain(..old);
+    }
+
+    /// A sentence is meant for us: until it is over, nothing is done that can't be taken back.
+    fn ours(self: &Arc<Self>, utt: u64) {
+        self.about(utt, |s| s.ours = true);
+        self.talking();
+    }
+
+    fn over(self: &Arc<Self>, utt: u64) {
+        self.about(utt, |s| s.over = true);
+        self.talking();
+    }
+
+    /// Nobody is there to tell us any more how the sentences end.
+    fn fell_silent(self: &Arc<Self>) {
+        self.voiced.store(false, Ordering::Relaxed);
+        self.speech.lock().unwrap().iter_mut().for_each(|s| s.over = true);
+        self.talking();
+    }
+
+    /// Tells the rest whether the user is in the middle of a sentence meant for us.
+    fn talking(self: &Arc<Self>) {
+        let all = self.speech.lock().unwrap();
+        let wait = if self.voiced.load(Ordering::Relaxed) { LATE } else { SILENT };
+        let on = all.iter().any(|s| s.ours && !s.over && s.grew.elapsed() < wait);
+        if self.app.talking.send_if_modified(|had| std::mem::replace(had, on) != on) {
+            let _ = self.brain.log.send(json!({"t": "talking", "on": on}));
+            if on {
+                // Looks again by itself, so no way a sentence can end leaves the work waiting.
+                let h = self.clone();
+                tokio::spawn(async move {
+                    while *h.app.talking.borrow() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        h.talking();
+                    }
+                });
+            }
+        }
+    }
+
+    /// What was said and shown before these words, for the listener. What was made of it is not told: one wrong verdict would lead to the next.
+    fn lately(&self, utt: u64) -> String {
+        let speech = self.speech.lock().unwrap();
+        let from = speech.iter().find(|s| s.utt == utt).map_or_else(Instant::now, |s| s.began);
+        let near = |at: Instant| at < from && from - at < LATELY;
+        let mut all: Vec<(Instant, String)> = speech.iter().filter(|s| s.utt < utt && s.said && near(s.at)).map(|s| (s.at, format!("heard: \"{}\"", &s.text[s.text.ceil_char_boundary(s.text.len().saturating_sub(240))..]))).collect();
+        all.extend(self.shown.lock().unwrap().iter().filter(|s| near(s.0)).map(|s| (s.0, format!("it showed: \"{}\"", s.1.chars().take(200).collect::<String>()))));
+        all.sort_by_key(|a| a.0);
+        let ago = |at: Instant| match at.elapsed().as_secs() {
+            s if s < 90 => format!("{s} s ago"),
+            s => format!("{} min ago", (s + 30) / 60),
+        };
+        all[all.len().saturating_sub(10)..].iter().map(|(at, t)| format!("\n- {}, {t}", ago(*at))).collect()
+    }
+
+    /// Begins on a sentence that is still being said: the voice part sends what is certain of it. The rest follows as it comes, and adds to it or changes it.
+    fn begin(&self, utt: u64, text: &str) {
+        // A few words may still turn into anything, and what a shortcut can do is quicker once it is whole.
+        if text.split_whitespace().count() < 4 || matches!(self.read(text), Say::Do { .. }) {
+            return;
+        }
+        // A long one goes in parts, though not word by word: each is a message the model has to read.
+        if self.about(utt, |s| !s.whole && s.sent.is_none_or(|t| t.elapsed() > Duration::from_secs(3))) == Some(true) {
+            let _ = self.voice.send(json!({"t": "cut", "utt": utt - 1}));
+        }
+    }
+
+    /// Pieces that were left out and may belong to what is being taken now: those of the same sentence, and those from shortly before it.
+    fn missed(&self, utt: u64) -> (Vec<String>, Vec<String>) {
+        let cut = self.cut.lock().unwrap().map(|c| c.0);
+        let mut all = self.speech.lock().unwrap();
+        let Some(from) = all.iter().find(|s| s.utt == utt).map(|s| s.began) else { return Default::default() };
+        let (mut same, mut others) = (vec![], vec![]);
+        for s in all.iter_mut().filter(|s| s.utt <= utt) {
+            let left = std::mem::take(&mut s.left);
+            if s.utt == utt {
+                same = left;
+            } else if from.saturating_duration_since(s.at) < BELONGS && cut.is_none_or(|c| c < s.at) {
+                others.extend(left);
+            }
+        }
+        (same, others)
     }
 
     /// The sentence once it is over. A busy computer can take a second or two between one half and the next, so a gap alone doesn't end it.
@@ -524,8 +692,7 @@ impl Hub {
         let utt = if id < TYPED { id } else { 0 };
         let quick = self.quick.lock().unwrap().clone();
         let mut doing = if working && self.from.load(Ordering::SeqCst) == id {
-            // Otherwise the rest of a sentence looks like a change of mind about its beginning.
-            "the first part of this very sentence, which they are still saying".into()
+            BEGUN.into()
         } else {
             quick.unwrap_or_else(|| self.brain.doing())
         };
@@ -533,15 +700,12 @@ impl Hub {
             doing += " (Sound is playing on the computer; these words may come from it.)";
         }
         if utt > 0 {
-            let mut room = self.room.lock().unwrap();
-            room.retain(|r| r.0.elapsed().as_secs() < 40);
-            // Somebody who says the very same thing again means us.
-            let others: Vec<_> = room.iter().filter(|r| matching::norm(&r.1) != matching::norm(text)).collect();
             if doing.is_empty() {
                 doing = "nothing".into();
             }
-            if !others.is_empty() {
-                doing += &format!("\nJust said in the room, not to the assistant: {}", others.iter().map(|r| format!("\"{}\"", r.1)).collect::<Vec<_>>().join(" "));
+            let lately = self.lately(utt);
+            if !lately.is_empty() {
+                doing += &format!("\nLately:{lately}");
             }
         }
         let rule = self.app.rule.lock().unwrap().clone();
@@ -570,6 +734,12 @@ impl Hub {
             }
             let _ = self.brain.log.send(json!({"t": "halted", "text": text, "judge_ms": self.ear.last_ms.load(Ordering::Relaxed)}));
         }
+        if utt > 0 && v.ours() {
+            self.ours(utt);
+            if v == Heard::Go && partial {
+                self.begin(utt, text);
+            }
+        }
         Some(v)
     }
 
@@ -579,21 +749,30 @@ impl Hub {
                 let (h, yes) = (self.clone(), matches!(say, Say::Yes));
                 tokio::spawn(async move {
                     // Someone else's "yes" must not count, so without a verdict it doesn't.
-                    if utt == 0 || h.ear.judge(utt, "waiting for the user to answer: may I go ahead, yes or no?", &text, false).await == Some(Heard::You) {
+                    if utt == 0 || h.ear.judge(utt, "waiting for the user to answer: may I go ahead, yes or no?", &text, false).await.is_some_and(Heard::ours) {
                         h.app.answer(None, yes);
                     }
+                    h.over(utt);
                 });
             }
             _ => {
                 let id = if utt > 0 { utt } else { TYPED + self.typed.fetch_add(1, Ordering::Relaxed) };
                 // It may mean "stop", in any words, so it is judged while it waits its turn.
-                let heard = (self.working() && self.ear.judged(utt, &text).is_none()).then(|| {
-                    let (h, t) = (self.clone(), text.clone());
-                    tokio::spawn(async move { h.listen(id, &t, false).await })
+                let all = self.sentence(utt, &text);
+                let heard = (self.working() && self.ear.judged(utt, &all).is_none()).then(|| {
+                    let h = self.clone();
+                    tokio::spawn(async move { h.listen(id, &all, false).await })
                 });
-                let _ = self.inbox.send(Said { text, utt, whole, at: Instant::now(), id, heard, aside: false });
+                // What is left of a sentence that was cut somewhere may look like a request of its own.
+                let aside = self.about(utt, |s| s.taken || s.cut || !s.left.is_empty()) == Some(true);
+                let _ = self.inbox.send(Said { text, utt, whole, at: Instant::now(), id, heard, aside });
             }
         }
+    }
+
+    /// The whole sentence so far that a piece belongs to, by which it is judged: "and then the second one" says little by itself.
+    fn sentence(&self, utt: u64, piece: &str) -> String {
+        self.about(utt, |s| s.text.clone()).filter(|t| utt > 0 && !t.is_empty()).unwrap_or_else(|| piece.into())
     }
 
     /// Asked for before the last halt, so no longer wanted.
@@ -602,17 +781,25 @@ impl Hub {
     }
 
     async fn request(self: &Arc<Self>, mut s: Said, rx: &mut mpsc::UnboundedReceiver<Said>, next: &mut Option<Said>) {
+        self.take(&mut s, rx, next).await;
+        if s.whole {
+            self.over(s.utt);
+        }
+    }
+
+    async fn take(self: &Arc<Self>, s: &mut Said, rx: &mut mpsc::UnboundedReceiver<Said>, next: &mut Option<Said>) {
         crate::trace(&format!("request: {}", s.text));
         self.app.show(json!({"t": "predict", "box": null}));
-        if self.stale(&s) {
-            self.dropped(&s);
+        if self.stale(s) {
+            self.dropped(s);
             return;
         }
+        let all = self.sentence(s.utt, &s.text);
         // Usually known by now, from the words that came before.
         let changes = matches!(self.read(&s.text), Say::Do { actions, .. } if !mild(&actions));
         // A shortcut that changes something goes by the verdict on exactly these words, not on the first few.
-        let known = if changes { self.ear.judged(s.utt, &s.text) } else { self.ear.known(s.utt).filter(|_| s.utt > 0) };
-        let mut v = known.filter(|v| matches!(v, Heard::You | Heard::Stop));
+        let known = if changes { self.ear.judged(s.utt, &all) } else { self.ear.known(s.utt).filter(|_| s.utt > 0) };
+        let mut v = known.filter(|v| v.ours());
         if v.is_none()
             && let Some(h) = s.heard.take()
         {
@@ -621,12 +808,17 @@ impl Hub {
         if s.utt > 0 && v.is_none() {
             let sure = self.app.rule.lock().unwrap().is_empty() && known != Some(Heard::Room) && !self.mixed() && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
             if !sure {
-                v = self.listen(s.id, &s.text, false).await;
+                v = self.listen(s.id, &all, false).await;
             }
         }
-        if v == Some(Heard::Room) && s.utt > 0 && self.ear.ours(s.utt) {
-            // The verdicts disagree, and a request lost without a word is the worst way to be wrong.
-            v = self.listen(s.id, &s.text, false).await;
+        if !v.is_none_or(Heard::ours) && s.utt > 0 {
+            if self.about(s.utt, |x| x.taken) == Some(true) {
+                // The model has the beginning; it can tell best what the rest is worth.
+                v = Some(Heard::You);
+            } else if self.ear.ours(s.utt) {
+                // The verdicts disagree, and a request lost without a word is the worst way to be wrong.
+                v = self.listen(s.id, &all, false).await;
+            }
         }
         // Decided with more care than the verdict that came first.
         if v == Some(Heard::Stop)
@@ -636,26 +828,21 @@ impl Hub {
         {
             v = Some(*w);
         }
-        // The sentence is over and still nobody could tell what it was about: nothing to disturb the work for.
-        if v == Some(Heard::More) && s.utt > 0 && s.whole && self.working() {
-            v = Some(Heard::Room);
-        }
-        if v == Some(Heard::Room) {
-            // What their own rule leaves out was perhaps meant for us all the same.
+        // Where nobody can tell what it is about yet, it waits for what comes next.
+        if matches!(v, Some(Heard::Room | Heard::More)) && s.utt > 0 {
+            // What their own rule leaves out stays out.
             if self.app.rule.lock().unwrap().is_empty() {
-                let mut room = self.room.lock().unwrap();
-                room.push((Instant::now(), s.text.chars().take(160).collect()));
-                let old = room.len().saturating_sub(3);
-                room.drain(..old);
+                self.about(s.utt, |x| x.left.push(s.text.chars().take(400).collect()));
             }
             let _ = self.brain.log.send(json!({"t": "ignored", "text": s.text}));
             self.app.show(json!({"t": "state", "mode": if self.working() { "acting" } else { "idle" }}));
             return;
         }
-        if self.stale(&s) {
-            self.dropped(&s);
+        if self.stale(s) {
+            self.dropped(s);
             return;
         }
+        self.ours(s.utt);
         if !s.aside || s.utt > 0 {
             self.hushed.store(false, Ordering::SeqCst);
         }
@@ -670,18 +857,25 @@ impl Hub {
                 if done {
                     return;
                 }
-                if self.stale(&s) {
-                    self.dropped(&s);
+                if self.stale(s) {
+                    self.dropped(s);
                     return;
                 }
             }
         }
+        let (same, others) = if s.utt > 0 { self.missed(s.utt) } else { Default::default() };
+        for t in same.into_iter().rev() {
+            s.text = format!("{t} {}", s.text);
+        }
+        self.about(s.utt, |x| x.taken = true);
         // What the same sentence went on to say while we were judging it goes along, saving the model a step.
         while next.is_none()
             && let Ok(n) = rx.try_recv()
         {
             if n.utt == s.utt && n.utt > 0 {
-                s.text += &format!(" {}", n.text);
+                if n.text != THAT_WAS_IT {
+                    s.text += &format!(" {}", n.text);
+                }
                 s.whole = n.whole;
             } else {
                 *next = Some(n);
@@ -699,7 +893,11 @@ impl Hub {
         if first {
             give();
         }
-        let r = self.brain.ask(&s.text, !s.whole).await;
+        let mut text = s.text.clone();
+        if !others.is_empty() && v != Some(Heard::Stop) {
+            text += &format!(" (Heard shortly before, and perhaps meant for you as well: {})", others.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" "));
+        }
+        let r = self.brain.ask(&text, !s.whole).await;
         if !first {
             // Only now, or a halt meanwhile would ask for them twice.
             give();

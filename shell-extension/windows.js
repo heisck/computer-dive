@@ -54,6 +54,21 @@ export class Windows {
         return !!window;
     }
 
+    // As a click in the dock does it: GNOME then knows that the user's own request is behind the window and lets it come to
+    // the front, where one started by another program only gets an "… is ready" message.
+    /** @param {string} id of its .desktop file @param {boolean} another window */
+    open(id, another) {
+        const app = Shell.AppSystem.get_default().lookup_app(id);
+        if (!app)
+            return false;
+        Main.overview.hide();
+        if (another && app.can_open_new_window())
+            app.open_new_window(-1);
+        else
+            app.activate();
+        return true;
+    }
+
     // id 0 is the focused window; when the focus is on our own panel, the one the user used last.
     /** @param {number} id @param {string} what */
     act(id, what) {

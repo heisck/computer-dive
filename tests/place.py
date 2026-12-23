@@ -43,4 +43,10 @@ b, box, m, r = tell("over", "say('Not over the text.', {at: '200,400'})"); check
 n = len(said()); go(FILL("38%", "62%")); time.sleep(1.6); m = [m for _, m in said()[n:]]; im = shot("moved"); check("moves when a page comes up under it", bool(m) and m[-1]["t"] == "say_move" and m[-1]["at"][0] < 480, m)
 b, box, m, r = tell("nowhere", "say('x', {at: 'no such thing'})"); check("an unknown place is said, and the words still come", "there is no" in r and bool(m), r[:200])
 go(FILL("0", "100%")); time.sleep(.4); b, box, m, r = tell("full", "say('Nowhere is free.')"); check("a full screen: shown all the same, in a bubble", bool(m) and m[-1].get("plain") is False, m)
+go("erase()"); time.sleep(.6); clean = shot("clean")
+RED = "I am writing right across your whole screen in big red letters, over everything."
+b, box, m, r = tell("across", f"say({RED!r}, {{color: '#ff2222', size: 'large', box: false, at: [60, 420, 1160, 120]}})"); check("a box is meant: there and that wide, without a bubble", bool(m) and m[-1]["at"] == [60, 420, 1160] and m[-1].get("bare") is True and m[-1]["size"] == 30 and box and box[2] - box[0] > 560 and box[3] - box[1] < 80, box, m)
+b, box, m, r = tell("fill", f"say({{color: 'gold', size: 'fill', font: 'serif', box: false, at: [60, 420, 1160, 200]}}, {RED!r})"); check("letters as large as the box takes", bool(m) and m[-1]["size"] > 40 and box and box[3] - box[1] > 100 and box[3] < 630, box, m)
+b, box, m, r = tell("lines", "say('Testing how my words appear\\non your screen while I type them.', {color: '#ff5555'})"); check("its own lines stay whole", bool(m) and m[-1]["at"][2] > 300 and box and box[3] - box[1] < 80, box, m)
+r = go("draw([{k: 'text', text: 'Drawn in serif', x: 80, y: 560, size: 44, font: 'serif'}, {k: 'text', text: 'and in mono', x: 80, y: 630, size: 'large', font: 'mono', color: 'red'}, {k: 'text', text: 'and by hand', x: 520, y: 560, size: 44}])"); time.sleep(1); shot("fonts")
 c.close(); print(f"{time.time() - t0:.0f} s", "FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

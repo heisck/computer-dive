@@ -5,8 +5,14 @@
   const $ = (id) => document.getElementById(id);
   const dock = $('dock'), orb = $('orb'), goal = $('goal'), ask = $('ask'), input = $('input'), mic = $('mic');
   const Dive = window.dive;
-  const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52); // orb.js
+  const Sprite = /** @type {any} */ (window).Sprite;
   const s = { mode: 'idle', connected: true, mic: true, typing: false };
+  // orb.js. The page shows it whenever the bead itself moves or changes size: as it comes and goes, under the pointer, while it is dragged.
+  const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52, Sprite.native ? {
+    can: () => (s.mode === 'working' || s.mode === 'listening') && !s.typing && !orb.matches(':hover, :active, .dragging, .leave') && !orb.getAnimations().length,
+    show: (px, side) => { if (px) Sprite.send('bead', dock.offsetLeft + orb.offsetLeft, dock.offsetTop + orb.offsetTop, side, side, px); else Sprite.clear('bead'); },
+  } : undefined);
+  let density = devicePixelRatio;
 
   function render() {
     const mode = s.connected ? s.mode : 'offline';
@@ -129,6 +135,7 @@
       dock.dataset.v = m.anchor.v;
       if (m.anchor.settle || moved) arrive();
     }
+    if (m.density) { density = m.density; bead.scale(density, m.grain); }
     if ('measure' in m) { measure = !!m.measure; if (measure) report(); }
     // The window was just swapped for one that can (or can no longer) take keys.
     if ('typing' in m) { if (m.typing) input.focus(); else if (!input.value.trim()) closeInput(); }
@@ -140,12 +147,12 @@
     }
     render();
   });
-  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => bead.scale(devicePixelRatio));
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { density = devicePixelRatio; bead.scale(density); });
 
   // The host limits its window to what is really there, so clicks around the bead reach the app beneath.
   let sent = '';
   function bounds() {
-    bead.scale(devicePixelRatio);
+    bead.scale(density);
     const rects = [orb, goal, ask].filter((el) => !el.hidden).map((el) => {
       // offset* ignores the animations' transforms, so the rect is right from the first frame
       const x = el.offsetLeft + dock.offsetLeft, y = el.offsetTop + dock.offsetTop;

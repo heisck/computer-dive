@@ -9,7 +9,7 @@ class Core:
         assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"
         chrome = sorted(pathlib.Path(os.environ.get("REAL_HOME", os.environ["HOME"]), ".cache/ms-playwright").glob("chromium-*/chrome-linux64/chrome"))[-1]
         self.dir = os.path.join(os.environ["XDG_RUNTIME_DIR"], "computer-dive")
-        e = {**os.environ, "DIVE_BROWSER": str(chrome), "DIVE_START_URL": url, "DIVE_HOME": str(REPO), "DIVE_DRY": "1", **(env or {})}
+        e = {**os.environ, "DIVE_BROWSER": str(chrome), "DIVE_START_URL": url, "DIVE_HOME": str(REPO), "DIVE_DRY": "1", "DIVE_WEB": "own", **(env or {})}
         if (e.get("DIVE_PROVIDER") == "gemini" or "gemini" in args) and e.get("REAL_DBUS"):
             # Only `agy` is given the real bus, for its keyring; the core and everything else stay on the private one.
             shim = pathlib.Path(self.dir).parent / "shim"; shim.mkdir(exist_ok=True)

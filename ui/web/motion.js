@@ -61,7 +61,7 @@
     }
   }
 
-  /** A place to visit. @typedef {{x: number, y: number, act: string, label?: string}} Stop */
+  /** A place to visit. @typedef {{x: number, y: number, act: string}} Stop */
   const PAUSE = { click: 70, type: 40, scroll: 40, drag: 0, move: 0 };
   const FAR_BEHIND = 6; // more places waiting than this, and the oldest are skipped
   const glide = (v, to, dt, rate) => (Math.abs(to - v) < 0.002 ? to : v + (to - v) * (1 - Math.exp(-dt * rate)));

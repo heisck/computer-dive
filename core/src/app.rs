@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 
+mod web;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
     Web,
@@ -27,6 +29,10 @@ pub struct App {
     pub desk: Option<Arc<Desk>>,
     a11y: Option<a11y::Desktop>,
     place: Mutex<Place>,
+    /// Addresses open in our own browser when nobody says where, not in the user's.
+    pub own: bool,
+    /// The tab this job works in, in the user's browser.
+    tab: Mutex<Option<a11y::Ref>>,
     pub ui: broadcast::Sender<Value>,
     confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     /// Moves on whenever the user stops or takes over; running actions compare against it.
@@ -79,6 +85,10 @@ pub struct App {
     writing: AtomicBool,
     /// Moves on with everything said.
     said: AtomicU64,
+    /// The user is in the middle of a sentence meant for us: what can't be taken back waits until it is over.
+    pub talking: watch::Sender<bool>,
+    /// They said something about the work going on which the model hasn't yet had the chance to act on.
+    pub unheard: watch::Sender<bool>,
     /// The answer that is on the screen, or on its way there.
     note: Mutex<Option<Note>>,
     /// Where the windows of the workspace in use are, when last asked. None where nobody can tell.
@@ -106,7 +116,10 @@ struct Note {
     map: Option<place::Map>,
     wish: Option<place::Wish>,
     text: String,
-    px: Option<f64>,
+    letters: place::Letters,
+    /// The model said where, so it goes nowhere else by itself; exactly there, if it gave a box.
+    asked: bool,
+    fixed: bool,
     /// It is written and has not been wiped yet.
     stands: bool,
     /// When the user will have had time to read it.
@@ -118,10 +131,22 @@ fn reading(text: &str) -> Duration {
     Duration::from_millis((1200 + 280 * text.split_whitespace().count() as u64).clamp(2000, 15_000))
 }
 
+/// What the page needs to know of the look the model asked for, but for the size.
+fn dress(v: &mut Value, look: &Value) {
+    for k in ["color", "font"] {
+        if look[k].is_string() {
+            v[k] = look[k].clone();
+        }
+    }
+    if let Some(b) = look["box"].as_bool() {
+        v["bare"] = (!b).into();
+    }
+}
+
 impl Note {
     /// Whether `text` has room where it is.
-    fn holds(&self, text: &str, px: Option<f64>) -> bool {
-        px.is_none_or(|p| Some(p) == self.px) && place::height(text, self.px, self.at[2] + 0.5) <= self.at[3] + 1.0
+    fn holds(&self, text: &str, letters: place::Letters) -> bool {
+        letters == self.letters && place::height(text, letters, self.at[2] + 0.5) <= self.at[3] + 1.0
     }
 }
 
@@ -132,6 +157,15 @@ pub enum Out {
 
 fn s<'a>(a: &'a Value, k: &str) -> &'a str {
     a[k].as_str().unwrap_or("")
+}
+
+/// The window in use.
+fn front(all: &[Value]) -> Option<&Value> {
+    all.iter().find(|w| w["focused"] == true && w["w"] != 0)
+}
+
+fn clip(t: &str, n: usize) -> String {
+    if t.chars().count() > n { t.chars().take(n - 1).chain(['…']).collect() } else { t.into() }
 }
 
 /// A running command, with all it started: ended when nobody waits for it any more, unless it has ended itself (`.2`).
@@ -195,6 +229,7 @@ impl App {
             Some(d) => a11y::Desktop::open(&d.bus).await.ok(),
             None => None,
         };
+        let own = crate::settings::own_browser() || desk.is_none() || a11y.is_none();
         Arc::new_cyclic(|me| App {
             me: me.clone(),
             said: Default::default(),
@@ -204,7 +239,9 @@ impl App {
             browser: Default::default(),
             desk,
             a11y,
-            place: Mutex::new(Place::Web),
+            place: Mutex::new(if own { Place::Web } else { Place::Desk }),
+            own,
+            tab: Default::default(),
             ui: broadcast::channel(512).0,
             confirms: Default::default(),
             epoch: Default::default(),
@@ -215,6 +252,8 @@ impl App {
             hosts: Default::default(),
             ours: Default::default(),
             sounds: watch::channel(vec![]).0,
+            talking: watch::channel(false).0,
+            unheard: watch::channel(false).0,
             rule: Mutex::new(std::fs::read_to_string(crate::paths::data().join("listen.txt")).unwrap_or_default()),
             vague: Default::default(),
             unseen: Default::default(),
@@ -250,16 +289,21 @@ impl App {
     /// The same, as near as there is room to where the model wants it.
     fn say_at(&self, text: &str, tone: &str, look: &Value, near: Option<place::Wish>) {
         let n = self.said.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut v = json!({"t": "say", "text": text, "tone": tone, "n": n});
-        for k in ["color", "size"] {
-            if !look[k].is_null() {
-                v[k] = look[k].clone();
-            }
-        }
-        let px = look["size"].as_f64();
         let going = self.writing.swap(false, Ordering::SeqCst);
+        let mut letters = place::Letters::of(look);
+        if let (Some(place::Wish::Within(b)), Some("fill")) = (near, look["size"].as_str()) {
+            letters = place::largest(text, letters, b[2], b[3]);
+        }
+        let mut v = json!({"t": "say", "text": text, "tone": tone, "n": n});
         // What is being written stays where it is, and so do the same words in another colour.
-        let stays = near.is_none() && self.note.lock().unwrap().as_ref().is_some_and(|m| m.map.is_some() && (going || m.text.trim() == text.trim()) && m.holds(text, px));
+        let (same, asked, had) = self.note.lock().unwrap().as_ref().filter(|m| m.map.is_some()).map_or((false, false, letters), |m| (m.text.trim() == text.trim() && !going, m.asked, m.letters));
+        if same && look["size"].is_null() {
+            letters = place::Letters { px: had.px, ..letters };
+        } else if letters != Default::default() || !look["size"].is_null() {
+            v["size"] = letters.px.into();
+        }
+        dress(&mut v, look);
+        let stays = (near.is_none() || going && asked) && self.note.lock().unwrap().as_ref().is_some_and(|m| m.map.is_some() && (going || same) && m.holds(text, letters));
         if stays {
             if let Some(m) = self.note.lock().unwrap().as_mut() {
                 (m.text, m.stands) = (text.into(), false);
@@ -267,7 +311,7 @@ impl App {
             self.shown(text);
             return self.show(v);
         }
-        if self.find_room(&mut v, text, text, px, near) || going {
+        if self.find_room(&mut v, text, text, letters, near) || going {
             self.shown(text);
             return self.show(v);
         }
@@ -277,7 +321,7 @@ impl App {
         tokio::spawn(async move {
             let _ = tokio::time::timeout(Duration::from_millis(1500), d.frames()).await;
             if me.said.load(Ordering::SeqCst) == n {
-                me.find_room(&mut v, &text, &text, px, near);
+                me.find_room(&mut v, &text, &text, letters, near);
                 me.shown(&text);
                 me.show(v);
             }
@@ -302,26 +346,26 @@ impl App {
     }
 
     /// The next piece of an answer that is still being written.
-    pub fn say_more(&self, piece: &str, start: bool, look: &Value) {
+    pub fn say_more(&self, piece: &str, start: bool, look: &Value, near: Option<place::Wish>) {
         let mut v = json!({"t": "say_delta", "text": piece, "start": start});
-        let (mut px, mut text) = (look["size"].as_f64(), piece.to_string());
+        let (mut letters, mut text) = (place::Letters::of(look), piece.to_string());
         if start {
             v["n"] = (self.said.fetch_add(1, Ordering::SeqCst) + 1).into();
-            for k in ["color", "size"] {
-                if !look[k].is_null() {
-                    v[k] = look[k].clone();
-                }
+            dress(&mut v, look);
+            if letters != Default::default() {
+                v["size"] = letters.px.into();
             }
             self.writing.store(true, Ordering::SeqCst);
         } else if let Some(m) = self.note.lock().unwrap().as_mut() {
             m.text += piece;
-            if m.map.is_none() || m.holds(&m.text, m.px) {
+            if m.map.is_none() || m.holds(&m.text, m.letters) {
                 return self.show(v);
             }
-            (px, text) = (m.px, m.text.clone());
+            (letters, text) = (m.letters, m.text.clone());
         }
         // Nobody knows yet how long it gets; when it outgrows its place it moves to a larger one.
-        self.find_room(&mut v, &text, &place::longer(&text), px, None);
+        let near = near.or_else(|| self.note.lock().unwrap().as_ref().filter(|m| !start && m.asked)?.wish);
+        self.find_room(&mut v, &text, &place::longer(&text), letters, near);
         self.show(v);
     }
 
@@ -347,21 +391,29 @@ impl App {
     }
 
     /// Finds the place for a text that will take about as much room as `room`, and puts it in the message. False if the screen can't be seen.
-    fn find_room(&self, v: &mut Value, text: &str, room: &str, px: Option<f64>, near: Option<place::Wish>) -> bool {
-        let Some(map) = self.map() else {
-            *self.note.lock().unwrap() = Some(Note { text: text.into(), px, ..Default::default() });
-            return false;
-        };
-        let wish = near.unwrap_or_else(|| self.beside_work());
-        let at = map.spot(&place::shapes(room, px), wish, &self.avoid());
-        if let Some(s) = &at {
-            v["at"] = json!(s.at[..3]);
-            v["plain"] = s.plain.into();
-            v["dark"] = s.dark.into();
+    fn find_room(&self, v: &mut Value, text: &str, room: &str, letters: place::Letters, near: Option<place::Wish>) -> bool {
+        let map = self.map();
+        let seen = map.is_some();
+        let mut note = Note { text: text.into(), letters, asked: near.is_some(), ..Default::default() };
+        if let Some(place::Wish::Within([x, y, w, _])) = near {
+            // A box is meant: there, that wide, whatever it covers.
+            let (sw, sh) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
+            let (x, y) = (x.clamp(8.0, sw - 120.0), y.clamp(8.0, sh - 40.0));
+            let w = w.clamp(100.0, sw - 8.0 - x);
+            let (plain, dark) = map.as_ref().map_or((false, true), |m| m.ground([x, y, w, place::height(room, letters, w)]));
+            (v["at"], v["plain"], v["dark"]) = (json!([x, y, w]), plain.into(), dark.into());
+            (note.at, note.fixed, note.wish) = ([x, y, w, sh - y], true, near);
+        } else if let Some(map) = &map {
+            let wish = near.unwrap_or_else(|| self.beside_work());
+            note.wish = Some(wish);
+            if let Some(s) = map.spot(&place::shapes(room, letters), wish, &self.avoid()) {
+                (v["at"], v["plain"], v["dark"]) = (json!(s.at[..3]), s.plain.into(), s.dark.into());
+                note.at = s.at;
+            }
         }
-        let map = at.is_some().then_some(map);
-        *self.note.lock().unwrap() = Some(Note { at: at.map(|s| s.at).unwrap_or_default(), map, wish: Some(wish), text: text.into(), px, ..Default::default() });
-        true
+        note.map = map.filter(|_| note.at[2] > 0.0);
+        *self.note.lock().unwrap() = Some(note);
+        seen
     }
 
     fn beside_work(&self) -> place::Wish {
@@ -397,7 +449,7 @@ impl App {
         }
         self.windows().await;
         let size = (v["w"].as_f64().unwrap_or(380.0) + 8.0, v["h"].as_f64().unwrap_or(260.0) + 44.0);
-        if let Some(s) = self.map().and_then(|m| m.spot(&[size], self.beside_work(), &self.avoid())) {
+        if let Some(s) = self.map().and_then(|m| m.spot(&[(size.0, size.1, 0.0)], self.beside_work(), &self.avoid())) {
             v["at"] = json!(s.at[..2]);
         }
     }
@@ -453,9 +505,9 @@ impl App {
             odd = 0;
             let mut avoid = self.avoid();
             avoid.push(m.at);
-            let mut shapes = vec![(m.at[2], m.at[3])];
-            shapes.extend(place::shapes(&m.text, m.px));
-            let to = map.spot(&shapes, m.wish.unwrap_or_else(|| self.beside_work()), &avoid).filter(|s| s.free);
+            let mut shapes = vec![(m.at[2], m.at[3], 0.0)];
+            shapes.extend(place::shapes(&m.text, m.letters));
+            let to = map.spot(&shapes, m.wish.unwrap_or_else(|| self.beside_work()), &avoid).filter(|s| s.free && !m.fixed);
             // With nowhere to go it stays, in a bubble that reads on anything.
             let (at, plain, dark) = to.map_or((m.at, false, false), |s| (s.at, s.plain, s.dark));
             m.at = at;
@@ -465,7 +517,7 @@ impl App {
     }
 
     /// Where the model wants its words: `top right`, a point or an area of the screen, or beside a control. None if there is no such thing.
-    async fn wish(&self, at: &Value) -> Option<place::Wish> {
+    pub async fn wish(&self, at: &Value) -> Option<place::Wish> {
         let (w, h) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
         let n: Vec<f64> = match at {
             Value::Array(a) => a.iter().filter_map(Value::as_f64).collect(),
@@ -480,6 +532,9 @@ impl App {
         let t = on(&json!({"on": at}));
         if t.is_empty() {
             return None;
+        }
+        if let [Some(x), Some(y), Some(w), Some(h)] = t.split(',').map(|n| n.trim().parse().ok()).collect::<Vec<Option<f64>>>()[..] {
+            return Some(place::Wish::Within([x, y, w, h]));
         }
         if let Some((x, y)) = self.point(&t) {
             return Some(place::Wish::At(x, y));
@@ -642,7 +697,7 @@ impl App {
     /// Which page is in use, without what changes from visit to visit. Empty outside the browser.
     pub fn page(&self) -> String {
         let web = self.desk.is_none() || *self.place.lock().unwrap() == Place::Web;
-        let url = self.browser_ready().filter(|_| web).and_then(|b| b.active().ok()).map(|t| t.url).unwrap_or_default();
+        let url = if web { self.browser_ready().and_then(|b| b.active().ok()).map(|t| t.url) } else { self.a11y.as_ref().map(|a| a.url()) }.unwrap_or_default();
         url.split(['?', '#']).next().unwrap_or_default().to_string()
     }
 
@@ -669,6 +724,20 @@ impl App {
 
     pub fn asking(&self) -> bool {
         !self.confirms.lock().unwrap().is_empty()
+    }
+
+    /// Before what can't be taken back: the end of a sentence may still change it, so it waits for that, and for the model to have heard it.
+    async fn settled(&self) {
+        let (mut talking, mut unheard) = (self.talking.subscribe(), self.unheard.subscribe());
+        while *talking.borrow() || *unheard.borrow() {
+            let _ = talking.wait_for(|t| !t).await;
+            let _ = unheard.wait_for(|u| !u).await;
+        }
+    }
+
+    async fn weigh(&self, title: String, detail: &str) -> Result<()> {
+        self.settled().await;
+        self.confirm(title, detail).await
     }
 
     /// Asks first, in careful mode only: normally what the user asked for includes the steps it takes.
@@ -766,6 +835,21 @@ impl App {
         p
     }
 
+    /// A new job begins: which tab of the user's browser it works in is yet to be seen.
+    pub fn begin(&self) {
+        *self.tab.lock().unwrap() = None;
+    }
+
+    /// Finds out which browser is the user's before the first address needs it.
+    pub async fn find_browser(&self) {
+        web::ready().await;
+    }
+
+    /// Whether tabs, pages and players are those of the user's browser.
+    async fn theirs(&self) -> bool {
+        !self.own && self.desk.is_some() && self.here().await == Place::Desk
+    }
+
     /// Whether another window is in use while our own browser has no page open.
     pub async fn elsewhere(&self) -> bool {
         self.here().await == Place::Desk && self.browser_ready().and_then(|b| b.active().ok()).is_none_or(|t| t.url == "about:blank")
@@ -785,13 +869,16 @@ impl App {
         match what {
             "open" => {
                 let to = [target.as_str(), text, s(a, "to")].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
-                self.open(to, a["new"] == true).await
+                self.open(to, a["new"] == true, a["own"] == true).await
             }
             "click" | "press" if a["all"] == true => {
+                if self.here().await == Place::Desk {
+                    return self.click_every(&target, a["set"].as_bool(), wait).await;
+                }
                 let b = self.browser().await?;
                 let v = self.web_target(&target, wait).await?;
                 if let Some(q) = gate::press(s(&v, "name")) {
-                    self.confirm(q, "every one on the page").await?;
+                    self.weigh(q, "every one on the page").await?;
                 }
                 let p = Self::screen(&v);
                 self.cursor(p.0, p.1, "click");
@@ -834,7 +921,7 @@ impl App {
                 }
                 let end = Instant::now() + Duration::from_millis(wait);
                 if self.here().await == Place::Desk {
-                    while self.desk_text(q).await.is_none() {
+                    while self.desk_text(q).await.is_none() && !self.on_page(q).await.is_some_and(|t| matching::norm(&t).contains(&matching::norm(q))) {
                         if Instant::now() > end {
                             bail!("\"{q}\" did not appear");
                         }
@@ -850,7 +937,8 @@ impl App {
             "read" => {
                 let q = if text.is_empty() { &target } else { text };
                 if self.here().await == Place::Desk {
-                    let t = match self.desk_text(q).await {
+                    // A page is read whole, whatever of it is in view.
+                    let t = match self.on_page(q).await.or(self.desk_text(q).await) {
                         Some(t) => t,
                         // What was asked about is often on the page they came from.
                         None => {
@@ -887,18 +975,12 @@ impl App {
             }
             "screenshot" => self.save_shot().await,
             "window" => {
+                if s(a, "op") == "close" {
+                    self.settled().await;
+                }
                 let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
                 let _h = self.hands.lock().await;
-                let before = self.windows().await.len();
-                let r = system::window(d, s(a, "op"), &target).await?;
-                // It fades out first. One that asks about unsaved work stays.
-                for _ in 0..if s(a, "op") == "close" { 40 } else { 0 } {
-                    if self.windows().await.len() < before {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Ok(r)
+                system::window(d, s(a, "op"), &target).await
             }
             "system" if s(a, "op") == "bead" => {
                 let to = if s(a, "to").is_empty() { text } else { s(a, "to") }.to_lowercase();
@@ -995,7 +1077,24 @@ impl App {
                 }
                 Ok("shown".into())
             }
+            "tab" if self.theirs().await => {
+                if s(a, "op") == "close" {
+                    self.settled().await;
+                }
+                self.their_tab(s(a, "op"), &target).await
+            }
+            "back" | "forward" if self.theirs().await => self.their_step(what == "back").await,
+            "media" if self.theirs().await => {
+                let to = match &a["to"] {
+                    Value::Number(n) => n.to_string(),
+                    v => v.as_str().unwrap_or_default().to_string(),
+                };
+                self.their_media(if s(a, "op").is_empty() { &target } else { s(a, "op") }, &to).await
+            }
             "tab" => {
+                if s(a, "op") == "close" {
+                    self.settled().await;
+                }
                 let b = self.browser().await?;
                 self.set_place(Place::Web);
                 self.point_at_browser(90.0, 72.0);
@@ -1053,7 +1152,7 @@ impl App {
         }
     }
 
-    async fn open(self: &Arc<Self>, t: &str, new: bool) -> Result<String> {
+    async fn open(self: &Arc<Self>, t: &str, new: bool, own: bool) -> Result<String> {
         if t.is_empty() {
             bail!("open needs a site, address or app name");
         }
@@ -1062,47 +1161,10 @@ impl App {
         }
         let app = if matching::url(t).is_none() && matching::file(t).is_none() && self.desk.is_some() { apps::find(t) } else { None };
         // An installed app wins over a website of the same name.
-        if let Some((name, id)) = &app
+        if let Some((name, file)) = &app
             && (matching::norm(name) == matching::norm(t) || matching::site(t).is_none())
         {
-            let ids = |w: Vec<Value>| w.iter().filter_map(|w| w["id"].as_u64()).collect::<Vec<_>>();
-            let at = self.windows().await;
-            let front = |w: &[Value]| w.iter().find(|w| w["focused"] == true && w["w"] != 0).map(|w| (w["id"].as_u64(), s(w, "app").to_string()));
-            let was = front(&at);
-            // One that is open already comes to the front, as from the dock; launching it again can leave it behind.
-            let mine = at.iter().filter(|w| !new && s(w, "app") == name && w["w"] != 0).max_by_key(|w| w["z"].as_i64()).and_then(|w| w["id"].as_u64());
-            let before = ids(at);
-            let shown = match (&self.desk, mine) {
-                (Some(d), Some(w)) => d.focus_window(w).await.unwrap_or(false),
-                _ => false,
-            };
-            if !shown {
-                apps::launch(id, self.desk.as_ref().map(|d| &d.bus)).await?;
-            }
-            self.set_place(Place::Desk);
-            let mut raised = false;
-            for _ in 0..200 {
-                tokio::time::sleep(Duration::from_millis(15)).await;
-                // GNOME may open the window behind the current one; bring it forward.
-                if !raised
-                    && let Some(d) = &self.desk
-                    && let Ok(w) = d.windows().await
-                    && let Some(new) = ids(w).into_iter().find(|i| !before.contains(i))
-                {
-                    raised = d.focus_window(new).await.unwrap_or(false);
-                }
-                // Not before it is its own window that is in front, and has a size to be moved by.
-                let all = self.windows().await;
-                let here = all.is_empty() || front(&all).is_some_and(|f| f.1 == *name || f.0.is_some_and(|i| !before.contains(&i)) || !shown && was.as_ref().is_some_and(|w| w.0 != f.0));
-                if here
-                    && let (Some(a), Some(_)) = (&self.a11y, &self.desk)
-                    && let Ok(w) = a.look(&all, None).await
-                    && !w.text.is_empty()
-                {
-                    return Ok(format!("{name} is open"));
-                }
-            }
-            return Ok(format!("started {name}"));
+            return self.open_app(name, file, new).await;
         }
         let file = matching::file(t);
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
@@ -1120,12 +1182,79 @@ impl App {
             self.confirm(q, &url).await?;
         }
         self.hosts.lock().unwrap().insert(gate::host(&url).to_string());
+        if !own && !self.own && self.desk.is_some() {
+            return self.visit(&url, new).await;
+        }
         let b = self.browser().await?;
         self.set_place(Place::Web);
         self.point_at_browser(260.0, 28.0);
         b.goto(&url, new).await?;
         self.browser_front(&b).await;
         Ok(format!("opened {}", gate::host(&url)))
+    }
+
+    /// Brings an installed app to the front, starting it if it isn't running. Only what really is in front counts as open:
+    /// whatever is typed next goes there.
+    async fn open_app(&self, name: &str, file: &PathBuf, new: bool) -> Result<String> {
+        let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
+        let at = self.windows().await;
+        let (was, before): (_, Vec<u64>) = (front(&at).map(id), at.iter().map(id).collect());
+        // One that is open already comes to the front, as from the dock; launching it again can leave it behind.
+        let mine = apps::windows(&at, name).into_iter().filter(|_| !new).max_by_key(|w| w["z"].as_i64()).map(id);
+        let shown = match (&self.desk, mine) {
+            (Some(d), Some(w)) => d.focus_window(w).await.unwrap_or(false),
+            _ => false,
+        };
+        let by_shell = match (&self.desk, file.file_name().and_then(|n| n.to_str())) {
+            (Some(d), Some(id)) if !shown => d.open_app(id, new).await,
+            _ => false,
+        };
+        if !shown && !by_shell {
+            apps::launch(file, self.desk.as_ref().map(|d| &d.bus)).await?;
+        }
+        self.set_place(Place::Desk);
+        // Large programs take their time to start.
+        let (began, patience) = (Instant::now(), Duration::from_secs(if shown { 3 } else { 20 }));
+        let mut raised = 0;
+        let its = loop {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            let all = self.windows().await;
+            // Without our extension there is nothing to go by.
+            if all.is_empty() && before.is_empty() && began.elapsed() > Duration::from_secs(3) {
+                return Ok(format!("started {name}; which window is in front can't be told here"));
+            }
+            let own: Vec<u64> = apps::windows(&all, name).into_iter().map(id).collect();
+            if let Some(f) = front(&all) {
+                let fresh = !before.contains(&id(f));
+                // Asked for one more window, some apps only show the one they have.
+                let late = !new || began.elapsed() > Duration::from_secs(4);
+                if fresh || late && (own.contains(&id(f)) || !shown && was != Some(id(f))) {
+                    break s(f, "app").to_string();
+                }
+            }
+            if began.elapsed() > patience {
+                let now = front(&all).map_or("nothing".into(), |f| format!("\"{}\" ({})", clip(s(f, "title"), 60), s(f, "app")));
+                bail!("{name} {} did not come to the front within {} s; in front is {now}", if shown { "is open but" } else { "was started but" }, patience.as_secs());
+            }
+            // GNOME may open the window behind the current one; bring it forward.
+            if let Some(d) = &self.desk
+                && let Some(w) = all.iter().filter(|w| w["w"] != 0).map(id).find(|i| !before.contains(i)).or(own.first().copied().filter(|_| !new))
+                && raised != w
+            {
+                raised = w;
+                let _ = d.focus_window(w).await;
+            }
+        };
+        // Until it has something to show, so that the next step doesn't come too early.
+        let end = Instant::now() + Duration::from_millis(if shown { 400 } else { 2500 });
+        while let Some(a) = &self.a11y
+            && Instant::now() < end
+            && !a.look(&self.others().await, None).await.is_ok_and(|w| !w.text.is_empty())
+        {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let called = if its.is_empty() || its == name { String::new() } else { format!(", as \"{its}\"") };
+        Ok(format!("{name} is in front{called}"))
     }
 
     /// Brings the browser out from behind another app's window, so that what was opened there is what is seen and used.
@@ -1253,7 +1382,7 @@ impl App {
         }
         if let Some(q) = gate::press(&name) {
             let b = self.browser().await?.active()?;
-            self.confirm(q, &format!("on {}", gate::host(&b.url))).await?;
+            self.weigh(q, &format!("on {}", gate::host(&b.url))).await?;
         }
         let p = Self::screen(&v);
         self.cursor(p.0, p.1, "click");
@@ -1274,6 +1403,46 @@ impl App {
         let a = self.a11y.as_ref()?;
         a.look(&self.others().await, None).await.ok()?;
         Some(a.read(q)).filter(|t| !t.is_empty())
+    }
+
+    /// What the page in the window in use says about `q`, also where it isn't in view; all of it without a `q`. None if there is no page, or nothing.
+    async fn on_page(&self, q: &str) -> Option<String> {
+        let a = self.a11y.as_ref()?;
+        a.look(&self.others().await, None).await.ok()?;
+        if !a.paged() {
+            return None;
+        }
+        Some(matching::pick(&a.whole().await?, q)).filter(|t| !t.is_empty())
+    }
+
+    /// Clicks every control of that name in the window in use, down to the end of its page.
+    async fn click_every(&self, on: &str, set: Option<bool>, wait: u64) -> Result<String> {
+        let first = self.desk_node(on, wait).await?;
+        if let Some(q) = gate::press(&first.name) {
+            self.weigh(q, "every one in the window").await?;
+        }
+        let (a, epoch) = (self.a11y.as_ref().unwrap(), self.epoch.load(Ordering::SeqCst));
+        let (mut done, mut n) = (HashSet::new(), 0);
+        for _ in 0..60 {
+            loop {
+                a.look(&self.others().await, None).await?;
+                let next = a.called(&first.name, first.role).into_iter().find(|c| !done.contains(&c.id));
+                let Some(c) = next else { break };
+                if self.epoch.load(Ordering::SeqCst) != epoch {
+                    bail!("stopped after {n} of them");
+                }
+                done.insert(c.id);
+                if !c.has(24) || set.is_some_and(|s| s == c.has(a11y::CHECKED)) {
+                    continue;
+                }
+                self.press_node(&c, "left", 1).await?;
+                n += 1;
+            }
+            if a.turn(0.8).await.is_none_or(|by| by.abs() < 0.01) {
+                break;
+            }
+        }
+        Ok(format!("clicked all {n} \"{}\"", first.name))
     }
 
     async fn hover(&self, on: &str, wait: u64) -> Result<String> {
@@ -1310,11 +1479,20 @@ impl App {
         {
             return Ok(n);
         }
+        let mut tried = None::<Instant>;
         loop {
             let w = self.others().await;
             let seen = a.look(&w, None).await;
             if let Some(n) = a.find(on).or_else(|| a.find_words(on)) {
                 return Ok(n);
+            }
+            // Elsewhere on the page, perhaps.
+            if a.paged() && tried.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
+                let there = a.reach(on).await;
+                tried = Some(Instant::now());
+                if there {
+                    continue;
+                }
             }
             if Instant::now() > end {
                 let t = seen.map(|w| w.app).unwrap_or_else(|_| "the window".into());
@@ -1380,24 +1558,28 @@ impl App {
             bail!("\"{}\" is disabled", n.name);
         }
         if let Some(q) = gate::press(&n.name) {
-            self.confirm(q, "in the app you are using").await?;
+            self.weigh(q, "in the app you are using").await?;
         }
+        self.press_node(&n, button, count).await
+    }
+
+    async fn press_node(&self, n: &a11y::Node, button: &str, count: u32) -> Result<String> {
         if let Some(b) = n.area {
             self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
         }
         let a = self.a11y.as_ref().unwrap();
-        if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(&n).await? {
+        if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(n).await? {
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
         let (Some(b), Some(d)) = (n.area, &self.desk) else {
-            if a.focus(&n).await && button == "left" {
+            if a.focus(n).await && button == "left" {
                 self.desk.as_ref().unwrap().key("Enter").await?;
                 return Ok(format!("pressed \"{}\" with the keyboard", n.name));
             }
             bail!("\"{}\" can't be pressed without the Computer Dive shell extension", n.name)
         };
         let _h = self.hands.lock().await;
-        self.bring(&n).await;
+        self.bring(n).await;
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.clear_way(&[(x, y)]).await;
         d.click(x, y, button, count).await?;
@@ -1416,8 +1598,17 @@ impl App {
                     if let Some(n) = a.focused_field() {
                         break Some(n);
                     }
-                    if !seen || Instant::now() > end {
-                        break a.first_field();
+                    if !seen {
+                        break None;
+                    }
+                    if Instant::now() > end {
+                        let fields = a.fields();
+                        match &fields[..] {
+                            // Whatever has the keyboard isn't told apart here.
+                            [] => break None,
+                            [one] => break Some(one.clone()),
+                            _ => bail!("nothing has the keyboard and there are {} fields, so nothing was typed; say which: {}", fields.len(), fields.iter().map(|f| format!("\"{}\"", f.name)).collect::<Vec<_>>().join(", ")),
+                        }
                     }
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 }
@@ -1436,7 +1627,7 @@ impl App {
             }
             let field = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
             if enter && let Some(q) = gate::enter(&field, text) {
-                self.confirm(q, &field).await?;
+                self.weigh(q, &field).await?;
             }
             if let Some(b) = n.as_ref().and_then(|n| n.area) {
                 self.cursor(b[0] + 12.0, b[1] + b[3] / 2.0, "type");
@@ -1456,7 +1647,8 @@ impl App {
                     }
                 } else {
                     self.bring(n).await;
-                    if !a.focus(n).await && !n.has(a11y::FOCUSED) {
+                    // One that has the keyboard keeps it: asking again can move it, to where it was a moment ago.
+                    if !(on.is_empty() && n.has(a11y::FOCUSED)) && !a.focus(n).await && !n.has(a11y::FOCUSED) {
                         let Some(b) = n.area else { bail!("\"{}\" would not take the keyboard, so nothing was typed", n.name) };
                         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
                         self.clear_way(&[(x, y)]).await;
@@ -1477,7 +1669,10 @@ impl App {
             if enter {
                 d.key("Enter").await?;
             }
-            return Ok(format!("typed into \"{field}\""));
+            let w = self.windows().await;
+            let whose = front(&w).map(|f| format!(" in {}", s(f, "app"))).unwrap_or_default();
+            let into = if field.is_empty() { "typed where the keyboard was".into() } else { format!("typed into \"{field}\"") };
+            return Ok(format!("{into}{whose}{}", if enter { " and pressed Enter" } else { "" }));
         }
         let b = self.browser().await?;
         b.ready(Duration::from_millis(wait)).await;
@@ -1529,7 +1724,7 @@ impl App {
             bail!("\"{name}\" has no option \"{text}\"; it has {}", o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | "));
         }
         if enter && let Some(q) = gate::enter(&name, text) {
-            self.confirm(q, &format!("on {}", gate::host(&b.active()?.url))).await?;
+            self.weigh(q, &format!("on {}", gate::host(&b.active()?.url))).await?;
         }
         let p = Self::screen(&v);
         self.cursor(p.0 - v["box"][2].as_f64().unwrap_or(0.0) / 2.0 + 14.0, p.1, "type");
@@ -1569,7 +1764,7 @@ impl App {
                 self.browser().await?.eval("__dive.target('focused')").await.map(|v| s(&v, "name").to_string()).unwrap_or_default()
             };
             if let Some(q) = gate::enter(&field, "").or(gate::press(&field)) {
-                self.confirm(q, &field).await?;
+                self.weigh(q, &field).await?;
             }
         }
         let _h = self.hands.lock().await;
@@ -1610,6 +1805,16 @@ impl App {
     async fn scroll(&self, on: &str, to: Option<&str>, by: f64) -> Result<String> {
         if self.here().await == Place::Desk {
             let d = self.desk.as_ref().unwrap();
+            if let Some(a) = &self.a11y {
+                a.look(&self.others().await, None).await?;
+                let words = to.filter(|t| !["top", "bottom"].contains(&t.to_lowercase().as_str())).or(Some(on).filter(|o| !o.is_empty() && self.point(o).is_none()));
+                if let Some(w) = words {
+                    return if a.reach(w).await { Ok(format!("\"{w}\" is in view")) } else { bail!("nothing called \"{w}\" to scroll to in this window") };
+                }
+                if to.is_none() && a.paged() && let Some(went) = a.turn(by).await {
+                    return Ok(if went.abs() < 0.01 { format!("already at the {}, nothing moved", if by > 0.0 { "end" } else { "top" }) } else { format!("scrolled {went:.1} screens") });
+                }
+            }
             let _h = self.hands.lock().await;
             match to {
                 Some(t) if t.eq_ignore_ascii_case("top") => d.key("ctrl+Home").await?,
@@ -1711,10 +1916,12 @@ impl App {
 
     /// Every control of the page, off the screen too. None outside the browser.
     pub async fn every(&self) -> Result<Option<Value>> {
-        let Some(b) = self.browser_ready() else { return Ok(None) };
         if self.here().await == Place::Desk {
-            return Ok(None);
+            let Some(a) = &self.a11y else { return Ok(None) };
+            a.look(&self.others().await, None).await?;
+            return Ok(a.every().await.map(Into::into));
         }
+        let Some(b) = self.browser_ready() else { return Ok(None) };
         b.ready(Duration::from_secs(4)).await;
         b.eval("__dive.every()").await.map(Some)
     }
@@ -1738,10 +1945,22 @@ impl App {
                 if let Some(b) = self.browser_ready() {
                     b.named().await;
                 }
-                let behind = self.browser_ready().and_then(|b| b.active().ok()).map(|t| format!(" [the browser is behind it, on \"{}\"]", t.title)).unwrap_or_default();
+                let behind = self.browser_ready().and_then(|b| b.active().ok()).filter(|t| t.url != "about:blank").map(|t| format!(" [your own browser is behind it, on \"{}\"]", t.title)).unwrap_or_default();
                 self.blind.store(l.mute || l.text.len() < 5, Ordering::Relaxed);
                 if l.text.len() > 1 {
-                    return Ok(self.delta(who, &format!("{} — {}{behind}", l.app, l.title), l.text, full, max));
+                    let mut head = format!("{} — {}", l.app, l.title);
+                    let p = &l.page;
+                    if !p.url.is_empty() {
+                        head = format!("{} — {} [in the user's {}]", l.title, p.url.chars().take(140).collect::<String>(), l.app);
+                    }
+                    if p.tabs.len() > 1 {
+                        let all: Vec<String> = p.tabs.iter().take(20).enumerate().map(|(n, t)| format!("{} {}", n + 1, t.1.chars().take(28).collect::<String>())).collect();
+                        head += &format!(" [tab {} of {}: {}]", p.tab + 1, p.tabs.len(), all.join(" | "));
+                    }
+                    if let Some((long, above)) = p.screens.filter(|s| s.0 > 1.2) {
+                        head += &format!(" [screen {:.1} of {long:.1}]", above + 1.0);
+                    }
+                    return Ok(self.delta(who, &(head + &behind), l.text, full, max));
                 }
             }
             // Never another window's text in its place.
@@ -2005,6 +2224,9 @@ impl App {
     /// `grid` lays out cells and `cell` puts a shape in one of them, for the same reason.
     async fn place_shape(&self, mut sh: Value) -> Result<Value> {
         let num = |v: &Value, k: &str| v[k].as_f64();
+        if let Some(px) = place::size(&sh["size"]) {
+            sh["size"] = px.into();
+        }
         if sh["k"] == "grid" {
             let (rows, cols) = (num(&sh, "rows").unwrap_or(3.0).clamp(1.0, 40.0), num(&sh, "cols").unwrap_or(3.0).clamp(1.0, 40.0));
             let (sw, sh_) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));
@@ -2163,7 +2385,7 @@ impl App {
 
     /// Runs a shell command.
     pub async fn run(self: &Arc<Self>, cmd: &str) -> Result<String> {
-        self.confirm("Run a command".into(), cmd).await?;
+        self.weigh("Run a command".into(), cmd).await?;
         let epoch = self.epoch.load(Ordering::SeqCst);
         let stop = self.stopped.notified();
         tokio::pin!(stop);
@@ -2301,6 +2523,37 @@ pub mod apps {
             .map(|x| (x.1.clone(), x.2.clone()))
     }
 
+    /// The windows of an installed app. Its launcher may leave out part of the name its window goes by, or the other way round
+    /// ("T3 Code", "T3 Code (Beta)"); a longer name that is another installed app's is that app.
+    pub fn windows<'a>(all: &'a [Value], name: &str) -> Vec<&'a Value> {
+        let of = |is: &dyn Fn(&str) -> bool| all.iter().filter(|w| w["w"] != 0 && is(s(w, "app"))).collect::<Vec<_>>();
+        let exact = of(&|app| app == name);
+        if !exact.is_empty() {
+            return exact;
+        }
+        let begins = |a: &str, b: &str| !b.is_empty() && (a == b || a.starts_with(&format!("{b} ")));
+        let n = matching::norm(name);
+        of(&|app| {
+            let a = matching::norm(app);
+            (begins(&a, &n) || begins(&n, &a)) && !list().iter().any(|x| x.0 == app)
+        })
+    }
+
+    /// An app by the name of its launcher: what it is called, its file, and how it is started.
+    pub fn launcher(id: &str) -> Option<(String, PathBuf, String)> {
+        let file = dirs().into_iter().map(|d| d.join(id)).find(|f| !id.is_empty() && f.is_file())?;
+        let t = std::fs::read_to_string(&file).ok()?;
+        let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).map(str::to_string);
+        Some((get("Name=")?, file, get("Exec=")?))
+    }
+
+    /// The program of a browser that knows Chromium's profiles.
+    pub fn chromium_program(exec: &str) -> Option<String> {
+        let exe = exec.split_whitespace().next()?.trim_matches('"');
+        let name = PathBuf::from(exe).file_name()?.to_string_lossy().to_lowercase();
+        ["chrom", "brave", "edge", "vivaldi", "opera"].iter().any(|b| name.contains(b)).then(|| exe.to_string())
+    }
+
     /// How to start an app built on Chromium so that it can be read: without being told to, it stays blank to us.
     fn chromium(file: &PathBuf) -> Option<(String, Vec<String>)> {
         let t = std::fs::read_to_string(file).ok()?;
@@ -2342,5 +2595,20 @@ pub mod apps {
             .stderr(std::process::Stdio::null())
             .spawn()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_apps_windows_may_go_by_a_longer_name() {
+        let all = [("Zebra Notes (Beta)", 1), ("Zebra", 2), ("Zebras", 3), ("", 4), ("My Zebra Notes", 5)].map(|(app, id)| json!({"app": app, "id": id, "w": 100}));
+        let ids = |name: &str| apps::windows(&all, name).iter().filter_map(|w| w["id"].as_u64()).collect::<Vec<_>>();
+        assert_eq!(ids("Zebra Notes"), [1, 2]);
+        assert_eq!(ids("Zebras"), [3]);
+        assert_eq!(ids("Zebra Notes (Beta)"), [1]);
+        assert_eq!(ids("Notes"), [0u64; 0]);
     }
 }

@@ -13,7 +13,7 @@ static BOOK: LazyLock<Mutex<BTreeMap<String, Value>>> = LazyLock::new(|| {
 const SLOT: &str = "{x}";
 
 /// Words that make a request depend on what is on screen that day.
-const FRESH: &[&str] = &["latest", "newest", "last", "this", "that", "it", "here", "current", "today", "cheapest", "best", "unread", "recent", "same", "again", "them", "his", "her", "other", "next", "first", "one", "ones", "too", "also", "more", "another", "both", "those", "these", "there", "then", "back", "now", "instead", "else", "tomorrow", "tonight"];
+pub const FRESH: &[&str] = &["latest", "newest", "last", "this", "that", "it", "here", "current", "today", "cheapest", "best", "unread", "recent", "same", "again", "them", "his", "her", "other", "next", "first", "one", "ones", "too", "also", "more", "another", "both", "those", "these", "there", "then", "back", "now", "instead", "else", "tomorrow", "tonight"];
 
 /// `page` is where the request began: steps that start on a page only make sense there.
 pub fn learn(ask: &str, acts: &[Value], page: &str) {

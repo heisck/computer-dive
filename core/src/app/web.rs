@@ -1,0 +1,388 @@
+//! The user's own browser: where addresses open unless they ask for ours. It is worked like any other app, by its window, its keyboard and
+//! what it tells the accessibility bus, so that they are signed in everywhere and nothing has to be set up in it.
+use super::*;
+use crate::settings;
+use tokio::sync::OnceCell;
+
+/// The browser that addresses open in here.
+struct Browser {
+    name: String,
+    file: PathBuf,
+    /// Its program with the profile to use, where one is set and the program knows profiles.
+    with: Option<Vec<String>>,
+}
+
+/// The default browser, asked for once.
+async fn theirs() -> Option<&'static Browser> {
+    static B: OnceCell<Option<Browser>> = OnceCell::const_new();
+    B.get_or_init(|| async {
+        let o = tokio::process::Command::new("xdg-settings").args(["get", "default-web-browser"]).output().await.ok()?;
+        let (name, file, exec) = apps::launcher(String::from_utf8_lossy(&o.stdout).trim())?;
+        let with = settings::profile().and_then(|p| Some(vec![apps::chromium_program(&exec)?, format!("--profile-directory={p}")]));
+        Some(Browser { name, file, with })
+    })
+    .await
+    .as_ref()
+}
+
+/// Finds out early which it is, so that the first address doesn't wait for that.
+pub async fn ready() {
+    theirs().await;
+}
+
+impl Browser {
+    /// Has it open `url`, in a new tab if it is running.
+    fn go(&self, url: &str) -> Result<()> {
+        let (exe, args) = match &self.with {
+            Some(w) => (w[0].clone(), vec![w[1].clone(), url.into()]),
+            None => ("gio".into(), vec!["launch".into(), self.file.to_string_lossy().into_owned(), url.into()]),
+        };
+        let quiet = std::process::Stdio::null;
+        // Not one of our children: it outlives us.
+        std::process::Command::new(exe).env_remove("CHROME_DESKTOP").args(args).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn()?;
+        Ok(())
+    }
+}
+
+/// Nothing there yet: what a new tab shows until its page comes.
+fn blank(url: &str) -> bool {
+    url.is_empty() || ["about:blank", "about:newtab", "about:home", "about:privatebrowsing"].contains(&url) || url.starts_with("chrome://new-tab") || url.starts_with("chrome://newtab")
+}
+
+/// Firefox keeps the address it could not load; only the title tells.
+fn failed(url: &str, title: &str) -> bool {
+    title == "Problem loading page" || url.starts_with("chrome-error:") || url.starts_with("about:neterror") || url.starts_with("about:certerror")
+}
+
+/// What the front page of a site is called, for those that are kept open in a tab.
+const HOMES: [(&str, &str); 14] = [
+    ("www.youtube.com", "youtube"),
+    ("web.whatsapp.com", "whatsapp"),
+    ("github.com", "github"),
+    ("x.com", "home x"),
+    ("www.linkedin.com", "feed linkedin"),
+    ("www.facebook.com", "facebook"),
+    ("www.instagram.com", "instagram"),
+    ("chatgpt.com", "chatgpt"),
+    ("claude.ai", "claude"),
+    ("drive.google.com", "my drive google drive"),
+    ("www.netflix.com", "home netflix"),
+    ("www.twitch.tv", "twitch"),
+    ("web.telegram.org", "telegram web"),
+    // With the user's address before it.
+    ("mail.google.com", "gmail"),
+];
+
+/// What a tab with the front page at `url` is called. None for any other page.
+fn home(url: &str) -> Option<&'static str> {
+    let rest = url.split_once("://")?.1.trim_end_matches('/');
+    HOMES.iter().find(|h| h.0 == rest).map(|h| h.1)
+}
+
+/// Whether a tab called `title` has the front page called `home`: open already, it needn't be opened again.
+fn shows(title: &str, home: &str) -> bool {
+    // "(3) WhatsApp": how much is new.
+    let t = title.trim_start_matches(|c: char| "()+ ".contains(c) || c.is_ascii_digit());
+    let t = matching::norm(t);
+    if home == "gmail" { title.contains('@') && t.ends_with(" gmail") } else { t == home }
+}
+
+fn id(w: &Value) -> u64 {
+    w["id"].as_u64().unwrap_or(0)
+}
+
+impl App {
+    fn reader(&self) -> Result<&a11y::Desktop> {
+        self.a11y.as_ref().ok_or_else(|| anyhow!("the user's browser can't be read here; open(address, {{own: true}}) uses yours"))
+    }
+
+    /// Opens an address in the user's browser: in the tab this job already has there, in one that shows it already, or in a new one.
+    pub async fn visit(self: &Arc<Self>, url: &str, new: bool) -> Result<String> {
+        let b = theirs().await.ok_or_else(|| anyhow!("no default browser is set on this computer; open(address, {{own: true}}) uses yours"))?;
+        let (d, a, host) = (self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?, self.reader()?, gate::host(url));
+        self.set_place(Place::Desk);
+        let all = self.windows().await;
+        let mine: Vec<Value> = apps::windows(&all, &b.name).into_iter().cloned().collect();
+        let here = front(&all).filter(|w| mine.iter().any(|m| id(m) == id(w))).map(id);
+        // Its windows are of one program.
+        let pid = mine.first().and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32;
+        if !new
+            && let Some(home) = home(url)
+            && let Some((tab, title, window)) = a.all_tabs(pid).await.into_iter().find(|t| shows(&t.1, home))
+        {
+            self.point_at_bar(a);
+            a.show_tab(&tab).await;
+            let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
+            self.in_front(w.filter(|w| Some(*w) != here)).await?;
+            *self.tab.lock().unwrap() = Some(tab);
+            return Ok(format!("{title} was open already, its tab is in front"));
+        }
+        let before = if here.is_some() { a.page(&all).await } else { None };
+        // What another window hides can't be asked for its page, but its tabs are known: what comes is in none of those.
+        let known: Vec<a11y::Ref> = if before.is_none() && !mine.is_empty() { a.all_tabs(pid).await.into_iter().map(|t| t.0).collect() } else { vec![] };
+        let ours = self.tab.lock().unwrap().clone();
+        self.point_at_bar(a);
+        let same = match &before {
+            Some(p) if !new && ours.is_some() && p.front() == ours.as_ref() => self.address(d, a, url).await?,
+            _ => false,
+        };
+        if !same {
+            b.go(url)?;
+            if let ([w], None) = (&mine[..], here) {
+                // The only one it can come up in.
+                let _ = d.focus_window(id(w)).await;
+            }
+        }
+        // Until the page has come: another document, with an address.
+        let (began, was) = (Instant::now(), before.as_ref().map(|p| (p.at.clone(), p.url.clone())));
+        let patience = Duration::from_secs(if mine.is_empty() { 20 } else { 10 });
+        let (mut raised, mut mute, mut asked) = (0, None::<Instant>, Instant::now());
+        loop {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let now = self.windows().await;
+            let its: Vec<&Value> = apps::windows(&now, &b.name);
+            // GNOME leaves the window where it was, behind the one in use, when a program opens something in it.
+            let changed = its.iter().find(|w| mine.iter().find(|m| id(m) == id(w)).is_none_or(|m| s(m, "title") != s(w, "title")));
+            let shown = front(&now).map(id);
+            if let Some(w) = changed.filter(|_| !same).map(|w| id(w)).filter(|w| Some(*w) != shown && raised != *w) {
+                raised = w;
+                let _ = d.focus_window(w).await;
+                continue;
+            }
+            if its.iter().any(|w| Some(id(w)) == shown) {
+                match a.page(&now).await {
+                    Some(p) if !blank(&p.url) && was != Some((p.at.clone(), p.url.clone())) && !p.front().is_some_and(|t| known.contains(t)) => {
+                        *self.tab.lock().unwrap() = p.front().cloned();
+                        let title = p.tabs.get(p.tab).map(|t| t.1.as_str()).unwrap_or("the browser shows an error");
+                        if failed(&p.url, title) {
+                            bail!("{host} did not load: {title}");
+                        }
+                        let came = gate::host(&p.url);
+                        let led = if came.trim_start_matches("www.") == host.trim_start_matches("www.") || came.is_empty() { String::new() } else { format!(", which led to {came}") };
+                        return Ok(format!("opened {host}{led}, in the user's {}", b.name));
+                    }
+                    // One that has just started tells what it shows only after somebody has looked.
+                    Some(p) if p.url.is_empty() && asked.elapsed() > Duration::from_millis(250) => {
+                        let _ = a.look(&now, None).await;
+                        asked = Instant::now();
+                    }
+                    Some(_) => mute = None,
+                    // It doesn't tell what it shows: then its title has to do, once it has changed and stays.
+                    None if changed.is_some() => {
+                        if mute.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(900) {
+                            *self.tab.lock().unwrap() = None;
+                            return Ok(format!("opened {host} in the user's {}, which can't be read as text until it is started again", b.name));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if began.elapsed() > patience {
+                let what = front(&now).map_or("nothing".into(), |f| format!("\"{}\" ({})", clip(s(f, "title"), 60), s(f, "app")));
+                bail!("{host} has not come up in {} after {} s; in front is {what}", b.name, patience.as_secs());
+            }
+        }
+    }
+
+    /// Puts an address in the browser's own field, for the tab in front. False, with nothing typed, if the field didn't take the keyboard.
+    async fn address(&self, d: &Arc<crate::desk::Desk>, a: &a11y::Desktop, url: &str) -> Result<bool> {
+        let Some((bar, _)) = a.bar() else { return Ok(false) };
+        let _h = self.hands.lock().await;
+        d.key("ctrl+l").await?;
+        if !a.gets(&bar, a11y::FOCUSED).await {
+            return Ok(false);
+        }
+        d.write(url, false).await?;
+        // Or what it guesses the rest to be goes along.
+        d.key("Delete").await?;
+        d.key("Enter").await?;
+        Ok(true)
+    }
+
+    fn point_at_bar(&self, a: &a11y::Desktop) {
+        if let Some((_, b)) = a.bar() {
+            self.cursor(b[0] + 60.0_f64.min(b[2] / 2.0), b[1] + b[3] / 2.0, "click");
+        }
+    }
+
+    /// Brings a window to the front and waits until it is there.
+    async fn in_front(&self, w: Option<u64>) -> Result<()> {
+        let (Some(w), Some(d)) = (w, &self.desk) else { return Ok(()) };
+        d.focus_window(w).await?;
+        for _ in 0..60 {
+            if front(&self.windows().await).map(id) == Some(w) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        bail!("the browser's window did not come to the front")
+    }
+
+    /// The browser in use with its tabs, its window brought to the front if another is.
+    async fn tabs_here(&self) -> Result<(Vec<Value>, a11y::Page)> {
+        let a = self.reader()?;
+        let all = self.windows().await;
+        if let Some(p) = a.page(&all).await.filter(|p| p.browser()) {
+            return Ok((all, p));
+        }
+        let b = theirs().await.ok_or_else(|| anyhow!("no browser is in front"))?;
+        let w = apps::windows(&all, &b.name).into_iter().max_by_key(|w| w["z"].as_i64()).map(id).ok_or_else(|| anyhow!("no window of {} is open", b.name))?;
+        self.in_front(Some(w)).await?;
+        let all = self.windows().await;
+        let p = a.page(&all).await.filter(|p| p.browser()).ok_or_else(|| anyhow!("{} doesn't tell its tabs; use key('ctrl+Tab') and a picture", b.name))?;
+        Ok((all, p))
+    }
+
+    /// Waits until `is` says so of the browser in front.
+    async fn until(&self, ms: u64, is: impl Fn(&a11y::Page) -> bool) -> bool {
+        let Ok(a) = self.reader() else { return false };
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            if a.page(&self.windows().await).await.is_some_and(|p| is(&p)) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        false
+    }
+
+    /// `tab()` in the user's browser.
+    pub async fn their_tab(&self, op: &str, which: &str) -> Result<String> {
+        let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        let (all, p) = self.tabs_here().await?;
+        let titles = || p.tabs.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(" | ");
+        let a = self.reader()?;
+        if op != "close" && which == "new" {
+            {
+                let _h = self.hands.lock().await;
+                d.key("ctrl+t").await?;
+            }
+            if !self.until(1500, |now| now.front() != p.front()).await {
+                bail!("no new tab came up");
+            }
+            // It is this job's from now on.
+            *self.tab.lock().unwrap() = a.page(&self.windows().await).await.and_then(|p| p.front().cloned());
+            return Ok("new tab".into());
+        }
+        if op != "close" && which != "close" {
+            let hit = match which.trim_start_matches("tab ").parse::<usize>() {
+                Ok(n) => p.tabs.get(n.wrapping_sub(1)).cloned(),
+                _ => best(&p.tabs, which),
+            };
+            let (tab, title) = match hit {
+                Some(t) => t,
+                None => {
+                    // In another of its windows.
+                    let pid = front(&all).and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32;
+                    let others = a.all_tabs(pid).await;
+                    let list: Vec<_> = others.iter().map(|t| (t.0.clone(), t.1.clone())).collect();
+                    let t = best(&list, which).ok_or_else(|| anyhow!("no tab matches \"{which}\"; open are: {}", titles()))?;
+                    let window = others.iter().find(|o| o.0 == t.0).map(|o| o.2.clone()).unwrap_or_default();
+                    self.in_front(all.iter().find(|w| s(w, "title") == window).map(id)).await?;
+                    t
+                }
+            };
+            a.show_tab(&tab).await;
+            if !self.until(1500, |now| now.front() == Some(&tab)).await {
+                bail!("the tab \"{title}\" did not come to the front");
+            }
+            *self.tab.lock().unwrap() = Some(tab);
+            return Ok(format!("switched to {title}"));
+        }
+        // Closing: the one in front, or those that are called so.
+        let which = if op == "close" { which } else { "" };
+        let nth = which.trim_start_matches("tab ").parse::<usize>().ok();
+        let gone: Vec<(usize, &(_, String))> = p
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| match which {
+                "" => *i == p.tab,
+                "all" => true,
+                "others" | "other" => *i != p.tab,
+                _ if nth.is_some() => nth == Some(i + 1),
+                w => matching::about(&t.1, w),
+            })
+            .collect();
+        if gone.is_empty() {
+            bail!("no tab matches \"{which}\"; open are: {}", titles());
+        }
+        let n = gone.len();
+        for (_, (tab, title)) in gone {
+            a.show_tab(tab).await;
+            if !a.gets(tab, a11y::SELECTED).await {
+                bail!("the tab \"{title}\" did not come to the front, so it was not closed");
+            }
+            {
+                let _h = self.hands.lock().await;
+                d.key("ctrl+w").await?;
+            }
+            // With its last tab the window goes too.
+            let end = Instant::now() + Duration::from_millis(2000);
+            loop {
+                let now = self.windows().await;
+                let there = match a.page(&now).await {
+                    Some(p) if p.browser() => p.tabs.iter().any(|t| t.0 == *tab),
+                    _ => a.alive(tab).await && now.iter().any(|w| w["focused"] == true && all.iter().any(|o| o["focused"] == true && id(o) == id(w))),
+                };
+                if !there {
+                    break;
+                }
+                if Instant::now() > end {
+                    bail!("the tab \"{title}\" is still open; it may be asking whether to leave the page");
+                }
+                tokio::time::sleep(Duration::from_millis(12)).await;
+            }
+        }
+        // Back to where they were, if that is still there.
+        if let Some(t) = p.front() && a.alive(t).await {
+            a.show_tab(t).await;
+        }
+        Ok(format!("closed {n} tab{}", if n == 1 { "" } else { "s" }))
+    }
+
+    /// Back or forward in the user's browser.
+    pub async fn their_step(&self, back: bool) -> Result<String> {
+        let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        let (_, p) = self.tabs_here().await?;
+        {
+            let _h = self.hands.lock().await;
+            d.key(if back { "alt+Left" } else { "alt+Right" }).await?;
+        }
+        let way = if back { "back" } else { "forward" };
+        if !self.until(4000, |now| !now.url.is_empty() && (&now.at, &now.url) != (&p.at, &p.url)).await {
+            bail!("going {way} changed nothing: there may be no page to go to");
+        }
+        Ok(format!("went {way}"))
+    }
+
+    /// What plays on this computer, in the browser or elsewhere, through the controls that programs give the desktop.
+    pub async fn their_media(&self, op: &str, to: &str) -> Result<String> {
+        let bus = &self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?.bus;
+        crate::system::media(bus, op, to).await
+    }
+}
+
+fn best(tabs: &[(a11y::Ref, String)], which: &str) -> Option<(a11y::Ref, String)> {
+    let hits = tabs.iter().map(|t| (matching::score(which, &t.1, "tab"), t)).filter(|h| h.0 >= 45.0);
+    hits.max_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1.clone()).or_else(|| tabs.iter().rev().find(|t| t.1.to_lowercase().contains(&which.to_lowercase())).cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_site_that_is_open_is_known_by_its_tab() {
+        for (title, url) in [
+            ("YouTube", "https://www.youtube.com/"),
+            ("(12) YouTube", "https://www.youtube.com/"),
+            ("(3) WhatsApp", "https://web.whatsapp.com/"),
+            ("Inbox (4) - someone@example.org - Gmail", "https://mail.google.com/"),
+        ] {
+            assert!(shows(title, home(url).unwrap()), "{title}");
+        }
+        assert!(!shows("A song - YouTube", "youtube") && !shows("How Gmail works", "gmail"));
+        assert!(home("https://www.youtube.com/watch?v=1").is_none() && home("https://example.org/").is_none());
+        assert!(blank("about:blank") && blank("") && blank("chrome://new-tab-page/") && !blank("https://example.org/"));
+    }
+}

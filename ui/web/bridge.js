@@ -20,5 +20,12 @@
     },
     core(msg) { dive.host({ t: 'core', msg }); }, // to the core, over its socket
   });
+  // The fonts a text can be asked for in: by one of these words, or by a font's own name; '' for the usual one.
+  const FONTS = { sans: '', serif: '"Noto Serif", Georgia, serif', mono: 'ui-monospace, "Adwaita Mono", monospace', hand: '"Z003", "Segoe Print", "Bradley Hand", cursive', round: 'ui-rounded, Nunito, "Varela Round", sans-serif' };
+  dive.font = (/** @type {any} */ name) => {
+    if (typeof name !== 'string' || !name.trim()) return '';
+    const known = name.trim().toLowerCase().replace(/^(sans)[- ]serif$/, '$1').replace(/^(mono)space$|^(hand)(writing|written)$|^cursive$/, (m, a, b) => a ?? b ?? 'hand');
+    return FONTS[known] ?? `"${name.replace(/["\\\n]/g, '')}", var(--font)`;
+  };
   tauri?.event.listen('dive', (event) => dive.recv(event.payload));
 })();

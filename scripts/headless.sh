@@ -24,6 +24,7 @@ if [ -f "$repo/shell-extension/metadata.json" ]; then
   cp -r "$repo/shell-extension" "$rt/home/.local/share/gnome-shell/extensions/$uuid"
 fi
 unset PULSE_SERVER DISPLAY WAYLAND_DISPLAY XAUTHORITY GNOME_SETUP_DISPLAY  # all of them lead to the real desktop
+unset NO_AT_BRIDGE  # handed down by a terminal inside an Electron app; programs started with it can't be read
 # For a test of an AI CLI whose sign-in is in the keyring, which is on the real session bus.
 export REAL_DBUS=${DBUS_SESSION_BUS_ADDRESS:-}
 export REAL_HOME=$real_home XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/home/.config" XDG_DATA_HOME="$rt/home/.local/share" \

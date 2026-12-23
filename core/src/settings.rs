@@ -88,6 +88,36 @@ struct Section {
 struct File {
     brain: Section,
     listener: Section,
+    /// Who follows a longer job in a few words, and who is asked when it goes wrong or right (`coach.rs`).
+    lookout: Section,
+    coach: Section,
+    browser: Browser,
+    /// false: nothing is learned from the jobs it does.
+    learning: Option<bool>,
+}
+
+/// Where web addresses open.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct Browser {
+    /// "own": in the agent's browser, which is signed in nowhere. Otherwise in the user's.
+    r#use: Option<String>,
+    /// Which profile of the user's browser, by the name of its folder ("Default"), where it has several. Otherwise the one they used last.
+    profile: Option<String>,
+}
+
+/// Whether each job is looked back on, for what will help with the next.
+pub fn learning() -> bool {
+    std::env::var("DIVE_LEARN").map_or_else(|_| file().learning.unwrap_or(true), |v| v != "off")
+}
+
+/// Whether addresses open in the agent's own browser when nobody says where.
+pub fn own_browser() -> bool {
+    std::env::var("DIVE_WEB").ok().or_else(|| file().browser.r#use.clone()).is_some_and(|u| u == "own")
+}
+
+pub fn profile() -> Option<String> {
+    std::env::var("DIVE_WEB_PROFILE").ok().or_else(|| file().browser.profile.clone()).filter(|p| !p.is_empty() && !p.contains(['/', '\n']))
 }
 
 fn path() -> PathBuf {
@@ -97,7 +127,7 @@ fn path() -> PathBuf {
 
 fn parse(text: &str) -> Result<File, String> {
     let f: File = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    for p in [&f.brain.provider, &f.listener.provider].into_iter().flatten() {
+    for p in [&f.brain.provider, &f.listener.provider, &f.lookout.provider, &f.coach.provider].into_iter().flatten() {
         Provider::parse(p).map_err(|e| e.to_string())?;
     }
     Ok(f)
@@ -126,7 +156,7 @@ static KEYS: OnceLock<Vec<(String, String)>> = OnceLock::new();
 /// Takes the keys out of the environment, so that nothing started from here (apps, the browser, commands) has them.
 /// Called before there is a second thread.
 pub fn take_keys() {
-    let keys: Vec<_> = [&file().brain.key_env, &file().listener.key_env].into_iter().flatten().filter_map(|k| Some((k.clone(), std::env::var(k).ok()?))).collect();
+    let keys: Vec<_> = [&file().brain.key_env, &file().listener.key_env, &file().lookout.key_env, &file().coach.key_env].into_iter().flatten().filter_map(|k| Some((k.clone(), std::env::var(k).ok()?))).collect();
     if !keys.is_empty() {
         for (k, _) in &keys {
             // SAFETY: only one thread runs, so nobody reads the environment meanwhile.
@@ -193,6 +223,19 @@ fn listening(brain: &Choice, file: &Section, ear_model: Option<String>) -> Choic
         c.effort.get_or_insert_with(|| "low".into());
     }
     c
+}
+
+/// The lookout, the smallest there is, and the coach.
+pub fn watchers(brain: &Choice) -> (Choice, Choice) {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (mut lookout, mut coach) = (listening(brain, &file().lookout, var("DIVE_LOOKOUT_MODEL")), listening(brain, &file().coach, var("DIVE_COACH_MODEL")));
+    if lookout.provider == Provider::Claude {
+        lookout.usual = Some("haiku");
+    }
+    if coach.provider != Provider::Openai && file().coach.effort.is_none() {
+        coach.effort = Some("medium".into());
+    }
+    (lookout, coach)
 }
 
 /// The brain's and the listener's AI. With no provider set, the first one that is installed and signed in.

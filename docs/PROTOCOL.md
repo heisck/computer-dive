@@ -10,7 +10,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `t` | Fields | Meaning |
 |---|---|---|
 | `partial` | `utt`, `text`, `stable`, `audio_ms` | Live text of the utterance so far. `stable` is the prefix that won't change. |
-| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms` | A finished instruction, sent while the user may still be talking. `final` = the user stopped. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
+| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `cut`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
 | `vad` | `speaking` | Speech started or stopped. |
 | `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. |
 | `clear` | `on` | Whether the user can be told apart from what the speakers play (the echo filter has settled). While `false`, words heard over sound may be the video's. |
@@ -19,6 +19,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 
 ## core → voice
 `{"t":"hotwords","words":[≤25]}` names on screen now · `{"t":"mic","on":bool}` · `{"t":"duck","on":bool}` our own media is playing ·
+`{"t":"cut","utt":n}` this utterance is meant for us and can be begun on: send what is certain of it now, as a `clause` with `cut` ·
 `{"t":"sounds","want":[…]}` the sounds to listen for, on connecting and whenever it changes; while it is empty none of that runs.
 
 ## core → ui
@@ -62,7 +63,7 @@ through the extension's `Tap` and `Drag`, which leave the user's pointer alone, 
 ## GNOME Shell extension (session D-Bus)
 Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
 `GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z}]` (frame rect, stacking order) ·
-`FocusWindow(t id) → b` · `WindowAction(t id, s what) → b`, where id 0 is the focused window (never one of ours) and
+`FocusWindow(t id) → b` · `OpenApp(s desktop-file, b another-window) → b`, as a click in the dock does it, so no "… is ready" message · `WindowAction(t id, s what) → b`, where id 0 is the focused window (never one of ours) and
 `what` is `minimize`, `maximize`, `restore`, `close`, `fullscreen`, `center`, `left`, `right`, `top`, `bottom`, `top-left`,
 `top-right`, `bottom-left`, `bottom-right`, `larger`, `smaller`, `next-workspace`, `previous-workspace`, `raise` or
 `move:x,y,w,h`; it works on the monitor's work area and returns false if the window can't do that ·

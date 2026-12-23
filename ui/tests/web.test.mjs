@@ -102,7 +102,9 @@ const backdrop = () => {
 };
 
 const overlay = await open('overlay.html', 1280, 800);
+const answer = await open('answer.html', 1280, 800);
 await overlay.evaluate(backdrop);
+await answer.evaluate(backdrop);
 await test('overlay: every shape kind draws, then erases', async () => {
   await send(overlay, { t: 'draw', id: 'a', shapes: [
     { k: 'circle', x: 170, y: 190, r: 70, color: 'blue' }, { k: 'rect', x: 280, y: 130, w: 200, h: 90 },
@@ -118,8 +120,6 @@ await test('overlay: every shape kind draws, then erases', async () => {
   assert.ok(await overlay.locator('#ink path').count() > 80);
   assert.equal(await overlay.locator('.step').count(), 2);
   await send(overlay, { t: 'predict', box: [620, 640, 150, 40], label: 'Subscribe' });
-  await send(overlay, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'move' });
-  await send(overlay, { t: 'cursor', x: 700, y: 665, ms: 160, act: 'click', label: 'Subscribe' });
   await overlay.waitForTimeout(500);
   await overlay.screenshot({ path: path.join(shots, 'web-overlay-ink.png') });
   await send(overlay, { t: 'erase', id: 'a' });
@@ -182,132 +182,192 @@ await test('ink: a small shape is drawn within a quarter of a second', async () 
 // ---- what the agent says, written by its cursor
 const ANSWER = 'Your battery is at **82%**, about 5 hours left:\n\n- [Chrome](https://example.com), with `18` tabs\n- A *video call*\n\nClose it?';
 const PLAIN = 'Your battery is at 82%, about 5 hours left:\nChrome, with 18 tabs\nA video call\nClose it?';
-const written = () => overlay.evaluate(() => [...document.querySelectorAll('.note .text > div:not([hidden])')].map((l) => [...l.querySelectorAll('span:not([hidden])')].map((w) => w.firstChild?.nodeValue ?? '').join('')).join('\n'));
-const noteBox = () => overlay.locator('.note .bubble').boundingBox();
-const dot = () => overlay.evaluate(() => { const c = /** @type {HTMLElement} */ (document.querySelector('#cursor')); const m = new DOMMatrix(getComputedStyle(c).transform); return c.hidden ? null : [m.e, m.f]; });
+// What can be seen of it: all the words that have come are there, and those that are still to be written are marked see-through.
+const written = () => answer.evaluate(() => {
+  const note = /** @type {HTMLElement} */ (document.querySelector('.note')), veil = /** @type {any} */ (CSS).highlights.get('ahead');
+  if (note.hidden || note.style.visibility === 'hidden') return '';
+  const [ahead] = /** @type {Range[]} */ ([...veil]);
+  return [...note.querySelectorAll('.lines > div')].map((line) => {
+    let seen = '';
+    const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let n; (n = /** @type {Text | null} */ (walk.nextNode())); ) for (let i = 0; i < n.data.length; i++) if (!ahead?.isPointInRange(n, i)) seen += n.data[i];
+    return seen;
+  }).filter(Boolean).join('\n');
+});
+// Where the dot is, and where the letters to come begin: both at the same moment.
+const pen = () => answer.evaluate(() => {
+  const c = /** @type {HTMLElement} */ (document.querySelector('#cursor')), [r] = /** @type {any} */ (CSS).highlights.get('ahead');
+  return [new DOMMatrix(getComputedStyle(c).transform).e, ...[...(r?.getClientRects() ?? [])].slice(0, 2).map((b) => b.left)];
+});
+const noteBox = () => answer.locator('.note .bubble').boundingBox();
+const dot = () => answer.evaluate(() => { const c = /** @type {HTMLElement} */ (document.querySelector('#cursor')); const m = new DOMMatrix(getComputedStyle(c).transform); return c.hidden ? null : [m.e, m.f]; });
 await test('answer: the cursor writes it where the core says, keeps up, and never shows markup', async () => {
-  await send(overlay, { t: 'host', keepout: [[614, 8, 52, 52]] });
-  await send(overlay, { t: 'state', mode: 'thinking' });
+  await send(answer, { t: 'host', bead: [614, 8, 52, 52] });
+  await send(answer, { t: 'state', mode: 'thinking' });
   const sizes = [3, 11, 2, 19, 5, 7, 31, 4];
   for (let at = 0, i = 0; at < ANSWER.length; at += sizes[i % sizes.length], i++) {
-    await send(overlay, { t: 'say_delta', text: ANSWER.slice(at, at + sizes[i % sizes.length]), start: at === 0, at: [700, 420, 420] });
-    await overlay.waitForTimeout(25);
+    await send(answer, { t: 'say_delta', text: ANSWER.slice(at, at + sizes[i % sizes.length]), start: at === 0, at: [700, 420, 420] });
+    await answer.waitForTimeout(25);
     assert.ok(!/[*`[\]]|https/.test(await written()), `markup showing: ${await written()}`);
   }
-  const [x] = (await dot()) ?? [0];
-  const line = await overlay.evaluate(() => { const w = [...document.querySelectorAll('.note span:not([hidden])')].at(-1)?.getBoundingClientRect(); return w ? [w.left, w.right] : [0, 0]; });
-  assert.ok(x > line[0] - 6 && x < line[1] + 30, `the dot is at ${x}, the last word at ${line}`);
-  await overlay.screenshot({ path: path.join(shots, 'web-note-writing.png') });
-  await overlay.waitForTimeout(500);
+  const [x, ...next] = await pen();
+  assert.ok(!next.length || next.some((end) => Math.abs(x - end) < 40), `the dot is at ${x}, the letters to come begin at ${next}`);
+  await answer.screenshot({ path: path.join(shots, 'web-note-writing.png') });
+  await answer.waitForTimeout(500);
   assert.ok((await written()).includes('Close'), `behind: ${await written()}`);
-  await overlay.locator('.note span').first().evaluate((e) => { e.dataset.mine = '1'; });
-  await send(overlay, { t: 'say', text: ANSWER, tone: 'done' });
-  await overlay.waitForTimeout(500);
+  await answer.locator('.note .lines > div').first().evaluate((e) => { e.dataset.mine = '1'; });
+  await send(answer, { t: 'say', text: ANSWER, tone: 'done' });
+  await answer.waitForTimeout(500);
   assert.equal((await written()).replace(/ +$/gm, ''), PLAIN);
-  assert.equal(await overlay.locator('.note span[data-mine]').count(), 1, 'the answer was redrawn');
+  assert.equal(await answer.locator('.note .lines > div[data-mine]').count(), 1, 'the answer was redrawn');
   const box = await noteBox();
   assert.ok(box && Math.abs(box.x - 700) < 2 && Math.abs(box.y - 420) < 2 && box.width <= 420, JSON.stringify(box));
-  await send(overlay, { t: 'state', mode: 'idle' });
-  await overlay.waitForTimeout(1300);
+  await send(answer, { t: 'state', mode: 'idle' });
+  await answer.waitForTimeout(1300);
   assert.equal(await dot(), null, 'the cursor did not go home');
 });
 await test('answer: the same words again change where they stand; the next thing done wipes them once they are read', async () => {
   const before = await noteBox();
-  await send(overlay, { t: 'state', mode: 'thinking' });
-  await overlay.waitForTimeout(400);
-  assert.ok(await overlay.locator('.note').isVisible(), 'the request may be about it');
-  await send(overlay, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 22 });
-  await overlay.waitForTimeout(900);
-  assert.equal(await overlay.locator('.note .text').evaluate((e) => getComputedStyle(e).color), 'rgb(255, 0, 0)');
+  await send(answer, { t: 'state', mode: 'thinking' });
+  await answer.waitForTimeout(400);
+  assert.ok(await answer.locator('.note').isVisible(), 'the request may be about it');
+  await send(answer, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 22 });
+  await answer.waitForTimeout(900);
+  // On the dark bubble red is made light enough to read, and stays red.
+  const [r, g, b] = (await answer.locator('.note .text').evaluate((e) => getComputedStyle(e).color)).match(/\d+/g)?.map(Number) ?? [];
+  assert.ok(r === 255 && g === b && g > 60 && g < 120, `${[r, g, b]}`);
   const after = await noteBox();
   assert.ok(before && after && after.x === before.x && after.y === before.y && after.height > before.height);
   // The same as it really comes, piece by piece, and much bigger: still there, only wider.
-  await send(overlay, { t: 'say_delta', text: ANSWER.slice(0, 9), start: true, color: 'red', size: 34, at: [40, 500, 440] });
-  await send(overlay, { t: 'say_delta', text: ANSWER.slice(9) });
-  await overlay.waitForTimeout(100);
+  await send(answer, { t: 'say_delta', text: ANSWER.slice(0, 9), start: true, color: 'red', size: 34, at: [40, 500, 440] });
+  await send(answer, { t: 'say_delta', text: ANSWER.slice(9) });
+  await answer.waitForTimeout(100);
   assert.deepEqual(await noteBox(), after, 'it started over');
-  await send(overlay, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 34 });
-  await overlay.waitForTimeout(900);
+  await send(answer, { t: 'say', text: ANSWER, tone: 'done', color: 'red', size: 34 });
+  await answer.waitForTimeout(900);
   const big = await noteBox();
   assert.ok(big && big.width > 600 && big.x <= after.x && big.x + big.width <= 1280 && Math.abs(big.y - after.y) < 200, JSON.stringify([after, big]));
-  await send(overlay, { t: 'state', mode: 'idle' });
-  await send(overlay, { t: 'state', mode: 'thinking' });
-  await send(overlay, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'click' });
-  await overlay.waitForTimeout(600);
-  assert.ok(await overlay.locator('.note').isVisible(), 'gone before anyone could read it');
-  await overlay.waitForTimeout(6500);
-  assert.ok(await overlay.locator('.note').isHidden(), 'still there after it was read');
-  await send(overlay, { t: 'state', mode: 'idle' });
+  await send(answer, { t: 'state', mode: 'idle' });
+  await send(answer, { t: 'state', mode: 'thinking' });
+  await send(answer, { t: 'cursor', x: 300, y: 300, ms: 0, act: 'click' });
+  await answer.waitForTimeout(600);
+  assert.ok(await answer.locator('.note').isVisible(), 'gone before anyone could read it');
+  await answer.waitForTimeout(6500);
+  assert.ok(await answer.locator('.note').isHidden(), 'still there after it was read');
+  await send(answer, { t: 'state', mode: 'idle' });
 });
 await test('answer: the next one waits until this one is read, whole or in pieces; what is taken back meanwhile is never seen', async () => {
   const shown = async () => (await written()).trim();
-  await send(overlay, { t: 'say', text: 'Six words that take a moment.', n: 11, at: [100, 300, 400] });
-  await overlay.waitForTimeout(700);
-  await send(overlay, { t: 'say_delta', text: 'Never', start: true, n: 12, at: [100, 300, 400] });
-  await send(overlay, { t: 'erase', id: 'say' });
-  await send(overlay, { t: 'say_delta', text: 'The sec', start: true, n: 13, at: [500, 300, 400] });
-  await send(overlay, { t: 'say_delta', text: 'ond one' });
-  await send(overlay, { t: 'say', text: 'The second one.', n: 13 });
-  await overlay.waitForTimeout(1000);
+  await send(answer, { t: 'say', text: 'Six words that take a moment.', n: 11, at: [100, 300, 400] });
+  await answer.waitForTimeout(700);
+  await send(answer, { t: 'say_delta', text: 'Never', start: true, n: 12, at: [100, 300, 400] });
+  await send(answer, { t: 'erase', id: 'say' });
+  await send(answer, { t: 'say_delta', text: 'The sec', start: true, n: 13, at: [500, 300, 400] });
+  await send(answer, { t: 'say_delta', text: 'ond one' });
+  await send(answer, { t: 'say', text: 'The second one.', n: 13 });
+  await answer.waitForTimeout(1000);
   assert.equal(await shown(), 'Six words that take a moment.');
-  await overlay.waitForTimeout(3000);
+  await answer.waitForTimeout(3000);
   assert.equal(await shown(), 'The second one.');
-  const boxes = (await sent(overlay)).map((m) => m.msg || m).filter((m) => m.t === 'note' && m.box);
+  const boxes = (await sent(answer)).map((m) => m.msg || m).filter((m) => m.t === 'note' && m.box);
   assert.deepEqual([boxes.at(-1).n, boxes.at(-1).box.slice(0, 2)], [13, [500, 300]]);
   assert.ok(!boxes.some((m) => m.n === 12));
-  await send(overlay, { t: 'erase' });
-  await overlay.waitForTimeout(400);
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
 });
 await test('answer: moves to a larger place when it outgrows its own, and out of the way of what comes up', async () => {
   const text = 'It begins short and then goes on for quite a bit longer than anyone expected it to';
-  await send(overlay, { t: 'say_delta', text: text.slice(0, 20), start: true, n: 21, at: [100, 300, 200], plain: true });
-  await send(overlay, { t: 'say_delta', text: text.slice(20), at: [600, 100, 420], plain: false });
-  await send(overlay, { t: 'say', text, n: 21 });
-  await overlay.waitForTimeout(1100);
+  await send(answer, { t: 'say_delta', text: text.slice(0, 20), start: true, n: 21, at: [100, 300, 200], plain: true });
+  await send(answer, { t: 'say_delta', text: text.slice(20), at: [600, 100, 420], plain: false });
+  await send(answer, { t: 'say', text, n: 21 });
+  await answer.waitForTimeout(1100);
   const box = await noteBox();
   assert.ok(box && Math.abs(box.x - 600) < 2 && Math.abs(box.y - 100) < 2 && box.width > 220 && box.width <= 420, JSON.stringify(box));
-  await send(overlay, { t: 'say_move', at: [40, 500, box.width + 1], plain: true, dark: true });
-  await overlay.waitForTimeout(400);
-  assert.ok(await overlay.locator('.note .bubble').isHidden());
-  const at = await overlay.locator('.note .text').boundingBox();
+  await send(answer, { t: 'say_move', at: [40, 500, box.width + 1], plain: true, dark: true });
+  await answer.waitForTimeout(400);
+  assert.ok(await answer.locator('.note .bubble').isHidden());
+  const at = await answer.locator('.note .text').boundingBox();
   assert.ok(at && at.x < 80 && at.y > 480, JSON.stringify(at));
-  assert.deepEqual((await sent(overlay)).map((m) => m.msg || m).filter((m) => m.t === 'note').at(-1).box.slice(0, 2), [40, 500]);
-  await send(overlay, { t: 'erase' });
-  await overlay.waitForTimeout(400);
+  assert.deepEqual((await sent(answer)).map((m) => m.msg || m).filter((m) => m.t === 'note').at(-1).box.slice(0, 2), [40, 500]);
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
 });
 await test('answer: whole, plain, without a place: under the bead, then away by itself; a question stays', async () => {
-  await send(overlay, { t: 'say', text: 'Done.', tone: 'done', plain: true, dark: false });
-  await overlay.waitForTimeout(600);
-  const box = await overlay.locator('.note .text').boundingBox();
+  await send(answer, { t: 'say', text: 'Done.', tone: 'done', plain: true, dark: false });
+  await answer.waitForTimeout(600);
+  const box = await answer.locator('.note .text').boundingBox();
   assert.ok(box && box.y > 60 && box.y < 120 && box.x > 400 && box.x < 700, JSON.stringify(box));
-  assert.ok(await overlay.locator('.note .bubble').isHidden());
-  await overlay.waitForTimeout(6400);
-  assert.ok(await overlay.locator('.note').isHidden(), 'never went');
-  await send(overlay, { t: 'say', text: 'Send it? Say yes or no.', tone: 'ask' });
-  await overlay.waitForTimeout(6500);
-  assert.ok(await overlay.locator('.note').isVisible());
-  await send(overlay, { t: 'erase' });
-  await overlay.waitForTimeout(400);
-  assert.ok(await overlay.locator('.note').isHidden());
+  assert.ok(await answer.locator('.note .bubble').isHidden());
+  await answer.waitForTimeout(6400);
+  assert.ok(await answer.locator('.note').isHidden(), 'never went');
+  await send(answer, { t: 'say', text: 'Send it? Say yes or no.', tone: 'ask' });
+  await answer.waitForTimeout(6500);
+  assert.ok(await answer.locator('.note').isVisible());
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
+  assert.ok(await answer.locator('.note').isHidden());
+});
+await test('answer: as wide as asked, without a bubble over anything, in another font, with no word left alone', async () => {
+  await send(answer, { t: 'say', text: 'I am writing right across your whole screen in big red letters', n: 31, at: [40, 300, 1200], bare: true, plain: false, dark: false, color: '#ff2222', size: 36, font: 'serif' });
+  await answer.waitForTimeout(1300);
+  const text = answer.locator('.note .text'), box = await text.boundingBox();
+  assert.ok(box && box.width > 900 && box.height < 60, JSON.stringify(box));
+  assert.ok(await answer.locator('.note .bubble').isHidden());
+  const style = await text.evaluate((e) => { const c = getComputedStyle(e); return [c.fontFamily, c.color, parseFloat(c.webkitTextStrokeWidth) > 2]; });
+  assert.ok(/Serif/.test(style[0]) && style[1] === 'rgb(255, 34, 34)' && style[2] === true, JSON.stringify(style));
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
+  await send(answer, { t: 'say', text: 'These are a few words that take two lines here, and no more', n: 32, at: [40, 300, 440] });
+  await answer.waitForTimeout(1200);
+  const lines = await answer.locator('.note .lines > div').evaluate((e) => {
+    const r = document.createRange(), ends = new Map();
+    r.selectNodeContents(e);
+    for (const b of r.getClientRects()) ends.set(Math.round(b.top), Math.max(ends.get(Math.round(b.top)) ?? 0, b.width));
+    return [...ends.values()];
+  });
+  assert.ok(lines.length === 2 && lines[1] > lines[0] * 0.7, JSON.stringify(lines));
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
 });
 await test('answer: a very long one stays on the screen and can be scrolled', async () => {
   const long = 'Supercalifragilisticexpialidocious_'.repeat(8) + ' and then a very long answer that keeps going '.repeat(90);
-  await send(overlay, { t: 'say', text: long, tone: 'warn', at: [900, 600, 420] });
-  await overlay.waitForTimeout(1600);
+  await send(answer, { t: 'say', text: long, tone: 'warn', at: [900, 600, 420] });
+  await answer.waitForTimeout(1600);
   const box = await noteBox();
   assert.ok(box && box.y >= 0 && box.y + box.height <= 800 && box.x + box.width <= 1280, JSON.stringify(box));
-  assert.equal((await sent(overlay)).filter((m) => m.t === 'bounds').at(-1).rects.length, 1, 'it takes no clicks, so it can not be scrolled');
-  await send(overlay, { t: 'erase' });
-  await overlay.waitForTimeout(400);
+  assert.equal((await sent(answer)).filter((m) => m.t === 'bounds').at(-1).rects.length, 1, 'it takes no clicks, so it can not be scrolled');
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
 });
 await test('cursor: a real action always comes before the writing', async () => {
-  await send(overlay, { t: 'state', mode: 'acting' });
-  await send(overlay, { t: 'say_delta', text: 'Working on the first of them, and then on all of the others after that, one by one', start: true, at: [100, 500, 420] });
-  await overlay.waitForTimeout(350);
-  await send(overlay, { t: 'cursor', x: 1000, y: 200, act: 'click', label: 'Save' });
-  await overlay.waitForFunction(() => { const m = new DOMMatrix(getComputedStyle(/** @type {Element} */ (document.querySelector('#cursor'))).transform); return Math.abs(m.e - 1000) < 2 && Math.abs(m.f - 200) < 2; }, null, { timeout: 1000 });
-  await send(overlay, { t: 'erase' });
-  await send(overlay, { t: 'state', mode: 'idle' });
+  await send(answer, { t: 'state', mode: 'acting' });
+  await send(answer, { t: 'say_delta', text: 'Working on the first of them, and then on all of the others after that, one by one', start: true, at: [100, 500, 420] });
+  await answer.waitForTimeout(350);
+  await send(answer, { t: 'cursor', x: 1000, y: 200, act: 'click' });
+  await answer.waitForFunction(() => { const m = new DOMMatrix(getComputedStyle(/** @type {Element} */ (document.querySelector('#cursor'))).transform); return Math.abs(m.e - 1000) < 2 && Math.abs(m.f - 200) < 2; }, null, { timeout: 1000 });
+  await answer.waitForTimeout(120);
+  await answer.screenshot({ path: path.join(shots, 'web-cursor.png'), clip: { x: 900, y: 100, width: 200, height: 200 } });
+  await send(answer, { t: 'erase' });
+  await send(answer, { t: 'state', mode: 'idle' });
+});
+await test('bead and cursor: what the host gets is what the page would show', async () => {
+  // As in the host: finished pixels, blue first and as faint as they are see-through.
+  const page = await browser.newPage();
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  await page.goto(`${base}/answer.html`);
+  await send(page, { t: 'host', density: 2, screen: [1536, 864], bead: [742, 40, 52, 52] });
+  await send(page, { t: 'cursor', x: 500, y: 400, act: 'click' });
+  await page.waitForTimeout(700);
+  const last = await page.evaluate(() => {
+    const m = /** @type {any} */ (window).out.filter((m) => m.t === 'sprite' && m.name === 'cursor' && m.px).at(-1), px = /** @type {any} */ (Uint8Array).fromBase64(m.px);
+    const at = (x, y) => [...px.slice(((y - m.y) * 2 * m.w + (x - m.x) * 2) * 4).slice(0, 4)];
+    return { w: m.w, h: m.h, n: px.length, body: at(505, 415), outside: at(m.x, m.y), rings: /** @type {any} */ (window).out.filter((m) => m.name === 'ring').map((m) => !!m.px) };
+  });
+  assert.deepEqual([last.w, last.h, last.n], [120, 120, 120 * 120 * 4]);
+  assert.ok(last.body[3] === 255 && Math.max(...last.body.slice(0, 3)) < 100, `not its dark body: ${last.body}`);
+  assert.deepEqual(last.outside, [0, 0, 0, 0]);
+  assert.ok(last.rings.length > 5 && last.rings.at(-1) === false && last.rings[0], 'the rings of a click never came or never went');
+  await page.close();
 });
 
 const panel = await open('panel.html', 360, 132);

@@ -20,6 +20,11 @@ pub async fn signed_in() -> Result<()> {
 }
 
 pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
+    begin(spec, "", cmds, out)
+}
+
+/// With tools of the CLI's own, by name.
+pub fn begin(spec: &Spec, tools: &str, cmds: Cmds, out: Msgs) -> Result<()> {
     let dir = crate::paths::runtime();
     let c = &spec.choice;
     let mut cli = Command::new("claude");
@@ -27,7 +32,7 @@ pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
         .args(["--model", c.model(), "--effort", c.effort()])
         // Its thinking in a few words, for the session log.
         .args(["--thinking-display", "summarized"])
-        .args(["--strict-mcp-config", "--setting-sources", "", "--tools", "", "--no-session-persistence"])
+        .args(["--strict-mcp-config", "--setting-sources", "", "--tools", tools, "--no-session-persistence"])
         .args(["--system-prompt", &spec.system])
         .env("ENABLE_TOOL_SEARCH", "false")
         .env("MCP_TOOL_TIMEOUT", "900000")
@@ -36,6 +41,9 @@ pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
         .env("CLAUDE_CODE_SILENT_TURN_REMINDER_SECONDS", "1000000")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
         .current_dir(&dir);
+    if !tools.is_empty() {
+        cli.args(["--allowedTools", tools]);
+    }
     if let Some(token) = &spec.token {
         let (exe, env) = mcp(token)?;
         let cfg = json!({"mcpServers": {"pc": {"command": exe, "args": ["mcp"], "env": env.into_iter().map(|(k, v)| (k.to_string(), Value::from(v))).collect::<serde_json::Map<_, _>>()}}});

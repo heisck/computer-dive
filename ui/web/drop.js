@@ -1,7 +1,9 @@
 // The agent's cursor: a dark glass pointer with softened corners and a white rim, so it shows on anything. It comes out
 // of the bead to work, touches what it presses like a drop touching water, rounds into a dot to write, and goes home.
+// All places are desktop coordinates; it is shown by sprite.js.
 (() => {
   const { Courier, glide } = window.Motion;
+  const Sprite = /** @type {any} */ (window).Sprite;
   // The pointer's corners from its tip on, clockwise, and how much each is rounded.
   const CORNERS = [[0, 0, 1.6], [18.4, 19.8, 3.2], [11.2, 27.6, 3], [0.4, 27, 3.2]];
   const LEAN = Math.atan2(7.5, 18.6); // from straight down to the way its body lies
@@ -23,24 +25,39 @@
     const a = Math.atan2(y - py, x - px) - Math.PI / 2, turn = (Math.atan2(ny - y, nx - x) - Math.PI / 2 - a + Math.PI * 4) % (Math.PI * 2), b = a + turn, k = (4 / 3) * Math.tan(turn / 4);
     return [[1, 0, a], [1, k, a], [1, -k, b], [1, 0, b]].map(([c, s, r]) => [DOT * (Math.cos(r) * c - Math.sin(r) * s), DOT * (Math.sin(r) * c + Math.cos(r) * s)]);
   });
-  const outline = (/** @type {number} */ t) => POINTER.map((c, i) => c.map((p, j) => `${j === 0 ? (i ? 'L' : 'M') : j === 1 ? 'C' : ''}${mix(p[0], ROUND[i][j][0], t).toFixed(2)} ${mix(p[1], ROUND[i][j][1], t).toFixed(2)}`).join(' ')).join('') + 'Z';
+  const outline = (/** @type {number} */ t) => {
+    const path = new Path2D();
+    POINTER.forEach((c, i) => {
+      const [a, b, d, e] = c.map((p, j) => [mix(p[0], ROUND[i][j][0], t), mix(p[1], ROUND[i][j][1], t)]);
+      if (i) path.lineTo(a[0], a[1]); else path.moveTo(a[0], a[1]);
+      path.bezierCurveTo(b[0], b[1], d[0], d[1], e[0], e[1]);
+    });
+    path.closePath();
+    return path;
+  };
+  const BLUE = '#2f6bff', SIDE = 60, RING = 68, MIDDLE = [8, 17]; // how large the two sprites are, and the middle of the pointer from its tip
+  // Its soft shadow: the same outline a little lower, a few times over, wider and fainter.
+  const SHADE = [[9, 0.05], [7, 0.07], [5.6, 0.1]];
+  const RIPPLES = [{ after: 0, lasts: 420, r: 21, wide: 2 }, { after: 70, lasts: 510, r: 30, wide: 1.25 }];
 
   class Drop {
-    /** @param {HTMLElement} el @param {(stop: any) => void} arrived */
-    constructor(el, arrived) {
+    /** @param {HTMLElement} el @param {HTMLElement} ripple @param {(stop: any) => void} arrived */
+    constructor(el, ripple, arrived) {
       this.el = el;
-      this.art = /** @type {SVGElement} */ (el.querySelector('.art'));
-      this.paths = [...el.querySelectorAll('.art path')];
-      this.rings = [...document.querySelectorAll('.ring')];
+      this.sprite = new Sprite('cursor', el, SIDE, SIDE);
+      this.ripple = new Sprite('ring', ripple, RING, RING);
+      this.act = '';        // what it is doing where it is: type, scroll
+      this.touched = 0; this.at = [0, 0]; // when the click was whose rings still spread, and where
       this.out = false;     // out of the bead
       this.size = 0; this.sizeTo = 0;
       this.home = [innerWidth / 2, 70];
-      this.raf = 0;
-      this.drawn = -1;
+      this.raf = 0; this.blink = 0;
+      this.path = outline(0); this.drawn = 0;
       /** @type {number[] | null} */
       this.frames = null;   // filled by the tests
       this.courier = new Courier((stop) => {
         if (stop.act === 'home') { this.sizeTo = 0; return; }
+        this.act = stop.act;
         if (stop.act === 'click') this.touch();
         if (stop.act !== 'pen') this.acted = performance.now();
         arrived(stop);
@@ -50,7 +67,7 @@
     get x() { return this.courier.x; }
     get y() { return this.courier.y; }
 
-    /** @param {{x: number, y: number, act: string, label?: string}} stop */
+    /** @param {{x: number, y: number, act: string}} stop */
     visit(stop) {
       this.leave();
       this.courier.roundTo = 0;
@@ -78,6 +95,7 @@
       if (this.out && this.sizeTo) return;
       if (!this.out) { this.courier.place(this.home[0], this.home[1], performance.now()); this.size = 0.2; }
       this.out = true;
+      this.act = '';
       this.courier.stops = this.courier.stops.filter((s) => s.act !== 'home');
       if (this.courier.now?.act === 'home') this.courier.now = null;
       this.sizeTo = 1;
@@ -92,19 +110,20 @@
 
     touch() {
       this.courier.press();
-      this.rings.forEach((ring, i) => {
-        /** @type {HTMLElement} */ (ring).style.translate = `${this.x}px ${this.y}px`;
-        ring.animate([{ transform: 'scale(.15)', opacity: 0.95 }, { transform: 'scale(1)', opacity: 0 }],
-          { duration: 420 + i * 90, delay: i * 70, easing: 'cubic-bezier(.16,.8,.3,1)', fill: 'backwards' });
-      });
+      this.touched = performance.now();
+      this.at = [this.x, this.y];
+      this.wake();
     }
+    /** @param {number} density the screen's pixels for each of ours */
+    scale(density) { this.sprite.scale(density); this.ripple.scale(density); }
 
     wake() {
       if (this.raf) return;
       this.courier.last = this.last = performance.now();
-      this.raf = requestAnimationFrame((t) => this.tick(t));
       this.draw(); // no frame is lost before the first one
+      if (this.moves) this.raf = requestAnimationFrame((t) => this.tick(t));
     }
+    get moves() { return this.touched > 0 || (this.out && (!this.courier.settled || this.size !== this.sizeTo)); }
     tick(now) {
       this.raf = 0;
       this.frames?.push(now);
@@ -112,25 +131,77 @@
       this.last = now;
       this.courier.step(now);
       this.size = glide(this.size, this.sizeTo, dt, this.sizeTo ? 18 : 26);
-      this.draw();
-      if (!this.sizeTo && this.size < 0.05) { this.out = false; this.size = 0; this.el.hidden = true; return; }
-      if (!this.courier.settled || this.size !== this.sizeTo) this.raf = requestAnimationFrame((t) => this.tick(t));
+      this.spread(now);
+      if (!this.sizeTo && this.size < 0.05) {
+        if (this.out) this.sprite.hide();
+        this.out = false; this.size = 0; this.el.hidden = true;
+      } else this.draw();
+      if (this.moves) this.raf = requestAnimationFrame((t) => this.tick(t));
+    }
+
+    /** The rings of the last click, spreading. */
+    spread(now) {
+      if (!this.touched) return;
+      const age = now - this.touched;
+      if (age > 580) { this.touched = 0; this.ripple.hide(); return; }
+      const half = RING / 2, left = Math.floor(this.at[0] - half), top = Math.floor(this.at[1] - half), g = this.ripple.clean(this.at[0] - left, this.at[1] - top);
+      for (const { after, lasts, r, wide } of RIPPLES) {
+        const u = Math.min(1, (age - after) / lasts);
+        if (u < 0) continue;
+        const size = 0.15 + 0.85 * (1 - (1 - u) ** 4), ring = r * size;
+        g.globalAlpha = 0.95 * (1 - (1 - (1 - u) ** 4));
+        for (const [colour, width] of [['#fff', (wide + 3) * size], [BLUE, wide * size]]) {
+          g.beginPath();
+          g.arc(0, 0, ring - (wide * size) / 2, 0, Math.PI * 2);
+          g.strokeStyle = /** @type {string} */ (colour); g.lineWidth = /** @type {number} */ (width);
+          g.stroke();
+        }
+      }
+      g.globalAlpha = 1;
+      this.ripple.show(left, top);
     }
 
     draw() {
       const c = this.courier;
-      if (this.drawn !== c.round) {
-        const d = outline(c.round);
-        for (const p of this.paths) p.setAttribute('d', d);
-        this.drawn = c.round;
+      if (this.drawn !== c.round) { this.path = outline(c.round); this.drawn = c.round; }
+      const long = 1 + c.stretch * 0.22 * (1 - c.round), wide = 1 / long, press = 1 - c.squash * 0.24, turn = c.angle - LEAN;
+      const sx = this.size * wide * press, sy = this.size * long * press;
+      // The middle of its body goes to the middle of the canvas; the tip lands on the very spot, down to parts of a pixel.
+      const [mx, my] = MIDDLE.map((v) => v * (1 - c.round)), a = (mx * Math.cos(LEAN) - my * Math.sin(LEAN)) * sx, b = (mx * Math.sin(LEAN) + my * Math.cos(LEAN)) * sy;
+      const left = Math.floor(c.x + a * Math.cos(turn) - b * Math.sin(turn) - SIDE / 2), top = Math.floor(c.y + a * Math.sin(turn) + b * Math.cos(turn) - SIDE / 2);
+      const g = this.sprite.clean(c.x - left, c.y - top);
+      g.save();
+      g.rotate(turn); g.scale(sx, sy); g.rotate(LEAN); // it stretches along its own length, which leans
+      g.lineJoin = 'round';
+      g.translate(0, 2);
+      for (const [width, dark] of SHADE) { g.strokeStyle = `rgba(6,12,40,${dark})`; g.lineWidth = width; g.stroke(this.path); }
+      g.translate(0, -2);
+      g.strokeStyle = 'rgba(14,16,22,.42)'; g.lineWidth = 5.6; g.stroke(this.path);
+      g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(this.path); g.fill(this.path);
+      const smoke = g.createLinearGradient(-DOT * c.round, -DOT * c.round, mix(11, 1.3, c.round), mix(27.6, DOT, c.round));
+      smoke.addColorStop(0, '#4a4e59'); smoke.addColorStop(0.55, '#24262d'); smoke.addColorStop(1, '#15161a');
+      g.fillStyle = smoke; g.fill(this.path);
+      g.restore();
+      if (!c.flight.active && !c.round) this.sign(g);
+      if (Sprite.native) this.sprite.show(left, top); else this.sprite.show(left - c.x, top - c.y);
+      if (!Sprite.native) this.el.style.transform = `translate(${c.x}px,${c.y}px)`;
+    }
+
+    /** What it does where it stands: a caret that blinks, or arrows. */
+    sign(g) {
+      clearTimeout(this.blink);
+      if (this.act === 'type') {
+        this.blink = setTimeout(() => { if (this.out && !this.raf) this.draw(); }, 400);
+        if (Math.floor(performance.now() / 400) % 2) return;
+        g.fillStyle = '#fff'; g.fillRect(24.5, -5.5, 5, 17);
+        g.fillStyle = BLUE; g.fillRect(26, -4, 2, 14);
+      } else if (this.act === 'scroll') {
+        for (const [tip, base] of [[-4, 2.1], [12, 5.9]]) {
+          g.beginPath(); g.moveTo(30.5, tip); g.lineTo(35, base); g.lineTo(26, base); g.closePath();
+          g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.6; g.stroke();
+          g.fillStyle = BLUE; g.fill();
+        }
       }
-      const long = 1 + c.stretch * 0.22 * (1 - c.round), wide = 1 / long;
-      const press = 1 - c.squash * 0.24;
-      this.el.style.transform = `translate3d(${c.x}px,${c.y}px,0)`;
-      // It stretches along its own length, which leans.
-      this.art.style.transform = `rotate(${c.angle - LEAN}rad) scale(${this.size * wide * press},${this.size * long * press}) rotate(${LEAN}rad)`;
-      this.el.classList.toggle('flying', c.flight.active);
-      this.el.classList.toggle('flip', c.x > innerWidth - 220);
     }
   }
   /** @type {any} */ (window).Drop = Drop;

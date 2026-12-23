@@ -99,6 +99,51 @@ pub fn site(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether all words of `what` are in `text`. A short one, like X, has to be a word by itself.
+pub fn about(text: &str, what: &str) -> bool {
+    let (has, what) = (text.to_lowercase(), what.to_lowercase());
+    let words: Vec<&str> = has.split(|c: char| !c.is_alphanumeric()).collect();
+    what.split_whitespace().all(|x| words.contains(&x) || x.chars().count() > 3 && has.contains(x))
+}
+
+/// The lines that fit `q` best with what follows them, or the text from its start without a `q`; like `read` in agent.js.
+pub fn pick(lines: &[String], q: &str) -> String {
+    let short = |l: &str, n: usize| if l.chars().count() > n { l.chars().take(n - 1).chain(['…']).collect() } else { l.to_string() };
+    let q = norm(q);
+    let words: Vec<&str> = q.split(' ').filter(|w| w.chars().count() > 2 || w.chars().any(|c| c.is_ascii_digit())).collect();
+    if words.is_empty() {
+        return lines.join("\n").chars().take(6000).collect();
+    }
+    let mut hits: Vec<(f32, usize)> = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        let n = format!(" {}", norm(l));
+        let hit = words.iter().filter(|w| n.contains(&format!(" {w}"))).count() as f32 / words.len() as f32;
+        if hit > 0.0 {
+            hits.push((hit + if l.chars().any(|c| c.is_ascii_digit()) { 0.1 } else { 0.0 } + if l.chars().count() < 60 { 0.1 } else { 0.0 }, i));
+        }
+    }
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let (mut take, mut size) = (std::collections::BTreeSet::new(), 0);
+    for (_, i) in hits {
+        if size > 1800 {
+            break;
+        }
+        let more = if lines[i].chars().count() < 60 { 3 } else { 0 };
+        for j in i..(i + more + 1).min(lines.len()) {
+            if take.insert(j) {
+                size += lines[j].len().min(400);
+            }
+        }
+    }
+    let (mut out, mut was) = (String::new(), None);
+    for i in take {
+        out += if was.is_some_and(|w| w + 1 != i) { "\n…\n" } else if was.is_some() { "\n" } else { "" };
+        out += &short(&lines[i], 400);
+        was = Some(i);
+    }
+    out
+}
+
 /// Turns what the user or model wrote into a web address, if it is one.
 pub fn url(s: &str) -> Option<String> {
     let s = s.trim();
@@ -145,6 +190,14 @@ mod tests {
         assert!(score("save button", "Save", "button") > 100.0);
         assert!(score("dark mode", "Dark Mode Style", "toggle") > score("dark mode", "Style", "toggle"));
         assert_eq!(score("subscribe", "Settings", "button"), 0.0);
+    }
+    #[test]
+    fn reading() {
+        let l: Vec<String> = ["Shop", "Red shoes", "In stock", "GHS 40", "Free returns", "About us", "Blue hats", "Sold out"].map(Into::into).to_vec();
+        assert_eq!(pick(&l, "red shoes"), "Red shoes\nIn stock\nGHS 40\nFree returns");
+        assert_eq!(pick(&l, ""), l.join("\n"));
+        assert_eq!(pick(&l, "green"), "");
+        assert!(about("A song - YouTube", "youtube song") && !about("Example", "x") && about("Home / X", "x"));
     }
     #[test]
     fn addresses() {

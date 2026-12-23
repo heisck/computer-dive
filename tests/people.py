@@ -266,7 +266,7 @@ while True:
     if m.get("type") == "control_request": note(kind="interrupt"); result(); continue
     text = words(m)
     if not brain:
-        heard = text.split("Heard: ", 1)[1].lower()
+        heard = text.split('\nNow: "', 1)[1].lower()
         ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": "stop" if "halt" in heard else "room" if "telling" in heard or "wifi" in heard else "you"}); result(); continue
     note(kind="user", text=text.split("\n\n<screen>")[0])
     said = text.split("\n\n<screen>")[0].lower()

@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>Dash</title><style>body{margin:0;background:#f4f4f4;overflow:hidden;font:16px sans-serif}canvas{display:block;margin:40px auto;background:#fff}</style><canvas id=c width=900 height=300></canvas>
+<script>
+// A runner: blocks come faster and faster, the up arrow jumps, a hit ends the run and the up arrow starts the next one.
+const x = c.getContext("2d"); let on = false, over = false, y = 0, v = 0, bs = [], t0 = 0, last = 0, next = 0, best = 0, runs = 0, time = 0;
+onkeydown = (e) => { if (e.key !== "ArrowUp" || e.repeat) return; if (!on) { if (over && performance.now() - over < 400) return; on = true; over = false; runs++; y = v = 0; bs = []; t0 = last = performance.now(); next = 900; } else if (y === 0) v = 760; };
+(function f() {
+  const now = performance.now(), dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (on) {
+    time = (now - t0) / 1000; const speed = 330 + time * 14;
+    v -= 2300 * dt; y = Math.max(0, y + v * dt); if (y === 0) v = 0;
+    if (now - t0 > next) { bs.push({ x: 900, w: 18 + Math.random() * 26, h: 26 + Math.random() * 26 }); next = now - t0 + 850 + Math.random() * 900; }
+    for (const b of bs) b.x -= speed * dt; bs = bs.filter((b) => b.x > -60);
+    if (bs.some((b) => b.x < 112 && b.x + b.w > 84 && y < b.h)) { on = false; over = now; }
+    best = Math.max(best, time);
+  }
+  x.fillStyle = "#fff"; x.fillRect(0, 0, 900, 300); x.fillStyle = "#333"; x.fillRect(0, 250, 900, 2);
+  x.fillStyle = "#1a7f5a"; x.fillRect(84, 222 - y, 28, 28); x.fillStyle = "#c0392b"; for (const b of bs) x.fillRect(b.x, 250 - b.h, b.w, b.h);
+  x.fillStyle = "#333"; x.font = "18px sans-serif"; x.fillText(`${time.toFixed(1)} s`, 820, 30); if (!on) x.fillText(over ? "Crashed. Up arrow to run again" : "Up arrow to run and to jump", 330, 120);
+  document.title = `Dash: run ${runs}, best ${best.toFixed(1)} s`; requestAnimationFrame(f);
+})();
+</script>

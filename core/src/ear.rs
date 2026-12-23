@@ -12,6 +12,8 @@ use tokio::sync::mpsc;
 pub enum Heard {
     /// For us, and the running work should halt now.
     Stop,
+    /// For us, and there is something to begin on, though more may be coming.
+    Go,
     You,
     Room,
     More,
@@ -21,6 +23,12 @@ struct Worker {
     engine: Engine,
     out: mpsc::UnboundedReceiver<Msg>,
     used: u32,
+}
+
+impl Heard {
+    pub fn ours(self) -> bool {
+        matches!(self, Heard::Stop | Heard::Go | Heard::You)
+    }
 }
 
 /// One utterance as it grows.
@@ -89,7 +97,7 @@ impl Ear {
         }
         let t = Instant::now();
         let mine = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        let msg = format!("Doing: {}\nHeard: {text}", if doing.is_empty() { "nothing" } else { doing });
+        let msg = format!("Doing: {}\nNow: \"{text}\"", if doing.is_empty() { "nothing" } else { doing });
         let give_up = tokio::time::Instant::now() + PATIENCE;
         let mut w = loop {
             let free = futures_util::future::select_all(self.workers.iter().map(|w| Box::pin(w.clone().lock_owned())));
@@ -143,7 +151,7 @@ impl Ear {
             *n = Utterance { id: utt, ..Default::default() };
         }
         // Answers can overtake each other; the one about the longest text counts.
-        n.ours |= n.id == utt && heard == Heard::You;
+        n.ours |= n.id == utt && matches!(heard, Heard::You | Heard::Go);
         if n.id == utt && text.len() >= n.judged.len() {
             n.judged = text.into();
             // "Too early to tell" about more words doesn't undo what was already clear.
@@ -182,7 +190,7 @@ async fn open(choice: &Choice) -> Result<Worker> {
     let (engine, out) = engine::start(engine::Spec { choice: choice.clone(), system: include_str!("ear.txt").into(), token: None, over: Default::default() }).await?;
     let mut w = Worker { engine, out, used: 0 };
     // The first answer opens the connection, so the first real one is quick.
-    tokio::time::timeout(Duration::from_secs(25), ask(&mut w, "Doing: nothing\nHeard: hello")).await??;
+    tokio::time::timeout(Duration::from_secs(25), ask(&mut w, "Doing: nothing\nNow: \"hello\"")).await??;
     Ok(w)
 }
 
@@ -195,6 +203,7 @@ async fn ask(w: &mut Worker, msg: &str) -> Result<Heard> {
     w.used += 1;
     match send(w, Cmd::User(msg.into())).await?.trim().to_lowercase().trim_end_matches('.') {
         "stop" => Ok(Heard::Stop),
+        "go" => Ok(Heard::Go),
         "you" => Ok(Heard::You),
         "room" => Ok(Heard::Room),
         "more" => Ok(Heard::More),

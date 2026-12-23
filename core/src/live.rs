@@ -228,12 +228,51 @@ impl Code {
         let s = s.trim_start();
         let s = s.strip_prefix("await ").unwrap_or(s);
         if let Some(a) = s.strip_prefix("say(").or_else(|| s.strip_prefix("done(")) {
-            let (text, _, done) = literal(a)?;
-            return (!done && !text.is_empty()).then(|| json!({"do": "say", "text": text, "last": s.starts_with("done(")}));
+            // How it is to look may come first: `say({color: 'red'}, "…")`.
+            let (mut v, a) = if a.trim_start().starts_with('{') { value(a).map(|(v, a)| (v, a.trim_start().strip_prefix(',')))? } else { (json!({}), Some(a)) };
+            let (text, _, done) = literal(a?)?;
+            (v["do"], v["text"], v["last"]) = ("say".into(), text.as_str().into(), s.starts_with("done(").into());
+            return (!done && !text.is_empty()).then_some(v);
         }
         let (on, rest, done) = literal(s.strip_prefix("type(")?)?;
         let (text, _, open) = literal(rest.trim_start().strip_prefix(',')?)?;
         (done && !open && !text.is_empty()).then(|| json!({"do": "type", "on": on, "text": text}))
+    }
+}
+
+/// The plain value `s` begins with, as it is written in a program ({at: [1, 2], color: 'red'}), and what follows it. None if it isn't all there yet or is made of anything else.
+fn value(s: &str) -> Option<(Value, &str)> {
+    let s = s.trim_start();
+    if s.starts_with(['"', '\'', '`']) {
+        return literal(s).filter(|l| l.2).map(|l| (l.0.into(), l.1));
+    }
+    let (open, close) = if let Some(r) = s.strip_prefix('{') { (r, '}') } else if let Some(r) = s.strip_prefix('[') { (r, ']') } else {
+        let n = s.find([',', '}', ']'])?;
+        return serde_json::from_str(s[..n].trim()).ok().map(|v| (v, &s[n..]));
+    };
+    let (mut rest, mut map, mut list) = (open.trim_start(), serde_json::Map::new(), vec![]);
+    loop {
+        if let Some(r) = rest.strip_prefix(close) {
+            return Some((if close == '}' { map.into() } else { list.into() }, r));
+        }
+        let mut key = None;
+        if close == '}' {
+            let (k, r) = match literal(rest) {
+                Some((k, r, true)) => (k, r),
+                _ => {
+                    let n = rest.find(|c: char| !c.is_alphanumeric())?;
+                    (rest[..n].to_string(), &rest[n..])
+                }
+            };
+            (key, rest) = (Some(k), r.trim_start().strip_prefix(':')?);
+        }
+        let (v, r) = value(rest)?;
+        match key {
+            Some(k) => { map.insert(k, v); }
+            None => list.push(v),
+        }
+        let r = r.trim_start();
+        rest = r.strip_prefix(',').map_or(r, str::trim_start);
     }
 }
 
@@ -453,6 +492,14 @@ fn why(e: &rquickjs::CaughtError) -> String {
     }
 }
 
+/// Whether this is JavaScript at all, tried in an engine of its own that has nothing to work with.
+pub fn reads(code: &str) -> Result<(), String> {
+    let js = Runtime::new().map_err(|e| e.to_string())?;
+    js.set_memory_limit(16 << 20);
+    let cx = Context::full(&js).map_err(|e| e.to_string())?;
+    cx.with(|ctx| ctx.eval::<(), _>(format!("void ({code}\n)")).catch(&ctx).map_err(|e| why(&e)))
+}
+
 /// Names it defines stay for later calls, where they may be defined again; `return` gives a result as it would in a function.
 fn globals(code: &str) -> String {
     let mut t = code.trim_start();
@@ -508,5 +555,9 @@ mod tests {
         assert_eq!(at("say(`it is ${x} and"), None);
         assert_eq!(at("say(\"done\")"), None);
         assert_eq!(at("if (x) say(\"hel"), None);
+        assert_eq!(at("say({color: 'red', at: [60, 420, 1400, 120], box: false}, \"hel").as_deref(), Some("hel"));
+        assert_eq!(at("say({color: c}, \"hel"), None);
+        assert_eq!(at("say({color: 'red', at: [60"), None);
+        assert_eq!(value("{at: [60, 4.5], 'box': false,} x").unwrap(), (json!({"at": [60, 4.5], "box": false}), " x"));
     }
 }

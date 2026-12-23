@@ -1,10 +1,14 @@
 #!/usr/bin/python3
-"""Computer Dive's Linux window host: shows ui/web/overlay.html and panel.html and bridges them to the core.
+"""Computer Dive's Linux window host: shows the pages in ui/web and bridges them to the core. From the bottom up: overlay.html
+(ink and widgets, over the whole screen), answer.html (only as large as the answer), the cursor, and panel.html (the bead).
 
-Both windows are XWayland windows on purpose. GNOME Wayland gives a native window no way to stay on top or to choose its
+All windows are XWayland windows on purpose. GNOME Wayland gives a native window no way to stay on top or to choose its
 position, while an override-redirect X window does both, above fullscreen apps too, without any extension, and can never
 take focus. Such a window can't be typed in either, so the panel turns into an ordinary window while the user types.
 With the Computer Dive Shell extension loaded, taking over with mouse or Esc works.
+
+What moves all the time (the cursor, a click's rings, the bead at work) comes from the pages as finished pixels and is shown in
+small windows of its own (Sprite): through a page's window, each frame costs a copy of all of it to the GPU and back.
 
 The bead can be dragged to the top or bottom of the screen, left, centre or right; that and whether it makes its one sound,
 at the start, are kept in $XDG_CONFIG_HOME/computer-dive/ui.json.
@@ -26,6 +30,8 @@ os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
 os.environ.pop("WEBKIT_DISABLE_DMABUF_RENDERER", None)
 # Don't set GDK_GL=disable to save CPU: it leaves parts of the transparent windows unpainted (host_test.py catches it).
 
+import base64
+import ctypes
 import json
 import signal
 import subprocess
@@ -47,11 +53,13 @@ SOUNDS = os.path.join(WEB, "..", "sounds")
 PANEL_W, PANEL_H = 360, 132  # the bead, the text field and their margins; see panel.css
 PREFS = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "computer-dive", "ui.json")
 MIME = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
-ROUTES = {"cursor": ("overlay",), "predict": ("overlay",), "draw": ("overlay",), "erase": ("overlay",),
-          "widget": ("overlay",), "widget_close": ("overlay",), "state": ("overlay", "panel"), "say": ("overlay",),
-          "say_delta": ("overlay",), "level": ("panel",), "goal": ("panel",), "vad": ("overlay", "panel"), "say_move": ("overlay",)}
+ROUTES = {"cursor": ("answer",), "predict": ("overlay",), "draw": ("overlay",), "erase": ("overlay", "answer"),
+          "widget": ("overlay",), "widget_close": ("overlay",), "state": ("overlay", "answer", "panel"), "say": ("answer",),
+          "say_delta": ("answer",), "say_move": ("answer",), "level": ("panel",), "goal": ("panel",), "vad": ("answer", "panel")}
 # What each page is allowed to say to the core. The overlay hosts model-made widgets, so it may only report their events.
-MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event", "note"}}
+MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event"}, "answer": {"note"}}
+# Which sprites each page may show, for the same reason: the overlay none.
+SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring"}}
 # Runs in its own script world, top frame only: widget frames can't reach the native message handler.
 RELAY = "document.addEventListener('dive-out', (e) => window.webkit.messageHandlers.dive.postMessage(String(e.detail)));"
 # Tells bridge.js to speak through that relay.
@@ -62,6 +70,23 @@ def nowhere():
     """The input region of a window that takes no clicks: one pixel on its left edge. After an entirely empty region
     GNOME can miss the next one, and from then on clicks fall through whatever we show."""
     return cairo.Region(cairo.RectangleInt(0, 211, 1, 1))
+
+
+def see_through(window):
+    """What a window gains when it grows is filled by the X server, with black unless told otherwise, until the page has drawn on it."""
+    display = ctypes.CDLL("libgdk-3.so.0").gdk_x11_get_default_xdisplay
+    display.restype = ctypes.c_void_p
+    ctypes.CDLL("libX11.so.6").XSetWindowBackground(ctypes.c_void_p(display()), ctypes.c_ulong(window.get_window().get_xid()), ctypes.c_ulong(0))
+
+
+def rounded(x, y, w, h):
+    """The rows of a shape with round ends, as the bead and the text field have, for a region."""
+    r, rows = min(w, h) / 2, []
+    for row in range(h):
+        off = max(r - row - 0.5, row + 0.5 - (h - r), 0)
+        inset = round(r - max(0, r * r - off * off) ** 0.5)
+        rows.append(cairo.RectangleInt(x + inset, y + row, max(0, w - 2 * inset), 1))
+    return rows
 
 
 class Page:
@@ -136,6 +161,53 @@ class Page:
             self.window.input_shape_combine_region(self.region)
 
 
+class Sprite:
+    """Finished pixels in a small window that takes no clicks. It stays mapped, empty, so the next picture shows at once."""
+
+    def __init__(self, window, top=False):
+        self.window, self.top, self.picture, self.at, self.size, self.shown = window, top, None, None, (1, 1), False
+        window.resize(1, 1)
+        window.realize()
+        self.gdk = window.get_window()
+        self.gdk.input_shape_combine_region(cairo.Region(), 0, 0)
+        window.connect("draw", lambda _window, context: self.paint(context) or True)
+        window.show()
+
+    def show(self, x, y, width, height, pixels):
+        """`x`, `y` in GDK's pixels, `width` and `height` in the screen's own, of which GDK may count two or more as one."""
+        factor = self.window.get_scale_factor()
+        self.picture = cairo.ImageSurface.create_for_data(bytearray(pixels), cairo.FORMAT_ARGB32, width, height, width * 4)
+        self.picture.set_device_scale(factor, factor)
+        size = (-(-width // factor), -(-height // factor))
+        if size != self.size:
+            self.size = size
+            self.window.set_size_request(*size)
+            self.window.resize(*size)
+            self.gdk.move_resize(x, y, *size)
+        elif (x, y) != self.at:
+            self.gdk.move(x, y)
+        self.at = (x, y)
+        if self.top and not self.shown:
+            self.gdk.raise_()  # the panel comes to the top whenever it changes its kind of window
+        self.shown = True
+        # Straight onto the window: GTK's own way makes and frees a buffer for every frame.
+        self.paint(Gdk.cairo_create(self.gdk))
+
+    def paint(self, context):
+        context.set_operator(cairo.OPERATOR_SOURCE)
+        if self.picture:
+            context.set_source_surface(self.picture, 0, 0)
+        else:
+            context.set_source_rgba(0, 0, 0, 0)
+        context.paint()
+        context.get_target().flush()  # without it nothing arrives when this isn't one of GTK's own draws
+
+    def hide(self):
+        if self.shown:
+            self.picture, self.shown = None, False
+            self.paint(Gdk.cairo_create(self.gdk))
+
+
 def load_prefs():
     prefs = {"v": "top", "h": "center", "hello": True}
     try:
@@ -184,7 +256,9 @@ class App:
         proxy = WebKit2.NetworkProxySettings.new("http://127.0.0.1:9", None)
         self.context.set_network_proxy_settings(WebKit2.NetworkProxyMode.CUSTOM, proxy)
 
+        self.density, self.desktop, self.answer_at, self.answer_holes = 1.0, (0, 0), None, []
         self.overlay_window = self.window(Gtk.WindowType.POPUP)
+        self.answer_window = self.window(Gtk.WindowType.POPUP)
         self.panel_window = self.window(Gtk.WindowType.TOPLEVEL)
         panel = self.panel_window
         panel.set_decorated(False)
@@ -200,10 +274,17 @@ class App:
         panel.realize()
         panel.get_window().set_override_redirect(True)
         overlay = Page(self, "overlay", self.overlay_window)
-        self.pages = {"overlay": overlay, "panel": Page(self, "panel", self.panel_window, related=overlay.view)}
-        for page in self.pages.values():
-            page.set_shape([], 1)
-            page.window.show_all()
+        self.pages = {"overlay": overlay, "answer": Page(self, "answer", self.answer_window, related=overlay.view),
+                      "panel": Page(self, "panel", self.panel_window, related=overlay.view)}
+        # Each one shown lies on top of those before it.
+        self.sprites = {}
+        for name in ("overlay", "answer", "ring", "cursor", "panel", "bead"):
+            if name in self.pages:
+                self.pages[name].set_shape([], 1)
+                self.pages[name].window.show_all()
+                see_through(self.pages[name].window)
+            else:
+                self.sprites[name] = Sprite(self.window(Gtk.WindowType.POPUP), top=name == "bead")
 
         self.follow_theme()
         screen = Gdk.Screen.get_default()
@@ -238,7 +319,8 @@ class App:
 
     # -- placement -----------------------------------------------------------------------------------------------------
     def logical_width(self):
-        """The desktop's width in logical pixels, from Mutter; X may be using physical ones (fractional scaling)."""
+        """The desktop's width in logical pixels, and the scale of the main monitor, from Mutter; X may be using physical ones
+        (fractional scaling)."""
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SESSION)
             state = bus.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
@@ -249,13 +331,14 @@ class App:
                 current = next((m for m in modes if m[6].get("is-current")), None)
                 if current:
                     sizes[spec[0]] = (current[1], current[2])
-            right = 0
-            for x, _y, scale, transform, _primary, monitors, _props in state[2]:
+            right, main = 0, 1.0
+            for x, _y, scale, transform, primary, monitors, _props in state[2]:
                 width, height = sizes[monitors[0][0]]
                 right = max(right, x + round((height if transform % 2 else width) / scale))
-            return right
+                main = scale if primary else main
+            return right, main
         except (GLib.Error, KeyError, IndexError):
-            return 0
+            return 0, 1.0
 
     def work_area(self):
         """The primary monitor's work area and the first row below the top bar, in X pixels."""
@@ -267,8 +350,12 @@ class App:
     def place(self, update=False):
         screen = Gdk.Screen.get_default()
         width, height = screen.get_width(), screen.get_height()
-        logical = self.logical_width()
+        logical, monitor_scale = self.logical_width()
         self.scale = width / logical if logical and abs(width / logical - 1) > 0.02 else 1.0
+        # How many of X's pixels one of the pages' takes, and how many of those GNOME then makes one of the screen's of.
+        self.density = self.panel_window.get_scale_factor() * self.scale
+        self.grain = max(1.0, self.density / monitor_scale)
+        self.desktop = (round(width / self.scale), round(height / self.scale))
         # One pixel short of the screen: a window exactly monitor sized makes Mutter treat it as fullscreen and
         # hide the top bar.
         self.overlay_window.move(0, 0)
@@ -284,8 +371,58 @@ class App:
         if update:
             for page in self.pages.values():
                 page.view.set_zoom_level(self.scale)
+                page.post([self.measures()])
         elif self.scale != 1.0:
             GLib.idle_add(lambda: [p.view.set_zoom_level(self.scale) for p in self.pages.values()] and False)
+
+    def measures(self):
+        return {"t": "host", "screen": self.desktop, "density": self.density, "grain": self.grain}
+
+    def place_answer(self, at):
+        """Where the answer stands, with some room around it, in desktop coordinates."""
+        x, y, w, h = (round(float(v) * self.scale) for v in at)
+        w, h = max(1, min(w, 10000)), max(1, min(h, 10000))
+        window, old = self.answer_window, self.answer_at
+        self.answer_at = (x, y, w, h)
+        if not old or old[2:] != (w, h):
+            window.set_size_request(w, h)
+            window.resize(w, h)
+        if not old or old[:2] != (x, y):
+            window.move(x, y)
+        self.cut_answer()
+
+    def cut_answer(self):
+        """Nothing model-made may show where the bead and the text field are, not even through the glass."""
+        if not self.answer_at:
+            return
+        x, y, w, h = self.answer_at
+        holes = [tuple(round(v * self.scale) for v in hole) for hole in self.holes]
+        holes = [r for r in holes if r[0] < x + w and x < r[0] + r[2] and r[1] < y + h and y < r[1] + r[3]]
+        if holes == self.answer_holes and not holes:
+            return
+        self.answer_holes, region = holes, None
+        if holes:
+            region = cairo.Region(cairo.RectangleInt(0, 0, w, h))
+            for hole in holes:
+                region.subtract(cairo.Region(rounded(hole[0] - x, hole[1] - y, hole[2], hole[3])))
+        self.answer_window.get_window().shape_combine_region(region, 0, 0)
+
+    def show_sprite(self, page, message):
+        name = message["name"]
+        if name not in SPRITES.get(page.name, ()):
+            raise ValueError(f"{page.name} may not show {name}")
+        sprite = self.sprites[name]
+        if "px" not in message:
+            sprite.hide()
+            return
+        width, height, pixels = int(message["w"]), int(message["h"]), base64.b64decode(message["px"])
+        if not (0 < width <= 512 and 0 < height <= 512 and len(pixels) == width * height * 4):
+            raise ValueError(f"{name}: {len(pixels)} bytes for {width}x{height}")
+        x, y = float(message["x"]) * self.scale, float(message["y"]) * self.scale
+        if page.name == "panel":
+            _, left, top = page.window.get_window().get_origin()
+            x, y = x + left, y + top
+        sprite.show(round(x), round(y), width, height, pixels)
 
     def keep_clear(self):
         """The overlay must neither paint nor take clicks over the bead and the text field."""
@@ -295,8 +432,12 @@ class App:
         _, ox, oy = overlay.window.get_window().get_origin()
         self.holes = [[r[0] + (x - ox) / self.scale, r[1] + (y - oy) / self.scale, r[2], r[3]] for r in self.panel_rects]
         overlay.set_shape(overlay.rects, self.scale, self.holes)
+        self.cut_answer()
         holes = [[round(v) for v in hole] for hole in self.holes]
         overlay.post([{"t": "host", "keepout": holes, "avoid": holes[0] if holes else [0, 0, 0, 0]}])
+        if self.panel_rects:
+            bead = self.panel_rects[0]
+            self.pages["answer"].post([{"t": "host", "bead": [round(x / self.scale + bead[0]), round(y / self.scale + bead[1]), bead[2], bead[3]]}])
 
     def settled(self):
         """The panel window has moved: refresh what depends on where it is."""
@@ -426,8 +567,8 @@ class App:
             return
         self.pages["panel"].post([{"t": "host", "connected": connected}])
         if not connected:
-            overlay = self.pages["overlay"]
-            overlay.post([{"t": "erase"}, {"t": "predict", "box": None}, {"t": "state", "mode": "idle"}])
+            self.pages["overlay"].post([{"t": "erase"}, {"t": "predict", "box": None}, {"t": "state", "mode": "idle"}])
+            self.pages["answer"].post([{"t": "erase"}, {"t": "state", "mode": "idle"}])
 
     def from_page(self, page, message):
         kind = message.get("t")
@@ -436,18 +577,24 @@ class App:
             _, x, y = page.window.get_window().get_origin()
             greeting = [{"t": "host", "origin": [round(x / self.scale), round(y / self.scale)], "measure": self.measure,
                          "connected": self.connected, "dark": self.dark,
-                         "anchor": {"v": self.prefs["v"], "h": self.prefs["h"]}}]
+                         "anchor": {"v": self.prefs["v"], "h": self.prefs["h"]}}, self.measures()]
             queued, page.queue = page.queue, []
             page.post(greeting + queued)
             if all(p.ready for p in self.pages.values()):
                 print(f"ready {(time.monotonic() - STARTED) * 1000:.0f} ms", flush=True)
+        elif kind == "sprite":
+            self.show_sprite(page, message)
+        elif kind == "place" and page.name == "answer":
+            self.place_answer(message["at"])
+        elif kind == "pen" and page.name == "overlay":
+            self.pages["answer"].post([{"t": "pen", **{k: float(message[k]) for k in ("x", "y") if k in message}}])
         elif kind == "bounds":
             rects = [r for r in message.get("rects", []) if len(r) == 4][:32]
             if page.name == "panel":
                 self.panel_rects = rects
                 self.keep_clear()
             else:
-                page.set_shape(rects, self.scale, self.holes)
+                page.set_shape(rects, self.scale, self.holes if page.name == "overlay" else ())
             self.report_bounds()
         elif kind == "core":
             inner = message.get("msg") or {}

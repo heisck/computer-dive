@@ -1,0 +1,43 @@
+html, body { width: 100%; height: 100%; }
+#answers { position: fixed; inset: 0; pointer-events: none; }
+#cursor, #ripple { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+
+/* what the agent says (note.js): plain text where the screen is calm, a dark glass bubble where it is not */
+.note { position: absolute; --pen: #fff; }
+/* In three pieces: its round ends, and a sliver between them that is only stretched. So growing with the words paints next to
+   nothing; as a whole it would be painted anew in every frame. */
+.note .bubble { position: absolute; left: 0; top: 0; --cap: 24px; --out: 44px; }
+.note .bubble > i { position: absolute; left: 0; top: calc(-1 * var(--out)); bottom: calc(-1 * var(--out)); width: calc(var(--out) + var(--cap)); overflow: hidden; transform-origin: 0 0; will-change: transform; }
+.note .bubble > :first-child { left: calc(-1 * var(--out)); }
+.note .bubble > :nth-child(2) { width: 8px; }
+.note .bubble b { position: absolute; top: var(--out); bottom: var(--out); left: var(--out); width: 120px; border-radius: 21px; border-radius: min(21px, calc(var(--size) * 1.4));
+  background: linear-gradient(180deg, rgba(38, 41, 50, .97), rgba(17, 18, 23, .97));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 rgba(255, 255, 255, .05), 0 0 0 .5px rgba(0, 0, 0, .5), 0 12px 38px rgba(8, 12, 30, .24); }
+.note .bubble > :nth-child(2) b { left: -100px; width: 208px; }
+.note .bubble > :nth-child(3) b { left: auto; right: var(--out); }
+.note .text { position: relative; margin: 11px 16px; width: max-content; overflow: hidden auto; font-size: var(--size); line-height: 1.45; font-weight: 520; letter-spacing: -.008em;
+  color: var(--pen); overflow-wrap: anywhere; pointer-events: auto; -webkit-user-select: text; user-select: text; }
+.note .text::-webkit-scrollbar { width: 0; }
+.note .gap { margin-top: .5em; }
+.note .li { position: relative; padding-left: 1.3em; }
+.note .li::before { content: attr(data-mark); position: absolute; left: .1em; opacity: 0; font-variant-numeric: tabular-nums; }
+.note .li.on::before { opacity: .6; }
+.note .whole > div { text-wrap: balance; }
+/* the letters that are still to come, and the newest ones (note.js) */
+::highlight(ahead) { color: transparent; }
+::highlight(fresher) { color: color-mix(in srgb, var(--pen) 40%, transparent); }
+::highlight(fresh) { color: color-mix(in srgb, var(--pen) 75%, transparent); }
+.note .b { font-weight: 700; }
+.note .c { font: .9em/1.4 ui-monospace, "Adwaita Mono", monospace; white-space: pre-wrap; }
+.note.plain { --pen: #0d0f14; }
+.note.plain.on-dark { --pen: #fff; }
+.note.plain .bubble { display: none; }
+.note.plain .text { font-weight: 560; }
+.note.coloured .text { font-weight: 650; }
+/* no bubble, over anything: an edge around each letter, dark around light ones and the other way round */
+.note.outlined { --edge: rgba(255, 255, 255, .94); }
+.note.outlined.on-dark { --edge: rgba(12, 13, 18, .92); }
+.note.outlined .text { font-weight: 680; -webkit-text-stroke: calc(2.5px + var(--size) * .07) var(--edge); paint-order: stroke fill; }
+.note[data-tone="warn"] .bubble b { box-shadow: inset 0 0 0 1.5px rgba(255, 184, 77, .85), 0 12px 38px rgba(8, 12, 30, .24); }
+.note .marks { position: absolute; inset: 4px 8px; border: 1.5px dashed #2f6bff; border-radius: 8px; opacity: 0; transition: opacity .12s; }
+.note.marked .marks { opacity: 1; }

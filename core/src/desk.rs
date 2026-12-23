@@ -429,6 +429,12 @@ impl Desk {
         Ok(r.body().deserialize()?)
     }
 
+    /// Opens an app as a click in the dock does. False when our extension isn't there to do it, or is an older one.
+    pub async fn open_app(&self, id: &str, another: bool) -> bool {
+        let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "OpenApp", &(id, another)).await;
+        r.is_ok_and(|m| m.body().deserialize().unwrap_or(false))
+    }
+
     /// False when our extension isn't there to do it.
     pub async fn window_action(&self, id: u64, what: &str) -> Result<bool> {
         let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "WindowAction", &(id, what)).await;

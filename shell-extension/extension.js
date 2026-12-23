@@ -13,6 +13,7 @@ const PATH = '/org/computerdive/Shell';
 const INTERFACE = `<node><interface name="${NAME}">
   <method name="GetWindows"><arg type="s" direction="out"/></method>
   <method name="FocusWindow"><arg type="t" name="id" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="OpenApp"><arg type="s" name="id" direction="in"/><arg type="b" name="another" direction="in"/><arg type="b" direction="out"/></method>
   <method name="WindowAction"><arg type="t" name="id" direction="in"/><arg type="s" name="what" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Expect"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/></method>
   <method name="ExpectSession"/>
@@ -45,6 +46,7 @@ export default class ComputerDive extends Extension {
         const methods = {
             GetWindows: () => new GLib.Variant('(s)', [JSON.stringify(windows.list())]),
             FocusWindow: id => new GLib.Variant('(b)', [windows.focus(Number(id))]),
+            OpenApp: (id, another) => new GLib.Variant('(b)', [windows.open(id, another)]),
             WindowAction: (id, what) => new GLib.Variant('(b)', [windows.act(Number(id), what)]),
             Expect: (x, y) => takeover.expect(x, y),
             ExpectSession: () => (hand.ready(), sharing.expect()),

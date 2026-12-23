@@ -140,7 +140,7 @@ impl Map {
 
     /// The best place for a text that may take any of these `shapes`, the first being the nicest. It covers something only when nothing else is left,
     /// and then as little as it can.
-    pub fn spot(&self, shapes: &[(f64, f64)], wish: Wish, avoid: &[[f64; 4]]) -> Option<Spot> {
+    pub fn spot(&self, shapes: &[Shape], wish: Wish, avoid: &[[f64; 4]]) -> Option<Spot> {
         let (cw, ch) = (self.cw, self.ch);
         // Running totals: what there is to cover, how light it is, and the square of that.
         let mut sum = vec![[0f64; 3]; (cw + 1) * (ch + 1)];
@@ -157,7 +157,7 @@ impl Map {
         let diag = (cw as f64 * CELL).hypot(ch as f64 * CELL);
         let usual = shapes.first().map_or(1.0, |s| s.0 * s.1 / CELL / CELL).max(1.0);
         let mut best: Option<(f64, Spot)> = None;
-        for (i, &(w, h)) in shapes.iter().enumerate() {
+        for &(w, h, worse) in shapes {
             let (nw, nh) = ((w / CELL).ceil() as usize, (h / CELL).ceil() as usize);
             if cw < nw + 2 || ch < nh + TOP {
                 continue;
@@ -171,7 +171,7 @@ impl Map {
                     }
                     let over = total(x, y, x + nw, y + nh, 0);
                     let free = over < 0.01;
-                    let mut cost = wish.off(r) / diag + i as f64 * 0.03 + if free { 0.0 } else { 10.0 + 40.0 * over / usual };
+                    let mut cost = wish.off(r) / diag + worse + if free { 0.0 } else { 10.0 + 40.0 * over / usual };
                     if best.as_ref().is_some_and(|b| cost >= b.0) {
                         continue;
                     }
@@ -189,6 +189,16 @@ impl Map {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// What is under `r`: whether it is so calm that a text needs no bubble there, and whether it is dark.
+    pub fn ground(&self, r: [f64; 4]) -> (bool, bool) {
+        let a = self.squares(r, 0);
+        let all: Vec<_> = (a[1]..a[3]).flat_map(|y| &self.cells[y * self.cw + a[0]..y * self.cw + a[2].max(a[0])]).collect();
+        let n = all.len().max(1) as f32;
+        let light = all.iter().map(|c| c.1).sum::<f32>() / n;
+        let spread = (all.iter().map(|c| (c.1 - light).powi(2)).sum::<f32>() / n).sqrt();
+        (all.iter().all(|c| c.0 == 0.0) && spread < 7.0 && !(95.0..165.0).contains(&light), light < 130.0)
     }
 
     /// The largest free areas, none overlapping, largest first: each with whether it is dark.
@@ -238,14 +248,80 @@ impl Map {
     }
 }
 
-/// How wide a letter is, next to its size.
-const LETTER: f64 = 0.54;
 /// The margins of a note, with room for the dot that writes.
 const SIDES: f64 = 46.0;
+/// How wide the column is that the usual letters get (ui/web/note.js too).
+const COLUMN: f64 = 440.0;
 
-/// How many lines a text takes with `room` letters to a line, the letters in its longest line and in its longest word, and the gaps between its parts.
-fn wrap(text: &str, room: usize) -> (usize, usize, usize, usize) {
-    let (mut lines, mut widest, mut word, mut gaps, mut empty) = (0, 0, 0, 0, false);
+/// A size a text can take: width, height, and how much worse it is than the usual one.
+pub type Shape = (f64, f64, f64);
+
+/// The letters of a text, which decide how much room it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Letters {
+    pub px: f64,
+    /// All as wide as each other.
+    pub mono: bool,
+    /// Of a font we haven't measured: they may be wider.
+    pub other: bool,
+}
+
+impl Default for Letters {
+    fn default() -> Self {
+        Letters { px: 17.0, mono: false, other: false }
+    }
+}
+
+impl Letters {
+    /// As the model asks for them: `size` a number or a word, `color`, `font`. Coloured ones are a little larger, as they are harder to read.
+    pub fn of(look: &serde_json::Value) -> Letters {
+        let usual = if look["color"].is_string() { 20.0 } else { 17.0 };
+        let font = look["font"].as_str().unwrap_or_default().to_lowercase();
+        let mono = font.contains("mono");
+        let other = !mono && !["", "sans", "sans-serif", "hand"].contains(&font.as_str());
+        Letters { px: size(&look["size"]).unwrap_or(usual).clamp(12.0, 160.0), mono, other }
+    }
+
+    /// How wide a letter is, next to its size, as measured in Adwaita Sans and Inter; other fonts come close.
+    fn wide(&self, c: char) -> f64 {
+        match c {
+            _ if self.mono => 0.62,
+            '!' | ',' | '.' | ':' | ';' | 'i' | 'j' | 'l' | 'I' | '\'' | ' ' => 0.25,
+            '(' | ')' | '[' | ']' | '|' | 'f' | 't' | '/' | 'r' | '1' => 0.36,
+            '-' | '"' | '{' | '}' => 0.45,
+            'm' | 'M' | 'W' | '@' | '%' => 0.93,
+            'w' => 0.8,
+            'A'..='Z' => 0.69,
+            '0'..='9' => 0.62,
+            c if (c as u32) < 0x1100 => 0.56,
+            _ => 1.05,
+        }
+    }
+
+    fn width(&self, t: &str) -> f64 {
+        t.chars().map(|c| self.wide(c)).sum::<f64>() * if self.other { 1.1 } else { 1.0 }
+    }
+}
+
+/// The size of letters by a number (also as '40' or '40px') or a word.
+pub fn size(v: &serde_json::Value) -> Option<f64> {
+    let Some(t) = v.as_str() else { return v.as_f64() };
+    let t = t.trim().to_lowercase();
+    Some(match t.trim_start_matches("very ").trim_start_matches("extra ") {
+        "tiny" | "small" => 13.0,
+        "normal" | "medium" | "usual" => 17.0,
+        "large" | "big" if t.contains(' ') => 48.0,
+        "large" | "big" => 30.0,
+        "larger" | "bigger" => 24.0,
+        "huge" | "giant" | "fill" => 48.0,
+        t => return t.trim_end_matches("px").trim().parse().ok(),
+    })
+}
+
+/// How many lines a text takes in `room` (times the size of a letter), how wide its widest line and its longest word are, how many lines it has of its
+/// own, and the gaps between its parts.
+fn wrap(text: &str, l: Letters, room: f64) -> (usize, f64, f64, usize, usize) {
+    let (mut lines, mut widest, mut word, mut own, mut gaps, mut empty) = (0, 0f64, 0f64, 0, 0, false);
     for line in text.lines().map(str::trim) {
         if line.is_empty() {
             empty = lines > 0;
@@ -253,23 +329,24 @@ fn wrap(text: &str, room: usize) -> (usize, usize, usize, usize) {
         }
         gaps += std::mem::take(&mut empty) as usize;
         // A list is set in.
-        let set = if line.starts_with(['-', '*', '•', '1', '2', '3', '4', '5', '6', '7', '8', '9']) { 3 } else { 0 };
+        let set = if line.starts_with(['-', '*', '•', '1', '2', '3', '4', '5', '6', '7', '8', '9']) { 1.3 } else { 0.0 };
         let mut at = set;
         lines += 1;
+        own += 1;
         for w in line.split_whitespace() {
-            let n = w.chars().map(|c| if c as u32 >= 0x1100 { 2 } else { 1 }).sum::<usize>();
+            let n = l.width(w);
             word = word.max(n + set);
             if at > set && at + n > room {
                 lines += 1;
                 at = set;
             }
             // One longer than the line is broken.
-            lines += (at + n).saturating_sub(1) / room.max(1);
-            at += n + 1;
-            widest = widest.max((at - 1).min(room));
+            lines += (((at + n) / room.max(1.0)).ceil() as usize).saturating_sub(1);
+            widest = widest.max((at + n).min(room));
+            at += n + l.wide(' ');
         }
     }
-    (lines, widest, word, gaps)
+    (lines, widest, word, own, gaps)
 }
 
 /// Text as it is shown: a link is only its words.
@@ -283,34 +360,45 @@ fn shown(text: &str) -> String {
     (out + rest).replace("**", "").replace('`', "")
 }
 
-fn letters(px: Option<f64>) -> f64 {
-    px.unwrap_or(15.0).clamp(12.0, 96.0)
+/// How high `text` gets in a note this wide.
+pub fn height(text: &str, l: Letters, width: f64) -> f64 {
+    let (lines, _, _, _, gaps) = wrap(&shown(text), l, (width - SIDES) / l.px);
+    24.0 + l.px * (1.45 * lines as f64 + 0.5 * gaps as f64)
 }
 
-/// How high `text` gets in a note this wide, in letters of `px` pixels (15 is the usual).
-pub fn height(text: &str, px: Option<f64>, width: f64) -> f64 {
-    let size = letters(px);
-    let (lines, _, _, gaps) = wrap(&shown(text), ((width - SIDES) / (size * LETTER)) as usize);
-    24.0 + size * (1.45 * lines as f64 + 0.5 * gaps as f64)
-}
-
-/// The shapes `text` can be written in, wide and low to narrow and high, the usual one first.
-pub fn shapes(text: &str, px: Option<f64>) -> Vec<(f64, f64)> {
-    let (size, text) = (letters(px), shown(text));
-    let usual = 440.0 * (size / 15.0).clamp(1.0, 2.4);
-    let mut all: Vec<(f64, f64)> = vec![];
-    for k in [1.0, 0.75, 1.4, 0.55, 2.0, 0.4, 3.0] {
-        let room = ((usual * k - SIDES) / (size * LETTER)) as usize;
-        let (_, widest, word, _) = wrap(&text, room);
+/// The shapes `text` can be written in, the usual one first. A narrow column, or one that breaks what would fit on a line, is taken only when it is
+/// much nearer.
+pub fn shapes(text: &str, l: Letters) -> Vec<Shape> {
+    let text = shown(text);
+    let usual = COLUMN * (l.px / 17.0).clamp(1.0, 2.4);
+    let whole = |k: f64| {
+        let (lines, _, _, own, _) = wrap(&text, l, (usual * k - SIDES) / l.px);
+        lines == own
+    };
+    let mut all: Vec<Shape> = vec![];
+    for (k, worse) in [(1.0, 0.0), (0.75, 0.04), (1.4, 0.05), (0.55, 0.2), (2.0, 0.1), (0.4, 0.35), (3.0, 0.16)] {
+        let room = (usual * k - SIDES) / l.px;
+        let (_, widest, word, ..) = wrap(&text, l, room);
         if word > room && !all.is_empty() {
             continue;
         }
-        let w = (widest as f64 * size * LETTER + SIDES).ceil().max(64.0);
+        // A little more than measured: no two fonts are quite the same, and a word too many on the next line is worse than some air.
+        let w = (widest * l.px * 1.03 + SIDES).ceil().max(64.0);
         if !all.iter().any(|a| a.0 == w) {
-            all.push((w, height(&text, px, w + 0.5)));
+            all.push((w, height(&text, l, w + 0.5), worse + if whole(1.4) && !whole(k) && k < 1.0 { 0.2 } else { 0.0 }));
         }
     }
     all
+}
+
+/// The largest letters `text` can have in a box this wide and high.
+pub fn largest(text: &str, l: Letters, w: f64, h: f64) -> Letters {
+    let text = shown(text);
+    let fits = |px: &f64| {
+        let l = Letters { px: *px, ..l };
+        wrap(&text, l, (w - SIDES) / px * 0.97).2 * px <= w - SIDES && height(&text, l, w * 0.97) <= h
+    };
+    Letters { px: (12..=160).rev().map(f64::from).find(fits).unwrap_or(12.0), ..l }
 }
 
 /// `text` as long as it may well become while it is still being written.
@@ -350,7 +438,7 @@ mod tests {
         Map::read(p, W, H, W as f64, None).unwrap()
     }
 
-    const NOTE: [(f64, f64); 1] = [(300.0, 60.0)];
+    const NOTE: [Shape; 1] = [(300.0, 60.0, 0.0)];
 
     #[test]
     fn writes_on_the_empty_part_nearest_to_the_work() {
@@ -374,7 +462,7 @@ mod tests {
         let mut p = vec![255u8; W * H * 4];
         paint(&mut p, [0, 0, 1000, H], text);
         let said = "The meeting moved to Thursday at ten, and Ama asked whether you could bring the slides from last week along with you.";
-        let all = shapes(said, None);
+        let all = shapes(said, Letters::default());
         let s = map(&p).spot(&all, Wish::Near(300.0, 300.0), &[]).unwrap();
         assert!(all[0].0 > 280.0 && s.free && s.at[0] >= 1000.0 && s.at[0] + s.at[2] <= 1280.0, "{:?} {all:?}", s.at);
         // Or a low strip.
@@ -454,14 +542,47 @@ mod tests {
 
     #[test]
     fn knows_how_much_room_a_text_takes() {
-        assert_eq!(shapes("Done.", None).len(), 1);
-        assert!(shapes("Done.", None)[0].0 < 110.0);
+        let l = Letters::default();
+        assert_eq!(shapes("Done.", l).len(), 1);
+        assert!(shapes("Done.", l)[0].0 < 110.0);
         assert_eq!(shown("See [the page](https://a.org/x?y=1) and **that**"), "See the page and that");
         let list = "Three left:\n\n- milk\n- eggs\n- rice";
-        assert!(height(list, None, 440.0) > 24.0 + 4.0 * 21.0);
-        assert!(height(&"word ".repeat(100), None, 440.0) > 8.0 * 21.0);
+        assert!(height(list, l, 440.0) > 24.0 + 4.0 * 24.0);
+        assert!(height(&"word ".repeat(100), l, 440.0) > 8.0 * 24.0);
         assert!(longer("Hi").len() > 110);
         // The bigger, the more.
-        assert!(shapes("The answer is 42", Some(40.0))[0].1 > 60.0);
+        assert!(shapes("The answer is 42", Letters { px: 40.0, mono: false, other: false })[0].1 > 60.0);
+        // Measured in the page: 13.33 times the size of its letters.
+        assert!((l.width("Testing how my words appear") - 13.4).abs() < 0.7, "{}", l.width("Testing how my words appear"));
+    }
+
+    #[test]
+    fn keeps_its_own_lines_whole_when_they_fit() {
+        let said = "Testing how my words appear\non your screen while I type them.";
+        // Dark, with a free strip of 230 pixels beside the work and a wide one further off.
+        let mut p = vec![18u8; W * H * 4];
+        paint(&mut p, [0, 0, W, H], text);
+        paint(&mut p, [500, 100, 230, 600], |_, _| 18);
+        paint(&mut p, [760, 100, 500, 600], |_, _| 18);
+        let s = map(&p).spot(&shapes(said, Letters::default()), Wish::Near(480.0, 400.0), &[]).unwrap();
+        assert!(s.free && s.at[2] > 290.0 && s.at[3] < 80.0, "{:?}", s.at);
+    }
+
+    #[test]
+    fn letters_by_word_number_and_box() {
+        use serde_json::json;
+        let px = |v| Letters::of(&json!({ "size": v })).px;
+        assert_eq!([px(json!("large")), px(json!("very large")), px(json!("40px")), px(json!(22)), px(json!(null)), px(json!("odd"))], [30.0, 48.0, 40.0, 22.0, 17.0, 17.0]);
+        assert_eq!(Letters::of(&json!({"color": "red"})).px, 20.0);
+        let l = largest("I am writing right across your whole screen in big red letters", Letters::default(), 1400.0, 120.0);
+        assert!((36.0..60.0).contains(&l.px), "{l:?}");
+        assert!(height("I am writing right across your whole screen in big red letters", l, 1400.0) <= 120.0);
+    }
+
+    #[test]
+    fn knows_what_is_under_a_place() {
+        let m = map(&screen());
+        assert_eq!(m.ground([700.0, 100.0, 300.0, 60.0]), (true, false));
+        assert!(!m.ground([100.0, 100.0, 300.0, 60.0]).0);
     }
 }

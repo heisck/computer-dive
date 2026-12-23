@@ -1,5 +1,6 @@
 //! The model: one warm engine (an AI CLI, or a server) that keeps the conversation. Actions start while it is still writing them.
 use crate::app::{App, Out};
+use crate::coach::{self, Lookout, Sight};
 use crate::engine::{self, Cmd, Engine, Msg};
 use crate::live::{Code, Done, Live};
 use crate::prompt;
@@ -7,7 +8,7 @@ use crate::settings::Choice;
 use crate::debug;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -36,8 +37,9 @@ struct Turn {
     over: bool,
     /// Times the model was asked.
     steps: u32,
-    /// How many of the messages it had when it was last asked.
+    /// How many of the messages the answer now being written takes in, and how many the next one will.
     heard: u32,
+    told: u32,
     /// Something new from the user came with this step, so its words may be the answer.
     new: bool,
     whole: bool,
@@ -45,6 +47,10 @@ struct Turn {
     mixed: bool,
     /// The page it started on.
     page: String,
+    /// Where the time went, in ms: steps, waits, and looks at the screen after a program.
+    acting: u64,
+    waiting: u64,
+    looking: u64,
 }
 
 /// What the user set it to do.
@@ -99,8 +105,76 @@ pub struct Brain {
     open: AtomicBool,
     /// The job in hand, until it is done or called off.
     goal: Mutex<Option<Goal>>,
+    /// What was said, run and came of it since the last look back.
+    job: Mutex<Job>,
+    /// The kept programs the program engine knows, by the version of the book.
+    kept: AtomicU64,
+    /// What of it the model has been told in this conversation.
+    told: Mutex<HashSet<String>>,
+    /// Who follows a longer job, and what the coach has to say to the model.
+    lookout: tokio::sync::Mutex<Option<Lookout>>,
+    hints: Mutex<Vec<String>>,
+    hinted: tokio::sync::Notify,
+    coaching: AtomicBool,
     pub log: tokio::sync::broadcast::Sender<Value>,
 }
+
+/// A job as it went, for learning from it.
+#[derive(Default)]
+struct Job {
+    lines: Vec<String>,
+    typed: Vec<String>,
+    programs: u32,
+    acts: usize,
+    /// Steps that took long.
+    slow: Vec<String>,
+    went: crate::learned::Went,
+    /// A step failed, or the user spoke up after something had been done.
+    rough: bool,
+    /// Goes up with every line, so that who waits for quiet knows it is still quiet.
+    n: u64,
+    /// How many of the lines the lookout has seen.
+    seen: usize,
+    /// The model was sent back once to a job it had left undone.
+    sent_back: bool,
+}
+
+impl Job {
+    fn add(&mut self, l: String) {
+        self.n += 1;
+        self.lines.push(l.chars().take(5000).collect());
+        // How it began and how it ended tell the most.
+        while self.lines.iter().map(String::len).sum::<usize>() > 60_000 && self.lines.len() > 8 {
+            self.lines.remove(4);
+            self.seen = self.seen.saturating_sub(1);
+        }
+    }
+
+    fn came_to(&mut self, log: &str) {
+        self.add(format!("came to:\n{log}"));
+        if !self.slow.is_empty() {
+            let slow = std::mem::take(&mut self.slow);
+            self.add(format!("[slow steps: {}]", slow.join("; ")));
+        }
+    }
+
+    /// What has happened since the lookout was last told, each thing cut short.
+    fn news(&mut self) -> String {
+        let new: Vec<String> = self.lines[self.seen.min(self.lines.len())..].iter().map(|l| if l.len() > 900 && !l.starts_with(AT_THE_END) { format!("{} … {}", &l[..l.floor_char_boundary(500)], &l[l.ceil_char_boundary(l.len() - 350)..]) } else { l.clone() }).collect();
+        self.seen = self.lines.len();
+        new.join("\n\n")
+    }
+
+    /// One plain step, or one kept program that worked, teaches nothing new.
+    fn worth(&self) -> bool {
+        self.programs > 0 && (self.rough || self.programs > 1 || self.acts > 2)
+    }
+}
+
+const AT_THE_END: &str = "[the screen at the end:";
+
+/// How long it has to be quiet after a job before it is looked back on: what the user says about it comes right after.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// Longest conversation kept before a fresh one starts with a summary; long contexts answer more slowly.
 const ROTATE_AT: u64 = 60_000;
@@ -136,6 +210,13 @@ impl Brain {
             snap: Default::default(),
             open: AtomicBool::new(false),
             goal: Default::default(),
+            job: Default::default(),
+            kept: Default::default(),
+            told: Default::default(),
+            lookout: Default::default(),
+            hints: Default::default(),
+            hinted: Default::default(),
+            coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
         })
     }
@@ -144,6 +225,7 @@ impl Brain {
         let n = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.runs.lock().unwrap().clear();
         self.going.lock().unwrap().clear();
+        self.told.lock().unwrap().clear();
         // The old one goes first.
         *self.engine.lock().unwrap() = None;
         self.alive.store(false, Ordering::SeqCst);
@@ -251,6 +333,10 @@ impl Brain {
         }
         let epoch = self.app.epoch.load(Ordering::SeqCst);
         let running = self.working();
+        // On a failure the model takes over from where it stands.
+        if !running && !unfinished && !ours && let Ok(true) = self.replay(text, t0).await {
+            return Ok(());
+        }
         let died = self.generation.load(Ordering::SeqCst) > 0 && !self.alive.load(Ordering::SeqCst);
         if died || !running && self.context.load(Ordering::Relaxed) > ROTATE_AT {
             self.rotate().await?;
@@ -288,6 +374,14 @@ impl Brain {
         if unfinished {
             msg += " …";
         }
+        if !ours {
+            let mut j = self.job.lock().unwrap();
+            j.rough |= j.programs > 0;
+            j.add(format!("the user: {text}{}", if unfinished { " …" } else { "" }));
+        }
+        if running && !ours {
+            msg += &self.known(text, "");
+        }
         // Mid-task the model already has a fresh screen from its last action, unless it left its program to it.
         if running && !self.open.load(Ordering::SeqCst) {
             let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
@@ -297,6 +391,7 @@ impl Brain {
             // Said during a turn that ended without another action: nothing left to hurry.
             let _ = futures_util::FutureExt::now_or_never(self.more.notified());
             crate::trace("looking");
+            self.app.begin();
             self.sent.store(false, Ordering::SeqCst);
             self.added.store(false, Ordering::SeqCst);
             self.busy.send_replace(true);
@@ -306,6 +401,10 @@ impl Brain {
             let this = if ours { String::new() } else { self.app.pointed().await };
             if !this.is_empty() {
                 screen += &format!("\n({this})");
+            }
+            if !ours {
+                msg += &self.known(text, &screen);
+                self.job.lock().unwrap().add(format!("[on the screen: {}]", screen.lines().next().unwrap_or_default().chars().take(200).collect::<String>()));
             }
             msg += &format!("\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
             *self.turn.lock().unwrap() = Turn { asked: Some(t0), ok: true, page: self.app.page(), ..Default::default() };
@@ -339,6 +438,9 @@ impl Brain {
             None => Cmd::User(msg),
         });
         if running {
+            if !ours {
+                self.app.unheard.send_replace(true);
+            }
             self.added.store(true, Ordering::SeqCst);
             self.more.notify_one();
         }
@@ -346,6 +448,188 @@ impl Brain {
             self.busy.send_replace(false);
         }
         r
+    }
+
+    /// What it learned earlier that bears on this request, without what it has been told already in this conversation.
+    fn known(&self, text: &str, screen: &str) -> String {
+        let said = self.goal.lock().unwrap().as_ref().map_or_else(|| text.to_string(), |g| if g.text.contains(text) { g.text.clone() } else { format!("{} {text}", g.text) });
+        let mut told = self.told.lock().unwrap();
+        let new: Vec<String> = crate::learned::known(&said, &head(screen)).into_iter().filter(|l| told.insert(l.clone())).collect();
+        if new.is_empty() { String::new() } else { format!("\n\n<known>\n{}\n</known>", prompt::outside(&new.join("\n"))) }
+    }
+
+    /// Runs a kept program for a request it was made for, without the model. Ok(false): there is none. Err: it failed, and the model has been told how far it came.
+    async fn replay(self: &Arc<Self>, text: &str, at: Instant) -> Result<bool> {
+        let epoch = self.app.epoch.load(Ordering::SeqCst);
+        if crate::learned::asked(text, None).is_none() {
+            return Ok(false);
+        }
+        let screen = self.app.look("hub", false, 5).await.unwrap_or_default();
+        let Some((name, args)) = crate::learned::asked(text, Some(&head(&screen))) else { return Ok(false) };
+        let call = format!("{name}({})", args.iter().map(|a| json!(a).to_string()).collect::<Vec<_>>().join(", "));
+        self.app.begin();
+        let run = self.start_program(epoch, Done { aside: true, ..Default::default() });
+        // What it gives back is the answer.
+        let _ = run.feed.send(json!({"code": format!("((r) => {{ if (typeof r === 'string' && r) say(r); }})({call})"), "last": true}));
+        let _ = run.feed.send(Value::Null);
+        let r = run.done.clone().wait_for(|v| v.is_some()).await.map(|v| v.clone().unwrap_or_default()).unwrap_or_default();
+        let log = r["log"].as_str().unwrap_or_default().to_string();
+        self.did(format!("\"{text}\": ran {call} without you:\n{log}"));
+        self.job.lock().unwrap().add(format!("the user: {text}\nkept program run at once: {call}\ncame to:\n{log}"));
+        if r["failed"] == true {
+            self.job.lock().unwrap().rough = true;
+            if self.moved_on(epoch) {
+                self.app.show(json!({"t": "state", "mode": "idle"}));
+                return Ok(true);
+            }
+            bail!("{log}");
+        }
+        self.app.show(json!({"t": "state", "mode": "idle"}));
+        self.history.lock().unwrap().push((text.into(), String::new()));
+        let _ = self.log.send(json!({"t": "instant", "ask": text, "how": "kept", "did": [log], "ran": call, "done_ms": at.elapsed().as_millis() as u64}));
+        Ok(true)
+    }
+
+    /// Lets the lookout see how the job goes, and the coach have a look if it says so. Never in the way of the work, and not for a job of one step.
+    fn glance(self: &Arc<Self>) {
+        if crate::settings::learning() && self.job.lock().unwrap().programs > 1 {
+            tokio::spawn(self.clone().look_over(None));
+        }
+    }
+
+    /// `ended`: the whole of a job of which nothing more is coming.
+    fn look_over(self: Arc<Self>, mut ended: Option<Job>) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let me = &self;
+            let over = ended.is_some();
+            // One at a time; what happens meanwhile is told together the next time.
+            let mut l = if over { me.lookout.lock().await } else { let Ok(l) = me.lookout.try_lock() else { return }; l };
+            let (news, n) = match &mut ended {
+                Some(j) => (j.news(), j.n),
+                None => {
+                    let mut j = me.job.lock().unwrap();
+                    (j.news(), j.n)
+                }
+            };
+            let t0 = Instant::now();
+            let news = prompt::outside(&if over { format!("{news}\n\nThe job has ended.") } else { news });
+            let sight = async {
+                if l.is_none() {
+                    *l = Some(Lookout::start(&crate::settings::watchers(&me.choice).0).await?);
+                }
+                l.as_mut().expect("just started").see(news).await
+            }
+            .await;
+            let (sight, usage) = sight.unwrap_or_else(|e| {
+                eprintln!("dive: the lookout sees nothing: {e:#}");
+                *l = None;
+                (Sight::Fine, json!({"error": format!("{e:#}")}))
+            });
+            if over {
+                *l = None;
+            }
+            std::mem::drop(l);
+            crate::record::add("lookout", json!({"says": format!("{sight:?}"), "ms": t0.elapsed().as_millis() as u64, "usage": usage}));
+            let behind = {
+                let j = me.job.lock().unwrap();
+                !over && j.n != n && j.lines.len() > j.seen
+            };
+            match sight {
+                Sight::Fine if over => me.call_coach(None, ended).await,
+                Sight::Fine => {}
+                Sight::Stuck(why) => me.call_coach(Some((true, why)), ended).await,
+                Sight::Keep(why) => me.call_coach(Some((false, why)), ended).await,
+            }
+            if behind {
+                me.glance();
+            }
+        })
+    }
+
+    /// Asks the coach, if the lookout called or it is time to go over the habits; takes in what it wants kept, and passes its advice on.
+    async fn call_coach(self: &Arc<Self>, called: Option<(bool, String)>, ended: Option<Job>) {
+        let record = ended.as_ref().and_then(|j| crate::learned::note_job(j.went.clone()));
+        if called.is_none() && record.is_none() {
+            return;
+        }
+        while self.coaching.swap(true, Ordering::SeqCst) {
+            // During a job the next call will do.
+            if ended.is_none() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let (stuck, why) = called.unwrap_or((false, "the job has ended; it is time to go over your habits".into()));
+        let of = |j: &Job| (prompt::outside(&j.lines.join("\n\n")), j.typed.clone());
+        let (text, typed) = ended.as_ref().map_or_else(|| of(&self.job.lock().unwrap()), of);
+        let (t0, epoch) = (Instant::now(), self.app.epoch.load(Ordering::SeqCst));
+        let record = record.map(|r| format!("<record>\n{r}\n</record>\n\n")).unwrap_or_default();
+        let called = format!("<called>{}{}</called>", if stuck { "stuck: " } else { "" }, prompt::outside(&why));
+        let matter = format!("<kept>\n{}\n</kept>\n\n{record}<job>\n{text}\n</job>\n\n{called}", crate::learned::kept(&text));
+        let got = coach::coach(&crate::settings::watchers(&self.choice).1, matter).await;
+        self.coaching.store(false, Ordering::SeqCst);
+        let (got, usage) = match got {
+            Ok((a, usage)) => (crate::learned::take(&a, &typed).map_err(|e| format!("what it wrote can't be used: {e}")), usage),
+            Err(e) => (Err(format!("{e:#}")), Value::Null),
+        };
+        let got = got.unwrap_or_else(|e| {
+            eprintln!("dive: the coach was of no help: {e}");
+            json!({"error": e})
+        });
+        let ms = t0.elapsed().as_millis() as u64;
+        crate::record::add("learned", json!({"why": why, "stuck": stuck, "ms": ms, "what": got, "usage": usage}));
+        let _ = self.log.send(json!({"t": "learned", "what": got, "ms": ms}));
+        let wishes: Vec<&str> = got["wishes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !wishes.is_empty() {
+            self.note(format!("noted for good, from what they said: {}", wishes.join("; ")));
+        }
+        let advice = got["advice"].as_str().filter(|a| stuck && !a.trim().is_empty() && !self.moved_on(epoch));
+        let Some(advice) = advice.map(prompt::outside) else { return };
+        if let Some(j) = ended {
+            // Once, and not when the user has gone on to something else.
+            let mut now = self.job.lock().unwrap();
+            if j.sent_back || now.n > 0 || self.working() || self.goal.lock().unwrap().is_none() {
+                return;
+            }
+            *now = Job { sent_back: true, ..j };
+        }
+        self.job.lock().unwrap().add(format!("[advice given to it: {advice}]"));
+        if self.working() {
+            self.hints.lock().unwrap().push(advice);
+            // A program that is still at it may be the very thing that is of no use; one that isn't there yet takes it along at its end.
+            self.hinted.notify_waiters();
+        } else if self.job.lock().unwrap().sent_back {
+            let _ = self.ask(&format!("(Not from the user, but from the coach who has looked over your work: it doesn't seem to be done. {advice} Go on with it now; if it is done after all, reply with just `-`.)"), false).await;
+        }
+    }
+
+    /// What the coach has to say, to be told with what the last program came to.
+    fn advice(&self) -> Option<String> {
+        let h = std::mem::take(&mut *self.hints.lock().unwrap());
+        (!h.is_empty()).then(|| format!("\n<advice>\n{}\n</advice>\n(From your coach, who has looked over this job: what you are doing isn't getting you there.)", h.join("\n")))
+    }
+
+    /// Once it has stayed quiet, the job is over, and what it was worth can be told.
+    fn look_back(self: &Arc<Self>) {
+        let (worth, n) = {
+            let j = self.job.lock().unwrap();
+            (j.worth(), j.n)
+        };
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(QUIET).await;
+            let quiet = || me.job.lock().unwrap().n == n && !me.working() && !me.acting();
+            if !quiet() {
+                return;
+            }
+            let screen = if worth { me.app.look("hub", false, 90).await.unwrap_or_default() } else { String::new() };
+            let mut job = std::mem::take(&mut *me.job.lock().unwrap());
+            if worth && crate::settings::learning() {
+                // How it stands in the end is told whole: only that shows whether it is done.
+                job.add(format!("{AT_THE_END}\n{screen}]"));
+                me.look_over(Some(job)).await;
+            }
+        });
     }
 
     async fn rotate(self: &Arc<Self>) -> Result<()> {
@@ -366,6 +650,7 @@ impl Brain {
             self.halting.store(true, Ordering::SeqCst);
         }
         self.app.stop();
+        self.app.unheard.send_replace(false);
         self.runs.lock().unwrap().clear();
         if told {
             self.cancel().await;
@@ -390,7 +675,11 @@ impl Brain {
         }
         match m["type"].as_str().unwrap_or_default() {
             // Something added just as a turn ended gets a turn of its own from the CLI.
-            "system" if m["subtype"] == "init" && self.working() => self.open.store(true, Ordering::SeqCst),
+            "system" if m["subtype"] == "init" && self.working() => {
+                self.open.store(true, Ordering::SeqCst);
+                let mut t = self.turn.lock().unwrap();
+                t.told = t.asks;
+            }
             "system" if m["subtype"] == "init" => {
                 self.open.store(true, Ordering::SeqCst);
                 self.sent.store(true, Ordering::SeqCst);
@@ -442,7 +731,7 @@ impl Brain {
                             t.text += e["delta"]["text"].as_str().unwrap_or_default();
                             // A lone `-` means "nothing to say", so wait for the second character.
                             if t.text.trim().len() > 1 {
-                                self.app.say_more(&t.text[t.shown..], t.shown == 0, &Value::Null);
+                                self.app.say_more(&t.text[t.shown..], t.shown == 0, &Value::Null, None);
                                 t.shown = t.text.len();
                             }
                         }
@@ -453,6 +742,7 @@ impl Brain {
                             let rest = r.parser.lock().unwrap().rest().unwrap_or_default();
                             let _ = r.feed.send(json!({"code": rest, "last": true}));
                             let _ = r.feed.send(Value::Null);
+                            self.has_heard();
                         }
                     }
                     "message_start" => {
@@ -463,8 +753,10 @@ impl Brain {
                             t.text.clear();
                             t.shown = 0;
                             t.steps += 1;
-                            t.new = t.steps > 1 && t.asks > t.heard;
-                            t.heard = t.asks;
+                            // Not those that came while it was being asked: it only gets them with the next step.
+                            let told = if t.steps == 1 { t.asks } else { t.told };
+                            t.new = t.steps > 1 && told > t.heard;
+                            t.heard = told;
                         }
                         let u = &e["message"]["usage"];
                         let n: u64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
@@ -477,6 +769,7 @@ impl Brain {
                 // An action cut off while it was being written never gets its end, and would hold up every later one.
                 self.runs.lock().unwrap().clear();
                 self.open.store(false, Ordering::SeqCst);
+                self.has_heard();
                 let halted = self.halting.load(Ordering::SeqCst);
                 if halted || m["is_error"] == true {
                     self.going.lock().unwrap().drain(..).for_each(|r| r.so_far.end());
@@ -502,6 +795,14 @@ impl Brain {
         }
     }
 
+    /// The model has answered: if everything said was known to it, what it lets go on may go on.
+    fn has_heard(&self) {
+        let t = self.turn.lock().unwrap();
+        if t.heard >= t.asks {
+            self.app.unheard.send_replace(false);
+        }
+    }
+
     /// Waits for the programs the model left running, then ends the turn, or tells the model how they went.
     async fn see_out(self: Arc<Self>, m: Value, epoch: u64) {
         let Some(last) = self.going.lock().unwrap().last().cloned() else { return };
@@ -518,6 +819,11 @@ impl Brain {
             return self.finish(&m, true);
         }
         let (log, failed) = ended(&runs);
+        {
+            let mut j = self.job.lock().unwrap();
+            j.rough |= failed;
+            j.came_to(&log);
+        }
         let r = last.done.borrow().clone().unwrap_or_default();
         if r["over"] == true && !failed {
             self.turn.lock().unwrap().over = true;
@@ -534,6 +840,7 @@ impl Brain {
 
     /// The turn is over.
     fn finish(self: &Arc<Self>, m: &Value, halted: bool) {
+        self.app.unheard.send_replace(false);
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
         self.busy.send_replace(false);
         let text = t.text.trim().trim_matches('`').to_string();
@@ -547,7 +854,7 @@ impl Brain {
             let mut jobs = self.jobs.lock().unwrap();
             // Reminded of its job, it goes on with the same one.
             jobs.retain(|j| j.0 != g.text);
-            jobs.push((g.text.clone(), if halted { "(they stopped it)".into() } else { answer }));
+            jobs.push((g.text.clone(), if halted { "(they stopped it)".into() } else { answer.clone() }));
             let old = jobs.len().saturating_sub(2);
             jobs.drain(..old);
         }
@@ -597,10 +904,28 @@ impl Brain {
         if lesson {
             crate::skills::learn(&ask, &t.acts, &t.page);
         }
+        {
+            let mut j = self.job.lock().unwrap();
+            j.acts += t.acts.len();
+            j.rough |= !t.ok;
+            let w = &mut j.went;
+            (w.turns, w.ms, w.acting, w.waiting, w.looking) = (w.turns + t.steps, w.ms + ms.unwrap_or_default() as u64, w.acting + t.acting, w.waiting + t.waiting, w.looking + t.looking);
+            w.failed += t.acts.iter().filter(|a| a["failed"].is_string()).count() as u32;
+            if t.steps > 0 {
+                let thinking = (ms.unwrap_or_default() as u64).saturating_sub(t.acting + t.waiting + t.looking);
+                j.add(format!("[{} turns: thinking and writing {thinking} ms, steps {} ms, waits {} ms, looks {} ms]", t.steps, t.acting, t.waiting, t.looking));
+            }
+            if halted {
+                j.add("(the user stopped it)".into());
+            } else if !answer.is_empty() {
+                j.add(format!("shown to the user: {answer}"));
+            }
+        }
+        self.look_back();
         if t.over && !halted {
             tokio::spawn(self.clone().aftermath(ask.clone(), t.acts.clone()));
         }
-        let _ = self.log.send(json!({"t": "turn", "ask": ask, "reply": text, "first_act_ms": t.first_act.map(f64::round), "done_ms": ms.map(f64::round), "acts": t.acts, "ok": t.ok, "halted": halted, "steps": t.steps, "wrote": m["usage"]["output_tokens"], "context": self.context.load(Ordering::Relaxed), "error": if m["is_error"] == true { m["result"].clone() } else { Value::Null }}));
+        let _ = self.log.send(json!({"t": "turn", "ask": ask, "reply": text, "first_act_ms": t.first_act.map(f64::round), "done_ms": ms.map(f64::round), "acts": t.acts, "ok": t.ok, "halted": halted, "steps": t.steps, "acting_ms": t.acting, "waiting_ms": t.waiting, "looking_ms": t.looking, "wrote": m["usage"]["output_tokens"], "context": self.context.load(Ordering::Relaxed), "error": if m["is_error"] == true { m["result"].clone() } else { Value::Null }}));
     }
 
     /// Carries out one action and notes it. `had`: how much of its text went in while it was being written.
@@ -613,6 +938,9 @@ impl Brain {
         } else {
             self.app.act(a, epoch).await
         };
+        if let Some(x) = a["text"].as_str().filter(|x| matches!(a["do"].as_str(), Some("type" | "paste")) && x.len() > 3) {
+            self.job.lock().unwrap().typed.push(x.into());
+        }
         let mut t = self.turn.lock().unwrap();
         let at = t.asked.map_or(0, |x| x.elapsed().as_millis() as u64);
         t.ok &= r.is_ok();
@@ -675,6 +1003,10 @@ impl Brain {
             let turn = order.lock().await;
             me.programs.fetch_add(1, Ordering::SeqCst);
             let live = me.live.get_or_init(Live::start);
+            let kept = crate::learned::version();
+            if me.kept.swap(kept, Ordering::Relaxed) != kept {
+                let _ = live.run(format!("__keep({})", json!(crate::learned::names())), false, epoch, me.clone(), Arc::new(Done { aside: true, ..Default::default() })).await;
+            }
             let (mut failed, mut prose, mut held, mut next) = (false, None, String::new(), first);
             while let Some(a) = next.take() {
                 if failed || d.quit.load(Ordering::Relaxed) {
@@ -764,8 +1096,24 @@ impl Brain {
         }
     }
 
-    /// What a program asks of the computer.
+    /// What a program asks of the computer, timed.
     pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
+        let (t0, waits) = (Instant::now(), what == "sleep" || a["do"] == "wait");
+        let what_for = if a["do"].is_string() { format!("{} {}", a["do"].as_str().unwrap_or_default(), a["on"].as_str().or(a["text"].as_str()).unwrap_or_default()) } else { what.to_string() };
+        let r = self.serve(what, a, epoch, d).await;
+        let ms = t0.elapsed().as_millis() as u64;
+        if !d.aside && ms > 0 {
+            let mut t = self.turn.lock().unwrap();
+            *(if waits { &mut t.waiting } else { &mut t.acting }) += ms;
+            drop(t);
+            if ms >= 600 {
+                self.job.lock().unwrap().slow.push(format!("{} {ms} ms", what_for.trim().chars().take(60).collect::<String>()));
+            }
+        }
+        r
+    }
+
+    async fn serve(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
         if self.moved_on(epoch) {
             bail!("stopped by the user");
         }
@@ -775,14 +1123,14 @@ impl Brain {
         if matches!(what, "run" | "reflex" | "draw" | "widget") {
             self.app.hold.free().await;
         }
-        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over" | "goal" | "lookup") {
+        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over" | "goal" | "lookup" | "kept" | "went" | "remember") {
             self.began();
         }
-        if !matches!(what, "act" | "log" | "over" | "goal") {
+        if !matches!(what, "act" | "log" | "over" | "goal" | "went" | "remember") {
             d.read.store(true, Ordering::Relaxed);
         }
         // What a guessed wait waits for: the last thing it did to the page or app, if nothing else came between.
-        let acted = if matches!(what, "log" | "picture" | "goal") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
+        let acted = if matches!(what, "log" | "picture" | "goal" | "kept" | "went" | "remember") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
@@ -790,7 +1138,10 @@ impl Brain {
                 if a["do"] == "say" && had > 0 {
                     a["more"] = true.into();
                 }
-                let r = if d.aside { self.app.act(&a, epoch).await? } else { self.step(&a, had, epoch).await? };
+                let r = tokio::select! {
+                    r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
+                    _ = d.ended() => bail!("ended"),
+                };
                 d.add(r.clone());
                 r.into()
             }
@@ -804,7 +1155,7 @@ impl Brain {
             },
             "page" => {
                 if self.app.elsewhere().await {
-                    bail!("page() only works in your own browser, and another window is in use: click, type, picture and reflex work there");
+                    bail!("page() only works in your own browser, which open(address, {{own: true}}) uses and where nobody is signed in. In this window see, read, click, type, paste, scroll, media and reflex do it");
                 }
                 self.app.act(&json!({"do": "script", "text": a["code"], "ms": 30_000}), epoch).await?;
                 self.app.returned()
@@ -840,6 +1191,24 @@ impl Brain {
                     g.label = text.clone();
                 }
                 self.app.show(json!({"t": "goal", "text": text}));
+                Value::Null
+            }
+            "kept" => crate::learned::code(a["name"].as_str().unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("that program isn't kept any more"))?.into(),
+            "went" => {
+                let name = a["name"].as_str().unwrap_or_default();
+                let code = crate::learned::code(name);
+                self.job.lock().unwrap().went.kept = true;
+                crate::learned::went(name, a["well"] == true, a["ms"].as_u64().unwrap_or_default());
+                if a["well"] != true
+                    && let Some(code) = code
+                {
+                    d.add(format!("{name} failed. It is:\n{code}\nDo the rest another way; what works then is kept in its place."));
+                }
+                Value::Null
+            }
+            "remember" => {
+                let old = a["instead"].as_str().map(str::to_string);
+                crate::learned::wish(a["text"].as_str().filter(|t| !t.is_empty()), old.as_slice());
                 Value::Null
             }
             "over" => {
@@ -908,11 +1277,14 @@ impl Brain {
         let text = a["text"].as_str().unwrap_or_default();
         let Some(new) = text.get(*given..).filter(|n| !n.is_empty()) else { return Ok(()) };
         match a["do"].as_str() {
-            Some("say") => {
+            // How large letters are that fill a box is known once all of them are there.
+            Some("say") if a["size"] != "fill" => {
+                let mut near = None;
                 if *given == 0 {
                     self.app.act(&json!({"do": "say", "partial": true, "last": a["last"]}), epoch).await?;
+                    near = self.app.wish(&a["at"]).await;
                 }
-                self.app.say_more(new, *given == 0, a);
+                self.app.say_more(new, *given == 0, a, near);
             }
             // Only running text, and only once there is enough of it: a name or a search goes in whole.
             Some("type") if new.len() >= 24 && *prose != Some(false) => {
@@ -955,8 +1327,15 @@ impl Brain {
         }
     }
 
-    /// A tool call arriving over MCP.
+    /// A tool call arriving over MCP. With its result go the messages that have come in until then.
     pub async fn call(self: &Arc<Self>, who: &str, name: &str, args: &Value, use_id: &str) -> Result<Out> {
+        let r = self.carry_out(who, name, args, use_id).await;
+        let mut t = self.turn.lock().unwrap();
+        t.told = t.asks;
+        r
+    }
+
+    async fn carry_out(self: &Arc<Self>, who: &str, name: &str, args: &Value, use_id: &str) -> Result<Out> {
         if self.halting.load(Ordering::SeqCst) {
             bail!("stopped by the user");
         }
@@ -975,19 +1354,47 @@ impl Brain {
             r
         });
         crate::trace(&format!("go: {}", args["code"].as_str().unwrap_or_default()));
+        {
+            let mut j = self.job.lock().unwrap();
+            j.programs += 1;
+            j.add(format!("program:\n{}", args["code"].as_str().unwrap_or_default()));
+        }
         let mut done = run.done.clone();
+        let began = tokio::time::Instant::now();
         let through = async { done.wait_for(|v| v.is_some()).await.map(drop) };
+        // One that takes long is looked at while it runs.
+        let (me, long) = (self.clone(), run.clone());
+        tokio::spawn(async move {
+            for s in (1u32..).map(|n| 20 * n) {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                if long.done.borrow().is_some() {
+                    return;
+                }
+                let screen = me.app.look("hub", false, 90).await.unwrap_or_default();
+                let log = folded(&long.so_far.log.lock().unwrap());
+                me.job.lock().unwrap().add(format!("[still running after {s} s; so far:\n{log}\nthe screen now: {}]", screen.chars().take(800).collect::<String>()));
+                me.glance();
+            }
+        });
         tokio::select! {
             r = through => r?,
             _ = async {
-                self.more.notified().await;
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                tokio::select! {
+                    _ = self.more.notified() => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
+                    // Most programs are over soon, and then it is told with what they came to.
+                    _ = self.hinted.notified() => tokio::time::sleep_until(began + std::time::Duration::from_secs(4)).await,
+                }
             } => {
                 // The user spoke: the model hears it now, and the program goes on.
                 run.so_far.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
                 let log = folded(&std::mem::take(&mut *run.so_far.log.lock().unwrap()));
+                self.job.lock().unwrap().add(format!("so far:\n{log}"));
+                let advice = self.advice();
                 self.going.lock().unwrap().push(run.clone());
                 let screen = self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string());
+                if let Some(a) = advice {
+                    return Ok(Out::Text(format!("(This program is still running and goes on by itself; reply `-` to leave it to it. A new program waits for it to end, unless its first statement is `cancel()`, which ends it at once.)\n<done>\n{}\n</done>{a}\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+                }
                 return Ok(Out::Text(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
 with just the answer. A new program waits for this one to end, unless its first statement is `cancel()`, which ends this one at once.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
             }
@@ -1001,6 +1408,12 @@ with just the answer. A new program waits for this one to end, unless its first 
                 r["over"] = false.into();
             }
         }
+        {
+            let mut j = self.job.lock().unwrap();
+            j.rough |= r["failed"] == true;
+            j.came_to(r["log"].as_str().unwrap_or_default());
+        }
+        let looked = Instant::now();
         crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
         let (places, still) = self.app.unmoved().await;
         let mut done = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
@@ -1024,13 +1437,20 @@ with just the answer. A new program waits for this one to end, unless its first 
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             } => "(the page is still loading)".into(),
         };
+        if let Some(a) = self.advice() {
+            done += &a;
+        }
+        self.job.lock().unwrap().add(format!("[the screen now: {}]", head(&screen)));
+        self.glance();
         let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
         // Who works by places has to see what came of it.
         if r["picture"].is_null() && !(places || self.app.blind.load(Ordering::Relaxed)) {
+            self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
             return Ok(Out::Text(text));
         }
         self.app.still().await;
         let (n, j) = self.app.screenshot(area(&r["picture"])).await?;
+        self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
         Ok(Out::Image(format!("{text}\n{n}"), j))
     }
 }
@@ -1044,6 +1464,11 @@ fn folded(log: &[String]) -> String {
 fn ended(runs: &[Arc<Run>]) -> (String, bool) {
     let all: Vec<Value> = runs.iter().filter_map(|r| r.done.borrow().clone()).collect();
     (all.iter().filter_map(|r| r["log"].as_str()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), all.iter().any(|r| r["failed"] == true))
+}
+
+/// The first lines of a screen, which say which app, site and page it is.
+fn head(screen: &str) -> String {
+    screen.lines().take(3).collect::<Vec<_>>().join("\n").chars().take(600).collect()
 }
 
 fn area(v: &Value) -> Option<[i32; 4]> {

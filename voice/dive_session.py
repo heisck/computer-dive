@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from dive_text import FILLER, Committer, Word, clause_text, endpoint_silence, find_boundary, strip_lead
+from dive_text import FILLER, HANGING, Committer, Word, clause_text, endpoint_silence, find_boundary, is_hanging, strip_lead
 
 SR = 16000
 FRAME = 512                      # 32 ms, what Silero expects at 16 kHz
@@ -235,17 +235,33 @@ class Session:
             self.gate = None
             return None
 
-    def _clause(self, words: list[Word], final: bool, end_at: float | None = None) -> None:
+    def _clause(self, words: list[Word], final: bool, end_at: float | None = None, cut: bool = False) -> None:
         text = clause_text(words)
         if not text or all(w.norm in FILLER for w in words):
+            if final and self._seq:
+                # The core has the first part already and is waiting for the end.
+                self.emit({"t": "clause", "utt": self.utt, "seq": self._seq, "text": "", "final": True})
             return
         end = words[-1].end if end_at is None else end_at
         msg = {"t": "clause", "utt": self.utt, "seq": self._seq, "text": text, "final": final,
                "end_ms": int(max(0.0, end - self._utt_start / SR) * 1000)}
+        if cut:
+            msg["cut"] = True
         msg = self._judged(msg, words, self._commit.all()[:self._sent])
         msg["lag_ms"] = int(max(0.0, self.now() - end) * 1000)      # after judging: that time is part of the lag
         self.emit(msg)
         self._seq += 1
+
+    def cut(self, utt: int) -> None:
+        """The core wants to begin on what is certain of this utterance, wherever that ends. At least the newest word stays
+        back, and so does one that says nothing without the next; two words are too thin to begin on."""
+        words = self._commit.all()
+        n = min(len(self._commit.words), len(words) - 1)
+        while n > self._sent and words[n - 1].norm in HANGING | FILLER:
+            n -= 1
+        if self.active and utt == self.utt and n - self._sent > 2 and not is_hanging(words[self._sent:n]):
+            self._clause(words[self._sent:n], False, cut=True)
+            self._sent = n
 
     def _split(self) -> None:
         while True:
@@ -265,8 +281,7 @@ class Session:
             rest, self._commit = self._commit, Committer(self.cfg.hold_s, self.cfg.agree_span_s)
             self._commit.words = words
             self._split()
-            if words[self._sent:]:
-                self._clause(words[self._sent:], True)
+            self._clause(words[self._sent:], True)
             self._commit = rest
             self.utt += 1
             self._sent = self._seq = 0
@@ -337,6 +352,8 @@ class Session:
             voice_end = self._last_voiced / SR
             # the model's word ends run early; in front of silence the VAD knows better
             self._clause(rest, True, max(rest[-1].end, voice_end) if voice_end - rest[-1].end < 0.6 else rest[-1].end)
+        else:
+            self._clause([], True)
         if self._speaking:
             self.emit({"t": "vad", "speaking": False})
         self._reset()

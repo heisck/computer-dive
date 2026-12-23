@@ -32,6 +32,9 @@ Set it with `--provider --model --effort --url`, with `DIVE_PROVIDER`, `DIVE_MOD
  "listener": {"provider": "claude"}}
 ```
 
+Two more roles may be set the same way, `"lookout"` and `"coach"` (below); `"browser": {"profile": "Default"}` picks which profile of your own
+browser sites open in (`"use": "own"`: in the agent's separate one instead), and `"learning": false` turns learning off.
+
 `key_env` names the environment variable that holds a server's key; the key itself is never written anywhere. A server
 needs a model that calls tools, and one that sees pictures for `picture()`. `url` defaults to Ollama's.
 
@@ -69,6 +72,20 @@ You can set how it listens and what it does at a sound, just by saying so:
 - [docs/research/gemini-research.md](docs/research/gemini-research.md) — outside research (Sky/Skydive, OS APIs, speed tricks, Phonon)
 - `bench/` — the scripts behind every number (`bun bench/cli-latency.mjs sonnet 4`, `python3 bench/atspi-dump.py`, …)
 - `stt/` — local Phonon-2.5 runtime for the speech benches (`stt/.venv`, not committed)
+
+## How it learns
+
+It keeps what it learns in `~/.local/share/computer-dive/`, apart from any AI's own memory:
+
+- `learned.json`: programs of its own that worked, with the app and the ways to ask for them, and notes on how apps and sites work. Only what fits a request
+  is told with it. Words that ask for exactly one kept program run it at once, with no model, unless it sends, deletes, pays or closes something.
+  Each program is timed; a new version that fails at once or is slower gives way to the one before.
+- `preferences.md`: what you want done your way, a line each. Read when it starts; change or delete lines as you like.
+
+The model you talk to doesn't look back on itself. A small, cheap one (the *lookout*) reads a few lines after each step of a longer job and says only whether it is
+getting anywhere; a job of one step nobody watches. When it calls, a stronger one (the *coach*) is asked once: it says what is wrong and what to try instead,
+looking it up on the web if need be, and saves what worked while the job is still going on. Every ten jobs the coach also goes over how the work has been going,
+with the times, and rewrites its own working habits. Private things (addresses, numbers, keys, texts typed once) are refused by the code that saves.
 
 ## JavaScript tooling
 
