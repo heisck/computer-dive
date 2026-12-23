@@ -2577,7 +2577,7 @@ pub mod apps {
             && let Some(id) = file.file_stem().and_then(|s| s.to_str())
         {
             let path = format!("/{}", id.replace('.', "/").replace('-', "_"));
-            let none = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
+            let none = std::collections::HashMap::<&str, zbus::Variant>::new();
             let body = (none,);
             let r = bus.call_method(Some(id), path.as_str(), Some("org.freedesktop.Application"), "Activate", &body);
             if let Ok(Ok(_)) = tokio::time::timeout(std::time::Duration::from_secs(5), r).await {

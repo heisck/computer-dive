@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use zbus::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 pub type Ref = (String, OwnedObjectPath);
 type Item = (Ref, Ref, Ref, i32, i32, Vec<String>, String, u32, String, Vec<u32>);
@@ -149,16 +149,16 @@ impl Desktop {
     pub async fn open(session: &Connection) -> Result<Desktop> {
         let r = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &()).await.context("no accessibility bus")?;
         let addr: String = r.body().deserialize()?;
-        let bus = zbus::connection::Builder::address(addr.as_str())?.build().await?;
+        let bus = zbus::connection::Builder::address(addr.as_str()).build().await?;
         // Electron and Chromium apps only describe themselves once something says it is reading.
-        let status = ("org.a11y.Status", "IsEnabled", zbus::zvariant::Value::from(true));
+        let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
         Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), text: Default::default(), kits: Default::default(), roused: Default::default(), page: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
+        B: serde::Serialize + zbus::DynamicType,
         R: serde::de::DeserializeOwned + zbus::zvariant::Type,
     {
         let m = tokio::time::timeout(Duration::from_millis(400), self.bus.call_method(Some(at.0.as_str()), &at.1, Some(iface), method, body))
@@ -192,7 +192,7 @@ impl Desktop {
         let body = ("org.a11y.atspi.Application", "ToolkitName");
         let r = self.bus.call_method(Some(app.0.as_str()), &app.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
         let Ok(Ok(m)) = tokio::time::timeout(Duration::from_millis(400), r).await else { return String::new() };
-        let kit = m.body().deserialize::<zbus::zvariant::OwnedValue>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default();
+        let kit = m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default();
         self.kits.lock().unwrap().insert(app.0.clone(), kit.clone());
         kit
     }
@@ -205,12 +205,12 @@ impl Desktop {
         let body = ("org.a11y.atspi.Value", what);
         let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
         let m = tokio::time::timeout(Duration::from_millis(300), r).await.ok()?.ok()?;
-        f64::try_from(m.body().deserialize::<zbus::zvariant::OwnedValue>().ok()?).ok()
+        f64::try_from(m.body().deserialize::<zbus::OwnedVariant>().ok()?).ok()
     }
 
     /// Puts a slider or number field at `v`.
     pub async fn set_number(&self, n: &Node, v: f64) -> bool {
-        let body = ("org.a11y.atspi.Value", "CurrentValue", zbus::zvariant::Value::from(v));
+        let body = ("org.a11y.atspi.Value", "CurrentValue", zbus::Variant::from(v));
         let r = self.bus.call_method(Some(n.at.0.as_str()), &n.at.1, Some("org.freedesktop.DBus.Properties"), "Set", &body);
         tokio::time::timeout(Duration::from_millis(400), r).await.is_ok_and(|r| r.is_ok()) && self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0))
     }
@@ -291,7 +291,7 @@ impl Desktop {
         let body = (ACC, what);
         let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
         match tokio::time::timeout(Duration::from_millis(300), r).await {
-            Ok(Ok(m)) => m.body().deserialize::<zbus::zvariant::OwnedValue>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default(),
+            Ok(Ok(m)) => m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -365,7 +365,7 @@ impl Desktop {
     async fn above(&self, at: &Ref) -> Option<Ref> {
         let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &(ACC, "Parent"));
         let m = tokio::time::timeout(Duration::from_millis(400), r).await.ok()?.ok()?;
-        Ref::try_from(m.body().deserialize::<zbus::zvariant::OwnedValue>().ok()?).ok().filter(|p| !p.1.as_str().ends_with("/null"))
+        Ref::try_from(m.body().deserialize::<zbus::OwnedVariant>().ok()?).ok().filter(|p| !p.1.as_str().ends_with("/null"))
     }
 
     /// Everything in a window. Toolkits give all they know in one call, but some (GTK 4) know only what was asked about
@@ -941,7 +941,7 @@ impl Desktop {
     pub async fn insert(&self, n: &Node, text: &str) -> bool {
         let prop = self.bus.call_method(Some(n.at.0.as_str()), &n.at.1, Some("org.freedesktop.DBus.Properties"), "Get", &("org.a11y.atspi.Text", "CaretOffset"));
         let caret = match tokio::time::timeout(Duration::from_millis(300), prop).await {
-            Ok(Ok(m)) => m.body().deserialize::<zbus::zvariant::OwnedValue>().ok().and_then(|v| i32::try_from(v).ok()).unwrap_or(-1),
+            Ok(Ok(m)) => m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| i32::try_from(v).ok()).unwrap_or(-1),
             _ => -1,
         };
         caret >= 0 && self.call::<_, bool>(&n.at, "org.a11y.atspi.EditableText", "InsertText", &(caret, text, text.len() as i32)).await.unwrap_or(false)

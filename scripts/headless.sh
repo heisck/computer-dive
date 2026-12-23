@@ -24,6 +24,7 @@ if [ -f "$repo/shell-extension/metadata.json" ]; then
   cp -r "$repo/shell-extension" "$rt/home/.local/share/gnome-shell/extensions/$uuid"
 fi
 unset PULSE_SERVER DISPLAY WAYLAND_DISPLAY XAUTHORITY GNOME_SETUP_DISPLAY  # all of them lead to the real desktop
+unset PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_RUNTIME_PATH AT_SPI_BUS_ADDRESS  # so would these, where they are set
 unset NO_AT_BRIDGE  # handed down by a terminal inside an Electron app; programs started with it can't be read
 # For a test of an AI CLI whose sign-in is in the keyring, which is on the real session bus.
 export REAL_DBUS=${DBUS_SESSION_BUS_ADDRESS:-}
@@ -34,6 +35,9 @@ export REAL_HOME=$real_home XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/home/
 mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
 printf 'wireplumber.profiles = { main = { %s } }\n' "$(printf 'monitor.%s = disabled ' alsa alsa-midi bluez bluez-midi v4l2 libcamera)" \
   >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/no-hardware.conf"
+# Nor the speakers on the network: PipeWire would find AirPlay ones and offer them as outputs here.
+mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
+echo 'context.properties = { module.raop = false }' >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/no-network.conf"
 dbus-run-session -- bash -c '
   pipewire >"$XDG_RUNTIME_DIR/../pw.log" 2>&1 & p1=$!
   wireplumber >"$XDG_RUNTIME_DIR/../wp.log" 2>&1 & p2=$!
@@ -43,8 +47,12 @@ dbus-run-session -- bash -c '
   HOME="$XDG_RUNTIME_DIR/../home" gsettings set org.gnome.desktop.interface toolkit-accessibility true
   if [ -n "$DIVE_UUID" ]; then gsettings set org.gnome.shell enabled-extensions "[\"$DIVE_UUID\"]"; fi
   ATSPI_DBUS_IMPLEMENTATION=dbus-daemon /usr/libexec/at-spi-bus-launcher --launch-immediately >/dev/null 2>&1 & p4=$!
-  # The private accessibility bus may not start its own registry (SELinux), so start it here.
-  (sleep 0.5; exec /usr/libexec/at-spi2-registryd) >/dev/null 2>&1 & p5=$!
+  # The private accessibility bus may not start its own registry (SELinux), so start it here, before the shell: one that comes
+  # up after it sometimes never learns of it. GetAddress answers with the address inside (quote) and (quote,).
+  gdbus wait --session --timeout 5 org.a11y.Bus
+  /usr/libexec/at-spi2-registryd >/dev/null 2>&1 & p5=$!
+  a11y=$(gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.a11y.Bus.GetAddress)
+  a11y=${a11y#??}; gdbus wait --address "${a11y%???}" --timeout 5 org.a11y.atspi.Registry
   # The pointer starts in the top-left corner, so the first move would open the overview.
   gsettings set org.gnome.desktop.interface enable-hot-corners false
   gsettings set org.gnome.shell welcome-dialog-last-shown-version 999

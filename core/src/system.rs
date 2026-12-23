@@ -43,7 +43,7 @@ pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String>
     let Some((_, p)) = all.into_iter().next() else {
         bail!("nothing that plays can be controlled yet: a page only says so once its video has started; click its play button");
     };
-    let meta = p.get_property::<std::collections::HashMap<String, zbus::zvariant::OwnedValue>>("Metadata").await.unwrap_or_default();
+    let meta = p.get_property::<std::collections::HashMap<String, zbus::OwnedVariant>>("Metadata").await.unwrap_or_default();
     let title = meta.get("xesam:title").and_then(|v| v.downcast_ref::<String>().ok()).unwrap_or_default();
     let long = meta.get("mpris:length").and_then(|v| v.downcast_ref::<i64>().ok().or_else(|| v.downcast_ref::<u64>().ok().map(|n| n as i64))).unwrap_or(0) as f64 / 1e6;
     let at = async || p.get_property::<i64>("Position").await.unwrap_or(0) as f64 / 1e6;

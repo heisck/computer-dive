@@ -69,6 +69,7 @@ class Speakers:
     """What the computer is playing, sample for sample next to the microphone. Recorded only while something plays:
     a running recording would keep the sound card awake."""
     LINGER = 60.0                                      # a paused video usually goes on, and then the room is known
+    MOST = SR * 2 * 5                                  # bytes kept for a microphone that has stopped being read
 
     def __init__(self):
         self.want = False
@@ -85,7 +86,8 @@ class Speakers:
         self.want, self.until = on, time.monotonic() + self.LINGER
 
     def stop(self):
-        proc, self._proc, self._live = self._proc, None, False
+        with self._lock:                               # or the follower could mark the stopped recording as live again
+            proc, self._proc, self._live = self._proc, None, False
         if proc:
             proc.terminate()
 
@@ -100,6 +102,9 @@ class Speakers:
                 skip = min(self._owed, len(raw))
                 self._owed -= skip
                 self._buf += raw[skip:]
+                if len(self._buf) > self.MOST:         # it would never line up again: start over, and keep it bounded
+                    self._buf.clear()
+                    self._owed, self.fresh = 0, True
         proc.wait()
         if self._proc is proc:
             self._proc, self._live = None, False
@@ -130,6 +135,7 @@ class Speakers:
 class Mic:
     """Feeds ('audio', block, wall_time) into `events`, without what the computer itself is playing, and ('ears', ...)
     when what can be told from it changes. Off means the recorder process is gone, not just ignored."""
+    RETRY = 2.0
 
     def __init__(self, events: queue.Queue):
         self.events = events
@@ -168,26 +174,36 @@ class Mic:
         return block
 
     def _run(self):
+        said: set = set()                              # errors told since the mic last worked: every retry fails alike
         while True:
             self.on.wait()
             try:
                 self._proc = _record()
-                got = False
+                got = 0
                 while self.on.is_set():
                     raw = self._proc.stdout.read(BLOCK * 2)
                     if len(raw) < BLOCK * 2:
                         break
-                    got = True
+                    got += 1
+                    if got == SR // BLOCK:             # a second of sound: working again
+                        said.clear()
                     at = time.monotonic()
                     self.events.put(("audio", self._clean(np.frombuffer(raw, "<i2").astype(np.float32) / 32768.0), at))
                 self.stop()
                 self._proc.wait(timeout=2)
-                if self.on.is_set():
-                    self.events.put(("error", "microphone stream ended" if got else "cannot open the microphone", None))
-                    time.sleep(2)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                self.events.put(("error", f"microphone: {exc}", None))
-                time.sleep(2)
+                if not self.on.is_set():
+                    continue
+                why = "microphone stream ended" if got else "cannot open the microphone"
+            except Exception as exc:                   # noqa: BLE001  (the only ears there are: nothing may end this thread)
+                why = f"microphone: {type(exc).__name__}: {exc}"
+                self.speakers.stop()
+                if self._proc:                         # no recorder stays behind
+                    self._proc.kill()
+                    self._proc.wait()
+            if why not in said:
+                said.add(why)
+                self.events.put(("error", why, None))
+            time.sleep(self.RETRY)
 
 
 def replay(audio: np.ndarray, events: queue.Queue):
@@ -214,7 +230,8 @@ class Clock:
         t0 = arrived - self.samples / SR
         if self.t0 is not None:
             self.t0 += 0.0005 * n / SR          # let the estimate follow a sound card that runs slow (< 500 ppm)
-        if self.t0 is None or t0 < self.t0:
+        # A second late is no jitter: the recorder was gone for a while, and the stream is that much behind the wall from here.
+        if self.t0 is None or t0 < self.t0 or t0 > self.t0 + 1.0:
             self.t0 = t0
 
     def now(self) -> float:
@@ -371,7 +388,10 @@ def main() -> int:
     try:
         loaded = Engine(args.threads)
     except BaseException as exc:                       # fermion raises SystemExit for a missing model
-        link.send({"t": "error", "detail": f"speech model failed to load: {exc}"})
+        why = f"speech model failed to load: {type(exc).__name__}: {exc}"
+        print(f"dive-voice: {why}", file=sys.stderr, flush=True)
+        link.wait(5)                                   # it can fail before the core has been reached
+        link.send({"t": "error", "detail": why})
         return 1
     engine = loaded
     for msg in events_cmd:

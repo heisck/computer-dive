@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs independent tests, three private desktops at a time, then tells how each ended and what failed.
+# Runs independent tests, three private desktops at a time (JOBS=2 for two), then tells how each ended and what failed.
 #   scripts/suite.sh                                       # every suite that needs no AI
 #   scripts/suite.sh ai                                    # those that use your AI subscription
 #   scripts/suite.sh "tests/hops.py desk 7" tests/live.py  # these, each with its arguments
@@ -24,4 +24,4 @@ one() {
   echo "$n: exit $e $(grep -a '^FAIL' "$f" | grep -av '^FAILED `' | cut -c1-300)"; [ $e = 0 ]
 }
 export -f one
-printf '%s\0' "$@" | xargs -0 -P3 -I{} bash -c 'one "$1"' _ {}
+printf '%s\0' "$@" | xargs -0 -P"${JOBS:-3}" -I{} bash -c 'one "$1"' _ {}

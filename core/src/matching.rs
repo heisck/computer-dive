@@ -129,9 +129,9 @@ pub fn pick(lines: &[String], q: &str) -> String {
             break;
         }
         let more = if lines[i].chars().count() < 60 { 3 } else { 0 };
-        for j in i..(i + more + 1).min(lines.len()) {
+        for (j, line) in lines.iter().enumerate().skip(i).take(more + 1) {
             if take.insert(j) {
-                size += lines[j].len().min(400);
+                size += line.len().min(400);
             }
         }
     }

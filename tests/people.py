@@ -355,8 +355,9 @@ def stand():
     check("stop right after a request cancels it", not late, f"the request reached the model {late} s after stop")
     time.sleep(.5)
     # A tool call that was already on its way when the user halted.
-    s.c.act({"do": "open", "on": url("steps.html")}); time.sleep(.3); s.c.ui_send({"t": "text", "text": "race"}); time.sleep(.8); a = now(); s.c.ask({"t": "stop"}); time.sleep(1.5)
-    check("actions the model sends after a halt are dropped", not steps(a), f"{steps(a)} step(s) clicked after stop (stand-in model sent them 50 ms after the interrupt)")
+    s.c.act({"do": "open", "on": url("steps.html")}); time.sleep(.3); n0 = len(heard()); s.c.ui_send({"t": "text", "text": "race"}); time.sleep(.8); a = now(); s.c.ask({"t": "stop"}); time.sleep(1.5)
+    halted = any(m["kind"] == "interrupt" for m in heard()[n0:])   # else it sent nothing, and nothing was tested
+    check("actions the model sends after a halt are dropped", halted and not steps(a), f"interrupted {halted}; {steps(a)} step(s) clicked after stop (stand-in model sent them 50 ms after the interrupt)")
     # A request said in two pieces, then its second half alone.
     s.speak("set me up, and write mango in the box", pace=.15); until(lambda: s.since(0, "turn") and not s.busy(), 10); time.sleep(.5)
     a = now(); s.speak("and write mango in the box", pace=.15); time.sleep(2)

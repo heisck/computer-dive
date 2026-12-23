@@ -82,6 +82,7 @@ class Session:
         self._commit = Committer(self.cfg.hold_s, self.cfg.agree_span_s)
         self._sent = 0                                   # words already sent as clauses
         self._seq = 0
+        self._mid = False                                # the last one was cut: the next goes on mid-sentence
 
     def abort(self):
         """Mic off: forget the utterance without sending anything for it."""
@@ -236,7 +237,7 @@ class Session:
             return None
 
     def _clause(self, words: list[Word], final: bool, end_at: float | None = None, cut: bool = False) -> None:
-        text = clause_text(words)
+        text = clause_text(words, goes_on=self._mid)
         if not text or all(w.norm in FILLER for w in words):
             if final and self._seq:
                 # The core has the first part already and is waiting for the end.
@@ -251,6 +252,7 @@ class Session:
         msg["lag_ms"] = int(max(0.0, self.now() - end) * 1000)      # after judging: that time is part of the lag
         self.emit(msg)
         self._seq += 1
+        self._mid = cut
 
     def cut(self, utt: int) -> None:
         """The core wants to begin on what is certain of this utterance, wherever that ends. At least the newest word stays
@@ -284,7 +286,9 @@ class Session:
             self._clause(words[self._sent:], True)
             self._commit = rest
             self.utt += 1
-            self._sent = self._seq = 0
+            # A cut or a clause may have taken words from past the pause already: those are not to be sent again.
+            self._sent, self._seq = max(0, self._sent - n), 0
+            self._mid = self._mid and self._sent > 0
             self._pauses = [p for p in self._pauses if p[0] >= at]
             self._win = self._first = max(self._win, int(at * SR))
             self._utt_start = self._win

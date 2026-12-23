@@ -225,3 +225,20 @@ def test_a_sentence_that_was_begun_on_always_gets_its_end():
     script = [("Find", 0.5, 0.7), ("the", 0.8, 0.9), ("cheapest", 1.0, 1.4), ("flight", 1.5, 1.8), ("um", 1.9, 2.4)]
     clauses = of(run(script, [(0.5, 2.4)], 5.0, cuts=[(2.35, 1)]), "clause")
     assert [(c["text"], c["final"]) for c in clauses] == [("Find the cheapest flight", False), ("", True)]
+
+
+def test_what_follows_a_cut_keeps_the_words_it_begins_with():
+    script = [("Find", 0.5, 0.7), ("the", 0.8, 0.9), ("cheapest", 1.0, 1.4), ("flight", 1.5, 1.8), ("next", 1.9, 2.1), ("Friday", 2.2, 2.6)]
+    clauses = of(run(script, [(0.5, 2.6)], 5.0, cuts=[(2.4, 1)]), "clause")
+    assert [(c["text"], c.get("cut")) for c in clauses] == [("Find the cheapest flight", True), ("next Friday", None)]
+
+
+def test_words_sent_before_their_pause_counted_are_not_sent_again():
+    out = []
+    session = Session(out.append, lambda f: 1.0, lambda job: None, lambda: 0.0)
+    session.active, session.utt = True, 1
+    session._commit.words = [make_word(w, a, a + 0.2) for w, a in [("Open", 0.5), ("Gmail.", 0.8), ("Play", 2.0), ("music", 2.3)]]
+    session._sent, session._seq, session._pauses = 3, 2, [(1.0, 1.9)]     # "Play" has gone out with what came before
+    session._turns(3.0)
+    session.finish()
+    assert [(c["utt"], c["text"], c["final"]) for c in of(out, "clause")] == [(1, "", True), (2, "music", True)]

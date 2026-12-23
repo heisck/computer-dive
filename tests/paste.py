@@ -23,4 +23,4 @@ t("a press comes before what follows it", [{"do": "click", "on": "640,500"}, {"d
 t("so does a drag", [{"do": "drag", "on": "900,700", "to": "700,500"}, {"do": "paste", "text": "x"}], "dragged", seen, "pointerdown pointerup paste")
 t("the wheel turns where nothing scrolls", [{"do": "scroll", "by": 1}, {"do": "wait", "ms": 200}], "wheel", seen, "wheel+")
 t("keys by their other names", [{"do": "key", "text": "Page_Down"}, {"do": "key", "text": "ctrl+shift+comma"}], "pressed", seen, "keydownPageDown keydownComma")
-bad += "no request" not in c.ask({"t": "nonsense"}, limit=5)[0]["r"]; c.close(); print("FAILED" if bad else "ALL PASSED",bad); sys.exit(bool(bad))
+said = c.ask({"t": "nonsense"}, limit=5)[0]["r"]; ok = "no request" in said; bad += not ok; print("ok  " if ok else "FAIL", "an unknown request is answered", said[:200]); c.close(); print("FAILED" if bad else "ALL PASSED",bad); sys.exit(bool(bad))

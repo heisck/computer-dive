@@ -207,7 +207,13 @@ pub async fn run(args: &[String]) -> Result<()> {
         hub.ear.start().await
     };
     // Its own browser only comes up by itself where addresses open in it.
-    let browser = async { if app.own { app.browser().await.map(drop) } else { Ok(app.find_browser().await) } };
+    let browser = async {
+        if app.own {
+            return app.browser().await.map(drop);
+        }
+        app.find_browser().await;
+        Ok(())
+    };
     let (b, m, e) = tokio::join!(browser, warm, ear);
     if let Err(e) = e {
         eprintln!("dive: listener: {e:#}");

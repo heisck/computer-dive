@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value as V};
+use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue, Variant as V};
 use zbus::{Connection, Proxy};
 
 const RD: &str = "org.gnome.Mutter.RemoteDesktop";
@@ -117,12 +117,13 @@ type Monitor = (String, String, String, String);
 type Props = HashMap<String, OwnedValue>;
 type Mode = (String, i32, i32, f64, f64, Vec<f64>, Props);
 type Logical = (i32, i32, f64, u32, bool, Vec<Monitor>, Props);
+type State = (u32, Vec<(Monitor, Vec<Mode>, Props)>, Vec<Logical>, Props);
 
 /// The scale set for the main screen, where Mutter lays the desktop out in scaled pixels.
 async fn dense(bus: &Connection) -> Result<f64> {
     const DC: &str = "org.gnome.Mutter.DisplayConfig";
     let r = bus.call_method(Some(DC), "/org/gnome/Mutter/DisplayConfig", Some(DC), "GetCurrentState", &()).await?;
-    let (_, _, all, props): (u32, Vec<(Monitor, Vec<Mode>, Props)>, Vec<Logical>, Props) = r.body().deserialize()?;
+    let (_, _, all, props): State = r.body().deserialize()?;
     let scaled = props.get("layout-mode").is_none_or(|v| u32::try_from(v).is_ok_and(|m| m == 1));
     Ok(all.iter().find(|m| m.4).filter(|_| scaled).map_or(1.0, |m| m.2))
 }
@@ -168,16 +169,16 @@ impl Desk {
         Ok(s)
     }
     /// Sends an input event without waiting for the compositor's answer: microseconds instead of a round trip.
-    async fn send<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, method: &str, body: &B) -> Result<()> {
+    async fn send<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &str, body: &B) -> Result<()> {
         let s = self.session().await?;
         self.send_in(&s, method, body).await
     }
 
-    async fn send_in<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, s: &Session, method: &str, body: &B) -> Result<()> {
-        let m = zbus::message::Message::method_call(s.path.clone(), method)?
-            .destination(RD)?
-            .interface("org.gnome.Mutter.RemoteDesktop.Session")?
-            .with_flags(zbus::message::Flags::NoReplyExpected)?
+    async fn send_in<B: serde::ser::Serialize + zbus::DynamicType>(&self, s: &Session, method: &str, body: &B) -> Result<()> {
+        let m = zbus::message::Message::method_call(s.path.clone(), method)
+            .destination(RD)
+            .interface("org.gnome.Mutter.RemoteDesktop.Session")
+            .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
             .build(body)?;
         self.bus.send(&m).await?;
         Ok(())
@@ -230,7 +231,7 @@ impl Desk {
     }
 
     /// Has the shell press there and leave the user's pointer where it is. False without our extension, or with an older one.
-    async fn by_shell<B: serde::ser::Serialize + zbus::zvariant::DynamicType>(&self, method: &str, body: &B) -> Result<bool> {
+    async fn by_shell<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &str, body: &B) -> Result<bool> {
         if self.alone.load(Ordering::Relaxed) {
             return Ok(false);
         }
@@ -344,7 +345,7 @@ impl Desk {
             while let Some(m) = asked.next().await {
                 let Ok((kind, serial)) = m.body().deserialize::<(String, u32)>() else { continue };
                 let data = me.held.lock().unwrap().iter().find(|h| h.0 == kind).map(|h| h.1.clone());
-                let Ok(fd) = p.call::<_, _, zbus::zvariant::OwnedFd>("SelectionWrite", &(serial,)).await else { continue };
+                let Ok(fd) = p.call::<_, _, zbus::OwnedFd>("SelectionWrite", &(serial,)).await else { continue };
                 let ok = match (data, tokio::net::unix::pipe::Sender::from_owned_fd(fd.into())) {
                     (Some(d), Ok(mut f)) => matches!(tokio::time::timeout(Duration::from_secs(3), f.write_all(&d)).await, Ok(Ok(()))),
                     _ => false,
@@ -371,7 +372,7 @@ impl Desk {
         let Ok(s) = self.session().await else { return out };
         for kind in [PLAIN[0], "text/html", "image/png", "text/uri-list", "x-special/gnome-copied-files"] {
             let Ok(m) = self.bus.call_method(Some(RD), &s.path, Some(SESSION), "SelectionRead", &(kind,)).await else { continue };
-            let Ok(fd) = m.body().deserialize::<zbus::zvariant::OwnedFd>() else { continue };
+            let Ok(fd) = m.body().deserialize::<zbus::OwnedFd>() else { continue };
             let Ok(f) = tokio::net::unix::pipe::Receiver::from_owned_fd(fd.into()) else { continue };
             let mut v = vec![];
             if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(700), f.take(64 << 20).read_to_end(&mut v)).await
@@ -446,12 +447,12 @@ impl Desk {
 
     /// Tells the extension the next pointer motion is ours, so it isn't taken for the user grabbing the mouse.
     async fn expect(&self, x: f64, y: f64) {
-        if let Ok(b) = zbus::message::Message::method_call("/org/computerdive/Shell", "Expect")
-            .and_then(|b| b.destination(SHELL))
-            .and_then(|b| b.interface(SHELL))
-            .and_then(|b| b.with_flags(zbus::message::Flags::NoReplyExpected))
-            && let Ok(m) = b.build(&(x, y))
-        {
+        let m = zbus::message::Message::method_call("/org/computerdive/Shell", "Expect")
+            .destination(SHELL)
+            .interface(SHELL)
+            .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
+            .build(&(x, y));
+        if let Ok(m) = m {
             let _ = self.bus.send(&m).await;
         }
     }

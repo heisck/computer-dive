@@ -148,8 +148,9 @@ def strip_lead(words: list[Word]) -> list[Word]:
     return words[i:]
 
 
-def clause_text(words: list[Word]) -> str:
-    words = [w for w in strip_lead(words) if w.norm not in FILLER]
+def clause_text(words: list[Word], goes_on: bool = False) -> str:
+    """`goes_on`: they continue a sentence that was cut anywhere, so an "and" or "next" in front is part of what they say."""
+    words = [w for w in (words if goes_on else strip_lead(words)) if w.norm not in FILLER]
     while words and words[-1].norm in {"and", "then"}:
         words = words[:-1]
     return " ".join(w.text for w in words if w.text)

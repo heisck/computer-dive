@@ -3,16 +3,15 @@ import threading, wave
 from lib import *
 model, clips = sys.argv[1], sys.argv[2:]
 c = Core(*(["--no-model"] if model == "none" else ["--model", model]), "--no-ui", "--no-voice", url=FIXTURE); print(c.ready)
-idle = True; t0 = time.perf_counter(); T = lambda: round((time.perf_counter() - t0) * 1000)
+t0 = time.perf_counter(); T = lambda: round((time.perf_counter() - t0) * 1000)
 def watch():
-    global idle; last = None
+    last = None
     for l in c.ui:
         m = json.loads(l)
         if m["t"] in ("level",): continue
         s = {"transcript": lambda: ("CLAUSE " if m.get("final") is not False else "…") + m["text"], "state": lambda: f'state {m["mode"]} {m.get("task") or ""}', "say": lambda: "SAY " + m["text"], "cursor": lambda: f'cursor {m.get("act")} {m.get("x")},{m.get("y")}', "vad": lambda: f'voice {"on" if m["speaking"] else "off"}', "predict": lambda: f'predict {m.get("label")}' if m.get("box") else None}.get(m["t"], lambda: m["t"] + " " + str(m)[:120])()
         if s and s != last and not (s.startswith("…") and "-v" not in sys.argv): print(f"   {T():6} {s[:150]}", flush=True)
         last = s
-        if m["t"] == "state": idle = m["mode"] == "idle"
 threading.Thread(target=watch, daemon=True).start()
 def events():
     w = c.connect("ctl"); w.write('{"t":"watch"}\n'); w.flush()
@@ -34,7 +33,7 @@ with wave.open(joined, "wb") as o:
 print("clips:", names, flush=True)
 p = subprocess.run([REPO / "stt/.venv/bin/python", REPO / "voice/dive_voice.py", "--wav", joined], env=env, capture_output=True, text=True, timeout=100)
 if p.returncode: print(p.stderr[-600:])
-end = time.time() + 12
-while not idle and time.time() < end: time.sleep(.05)
-print("  page:", c.look()["r"].splitlines()[0][:120])
-c.close()
+busy = lambda: c.ask({"t": "busy"})[0]["busy"]; end = time.time() + 12
+while busy() and time.time() < end: time.sleep(.05)
+print("  page:", c.look()["r"].splitlines()[0][:120]); working = busy(); c.close()
+if p.returncode or working: print("FAIL", f"the voice part ended with {p.returncode}" if p.returncode else "still at work after 12 s"); sys.exit(1)

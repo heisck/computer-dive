@@ -11,11 +11,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 type Reply = oneshot::Sender<Result<Value>>;
+type Pending = Arc<Mutex<HashMap<u64, (Option<String>, Reply)>>>;
 
 pub struct Cdp {
     tx: mpsc::UnboundedSender<Vec<u8>>,
     next: AtomicU64,
-    pending: Arc<Mutex<HashMap<u64, (Option<String>, Reply)>>>,
+    pending: Pending,
     pub events: broadcast::Sender<Arc<Value>>,
     child: tokio::sync::Mutex<tokio::process::Child>,
     pub pid: u32,
@@ -105,7 +106,7 @@ impl Cdp {
         drop((child_in, child_out));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let pending: Arc<Mutex<HashMap<u64, (Option<String>, Reply)>>> = Default::default();
+        let pending: Pending = Default::default();
         let (events, _) = broadcast::channel(1024);
         let mut out = tokio::net::unix::pipe::Sender::from_owned_fd_unchecked(nonblock(our_out)?)?;
         tokio::spawn(async move {

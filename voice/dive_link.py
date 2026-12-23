@@ -21,6 +21,9 @@ class StdoutLink:
             except (BrokenPipeError, ValueError):
                 os._exit(0)
 
+    def wait(self, seconds: float) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -32,14 +35,15 @@ class SocketLink:
         self.path, self.token, self.on_command = path, token, on_command
         self._sock: socket.socket | None = None
         self._lock = threading.Lock()
-        self._ready: dict | None = None
+        self._lasting: dict = {}                 # what stays true (ready, clear), told again to every new connection
+        self._up = threading.Event()
         self._closed = False
         threading.Thread(target=self._run, daemon=True).start()
 
     def send(self, msg: dict) -> None:
         with self._lock:
-            if msg.get("t") == "ready":
-                self._ready = msg                # repeated after every reconnect
+            if msg.get("t") in ("ready", "clear"):
+                self._lasting[msg["t"]] = msg
             if self._sock is None:
                 return
             try:
@@ -69,9 +73,10 @@ class SocketLink:
                 sock.connect(self.path)
                 with self._lock:
                     self._write(sock, {"t": "hello", "role": "voice", "token": self.token})
-                    if self._ready:
-                        self._write(sock, self._ready)
+                    for msg in self._lasting.values():
+                        self._write(sock, msg)
                     self._sock = sock
+                    self._up.set()
                 delay = 0.1
                 self._read(sock)
             except OSError:
@@ -100,6 +105,10 @@ class SocketLink:
                     continue
                 if isinstance(msg, dict):
                     self.on_command(msg)
+
+    def wait(self, seconds: float) -> None:
+        """Until the first connection is there, for a message that must not be lost at startup."""
+        self._up.wait(seconds)
 
     def close(self):
         self._closed = True

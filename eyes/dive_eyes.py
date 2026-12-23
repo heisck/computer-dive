@@ -10,12 +10,17 @@ node, path = sys.argv[1], sys.argv[2]
 Gst.init(None)
 pipe = Gst.parse_launch(f"pipewiresrc path={node} do-timestamp=true keepalive-time=1000 ! video/x-raw,format=BGRx ! appsink name=s max-buffers=1 drop=true sync=false")
 sink = pipe.get_by_name("s")
+bus, parent = pipe.get_bus(), os.getppid()
 pipe.set_state(Gst.State.PLAYING)
 HEAD, mem, size, seq, out = 64, None, None, 0, sys.stdout
 while True:
     sample = sink.try_pull_sample(Gst.SECOND)
     if sample is None:
-        if sink.is_eos() or os.getppid() == 1: break
+        # A stream that broke says so here only, never with an end of stream; the core starts us again.
+        if broke := bus.pop_filtered(Gst.MessageType.ERROR):
+            print(f"dive-eyes: screen stream broke: {broke.parse_error()[0].message}", file=sys.stderr, flush=True); break
+        # Orphans go to whoever collects them, which in a user session is not process 1.
+        if sink.is_eos() or os.getppid() != parent: break
         continue
     c = sample.get_caps().get_structure(0); w, h = c.get_value("width"), c.get_value("height")
     if size is None:
@@ -34,4 +39,4 @@ while True:
     struct.pack_into("<Q", mem, 0, seq)
     try: out.write(f"{seq}\n"); out.flush()
     except BrokenPipeError: break
-pipe.set_state(Gst.State.NULL)
+os._exit(0)  # not set_state(NULL): on a broken stream it never returns, and the core waits for us to be gone

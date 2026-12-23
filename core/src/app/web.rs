@@ -168,11 +168,9 @@ impl App {
                     }
                     Some(_) => mute = None,
                     // It doesn't tell what it shows: then its title has to do, once it has changed and stays.
-                    None if changed.is_some() => {
-                        if mute.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(900) {
-                            *self.tab.lock().unwrap() = None;
-                            return Ok(format!("opened {host} in the user's {}, which can't be read as text until it is started again", b.name));
-                        }
+                    None if changed.is_some() && mute.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(900) => {
+                        *self.tab.lock().unwrap() = None;
+                        return Ok(format!("opened {host} in the user's {}, which can't be read as text until it is started again", b.name));
                     }
                     None => {}
                 }
