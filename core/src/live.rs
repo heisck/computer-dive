@@ -547,7 +547,7 @@ mod tests {
     fn text_on_its_way() {
         let at = |s: &str| {
             let mut c = Code::default();
-            c.feed(&json!({ "code": s }).to_string().trim_end_matches("\"}").to_string());
+            c.feed(json!({ "code": s }).to_string().trim_end_matches("\"}"));
             c.writing().map(|v| v["text"].as_str().unwrap().to_string())
         };
         assert_eq!(at("say(\"hello th").as_deref(), Some("hello th"));
