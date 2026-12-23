@@ -49,7 +49,7 @@ browser sites open in (`"use": "own"`: in the agent's separate one instead), and
 `key_env` names the environment variable that holds a server's key; the key itself is never written anywhere. A server
 needs a model that calls tools, and one that sees pictures for `picture()`. `url` defaults to Ollama's.
 
-The GNOME extension is for moving windows by voice, Esc to stop it, clicks that leave your mouse pointer alone, and no "screen sharing" button in the top bar.
+The GNOME extension is for moving windows by voice, Esc to stop it, clicks that leave your mouse pointer alone (you can go on using it meanwhile), and no "screen sharing" button in the top bar.
 
 It does what you ask without asking back, terminal commands included. Esc, the stop button or telling it to leave it, in any words, stops it. It clicks
 with a cursor of its own and leaves yours alone; while you hold a button down it waits. A longer job shows what it is after in two or three words under the bead. Talk that isn't meant for it doesn't stop it.

@@ -57,8 +57,8 @@ different ids stay until erased or their `ttl` passes.
 `{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]]}`
 where the bead, the answer and widgets are now, so the core knows when to send `pass` ·
 `{"t":"note","n","box"}` where answer `n` is, so the next one knows whether it was read and what is under it.
-A takeover by `mouse` makes the hands wait until the mouse has been still for 1.5 s, then the job goes on; `esc` ends the job. Clicks, drags and the wheel go
-through the extension's `Tap`, `Drag` and `Scroll`, which leave the user's pointer alone, so they only wait while the user holds a button down.
+A takeover by `esc` ends the job. One by `mouse` changes nothing where our extension is loaded: the agent and the user each have their pointer. Without it,
+or with a copy too old for `Point`, the hands wait until the mouse has been still for 1.5 s, and then the job goes on.
 
 ## GNOME Shell extension (session D-Bus)
 Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
@@ -70,9 +70,10 @@ Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.co
 `Tap(d x, d y, s button, u count) → b` and `Drag(a(dd) path) → b` press at a place and put the pointer back within the same picture, so nobody sees it move;
 false while the user holds a button down. Without them (an older copy still loaded) the real pointer goes there ·
 `Scroll(d x, d y, i steps, b across) → b` turns the wheel at a place the same way; without it, wherever the pointer is ·
-`Point(d x, d y) → b` has the pointer stay there for up to 5 s, for what shows only under it and for games: the user sees a picture of it where they have
-it, and has the real one back as soon as they move it; false while they are moving it. `Press(b down) → b` is the left button there, false once they have it
-back; `Rest()` gives it back now · `KeepPicture()`: what is about to be done may change the pointer's picture, and the user goes on seeing the one they had until they move ·
+`Point(d x, d y) → b` has apps take the pointer to be there for up to 5 s, for what shows only under it and for games, while it really stays with the user;
+false while they hold a button down. What they do with the mouse happens where they see it, and once it has been still for 80 ms the agent's place is taken up
+again. `Press(b down) → b` is the left button there, false if nothing is pointed at; `Rest()` ends it ·
+`KeepPicture()`: what is about to be done may change the pointer's picture, and the user goes on seeing the one they had until they move ·
 `Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · `ExpectSession()`: the screen and pointer
 session that starts next is ours, so GNOME's "Stop Screen Sharing" button isn't lit for it (others still light it) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
 

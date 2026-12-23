@@ -137,8 +137,9 @@ export class Hand {
 
     /** @param {number} x @param {number} y */
     _to(x, y) {
-        const [homeX, homeY] = this._place();
-        this._by(x - homeX - this._off[0], y - homeY - this._off[1]);
+        // With nothing of ours outstanding, where it is this moment is exact; what has been counted may lack the user's last bit.
+        const [atX, atY] = this._ways.length ? this._place().map((v, i) => v + this._off[i]) : this._at();
+        this._by(x - atX, y - atY);
     }
 
     /** From where a button was held down. */
