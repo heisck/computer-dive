@@ -370,7 +370,8 @@ again if anything moved meanwhile. Median of 6, private desktop at 125%, one at 
 | click, the answer comes after a fade of 0.4 s | 341 ms, 2 of 6 right | 607 ms, 6 of 6 | 997 ms, 6 of 6 | 628 ms, 6 of 6 |
 | a key that does nothing | 278 ms | 498 ms | 330 ms | 501 ms |
 
-Chrome was measured with the build before the last one, which looked at the screen about twice as often. A wrong look costs a turn of the model, 3.9 s, so waiting 0.2 s longer where nothing happens is worth it.
+Chrome was measured with the build before the last one, which looked at the screen about twice as often. The final build was measured in Chrome only on a busy machine
+(load 19): 220, 889, 1262, 827, 532, 689, 711 and 529 ms, 6 of 6 right each time. A wrong look costs a turn of the model, 3.9 s, so waiting 0.2 s longer where nothing happens is worth it.
 On a page that never rests a step takes 1351 ms, before 1210 ms.
 
 - A picture comes by itself where the screen changed but the words say nothing new. In the sessions 36 of 115 results without a picture were followed by a turn only to look.
