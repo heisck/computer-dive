@@ -300,7 +300,7 @@ def stand2():
     d, log, s, heard, steps = standing("steps.html")
     said = lambda a: [m.get("text") for at, m in s.ui if at >= a and m["t"] == "say"]
     asked = lambda n: [m["text"] for m in heard()[n:] if m["kind"] == "user"]
-    a = now(); s.c.ui_send({"t": "text", "text": "overload"}); time.sleep(1.5)
+    a = now(); s.c.ui_send({"t": "text", "text": "overload"}); until(lambda: any("529" in x for x in said(a)), 8)
     check("a model error is shown", any("529" in x for x in said(a)), said(a))
     a = now(); s.c.ui_send({"t": "text", "text": "broken stream"}); time.sleep(2.5)
     check("an answer that breaks off and starts over still runs", steps(a) == 1 and not s.busy(), f"{steps(a)} step(s), busy {s.busy()}")

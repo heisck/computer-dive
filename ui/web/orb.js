@@ -265,7 +265,7 @@
           const px = gx[k] - x, py = gy[k] - y;
           if (px > NEAR || px < -NEAR || py > NEAR || py < -NEAR) continue; // too far off even to tint the glass
           const a = (px * cos + py * sin) * long, b = (py * cos - px * sin) * wide;
-          far[k] = join(far[k], fade((Math.sqrt(a * a + b * b) - 1) * across, 0.1, 6), 0.13);
+          far[k] = join(far[k], fade((Math.sqrt(a * a + b * b) - 1) * across, 0.015, 5), 0.13);
         }
       }
       const neck = drop.neck * gate;
@@ -290,7 +290,7 @@
         for (let k = 0; k < n; k++) {
           const px = gx[k] - x, py = gy[k] - y;
           if (px > 0.3 || px < -0.3 || py > 0.3 || py < -0.3) continue;
-          const e = fade(Math.sqrt(px * px + py * py) - small, 0.06, 6);
+          const e = fade(Math.sqrt(px * px + py * py) - small, 0.015, 5);
           if (e < far[k]) far[k] = e;
         }
       }
