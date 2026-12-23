@@ -12,7 +12,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `partial` | `utt`, `text`, `stable`, `audio_ms` | Live text of the utterance so far. `stable` is the prefix that won't change. |
 | `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `cut`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
 | `vad` | `speaking` | Speech started or stopped. |
-| `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. |
+| `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. Silence (under 0.02) is sent once, as 0. |
 | `clear` | `on` | Whether the user can be told apart from what the speakers play (the echo filter has settled). While `false`, words heard over sound may be the video's. |
 | `sound` | `sound` | One of the wanted sounds was just heard: `finger snap`, `clap`, `knock`, `doorbell`. What a program asked for with `when(sound, …)` runs without the model. |
 | `ready` / `error` | `detail` | |

@@ -1,0 +1,14 @@
+<!doctype html><title>icons</title>
+<style>body{font:16px sans-serif;margin:30px}button{padding:10px 24px;margin:6px;min-height:40px}#out{height:300px;padding:20px;font-size:28px}</style>
+<h1>Messages</h1>
+<p><span>Anna Berg</span> <button class="b" id="bin"><i class="fa fa-trash"></i></button> <button class="b" id="pen" disabled><svg width="16" height="16"><use href="#edit"></use></svg></button> <button class="b" id="dots"></button></p>
+<p><button onclick="go(0)">Now</button><button onclick="go(260)">Later</button><button onclick="fade()">Fade</button><button onclick="paint()">Paint</button><button>Idle</button></p>
+<div id="out">nothing yet</div>
+<script>
+let n = 0; const out = document.getElementById("out");
+document.querySelectorAll(".b").forEach((b) => b.onclick = () => document.title = "icons " + b.id);
+const answer = (k) => { out.style.background = k % 2 ? "#fd8" : "#8df"; out.textContent = "answer number " + k; };
+function go(ms) { const k = ++n; setTimeout(() => answer(k), ms); }
+function fade() { const k = ++n; out.style.transition = "background .4s"; out.style.background = k % 2 ? "#f88" : "#8f8"; setTimeout(() => out.textContent = "answer number " + k, 400); }
+function paint() { out.style.transition = ""; out.style.background = "#" + (Math.random() * 0x7f7f7f | 0).toString(16).padStart(6, "0"); }
+</script>
