@@ -6,10 +6,13 @@
 set -eu
 repo=heisck/computer-dive
 app=${DIVE_APP:-${HOME:?}/.local/lib/computer-dive}
+app=${app%/}
 bin=$HOME/.local/bin
 share=${XDG_DATA_HOME:-$HOME/.local/share}
 id=org.computerdive.Dive
 uuid=computer-dive@computerdive.org
+# All of it is read before any of it runs: a download that breaks off does nothing, and what is started here can't read the rest of it.
+main() {
 source='' voice=1 shortcut=1 extension=1 version='' uninstall=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -41,6 +44,7 @@ if what == "shortcut":
     own = of(item)
     if how == "add":
         binding, command = extra
+        binding = own.get_string("binding") or binding  # they may have moved it to another key
         def used():
             for n in ["org.gnome.desktop.wm.keybindings", "org.gnome.shell.keybindings", "org.gnome.mutter.keybindings", schema]:
                 about = known.lookup(n, True)
@@ -66,7 +70,7 @@ if [ -n "$uninstall" ]; then
   fi
   gnome shortcut remove 2>/dev/null || true
   gnome extension remove "$uuid" 2>/dev/null || true
-  [ ! -L "$bin/dive" ] || rm -f -- "${bin:?}/dive"
+  [ "$(readlink "$bin/dive")" != "$app/dive" ] || rm -f -- "${bin:?}/dive"
   rm -f -- "${share:?}/applications/${id:?}.desktop" "${share:?}/icons/hicolor/scalable/apps/${id:?}.svg"
   rm -rf -- "${share:?}/gnome-shell/extensions/${uuid:?}"
   say "Computer Dive is gone. What it learned and your settings are still in $share/computer-dive and ~/.config/computer-dive."
@@ -124,14 +128,20 @@ fi
 "$new/dive" version >/dev/null || die "the program doesn't run here; try --source"
 
 # The new one takes the old one's place; the speech part, which is large, moves over.
-[ ! -e "$bin/dive" ] || [ -L "$bin/dive" ] || die "$bin/dive is something else"
+link=1
+if [ -e "$bin/dive" ] || [ -L "$bin/dive" ]; then
+  [ "$(readlink "$bin/dive")" = "$app/dive" ] || { link=''; echo "$bin/dive is another program and stays; this one is $app/dive."; }
+fi
+ran=''
 if [ -e "$app" ]; then
   [ -x "$app/dive" ] || die "$app is something else; set DIVE_APP to another folder"
+  # The one that is running can't go on without its files.
+  if "$app/dive" quit >/dev/null 2>&1; then ran=1; sleep 2; fi
   [ ! -d "$app/stt" ] || mv "$app/stt" "$new/stt"
   rm -rf -- "${app:?}"
 fi
 mv "$new" "$app"
-ln -sfn "$app/dive" "$bin/dive"
+[ -z "$link" ] || ln -sfn "$app/dive" "$bin/dive"
 
 if [ -n "$voice" ]; then
   say "Setting up speech, which runs on this computer (about 1 GB the first time)"
@@ -168,7 +178,7 @@ EOF
 if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$share/applications" 2>/dev/null || true; fi
 opens=''
 if [ -n "$shortcut" ]; then
-  if gnome shortcut add '<Super><Alt>d' "\"$app/dive\" open"; then opens="Super+Alt+D, "; else echo "No shortcut was set."; fi
+  if gnome shortcut add '<Super><Alt>d' "\"$app/dive\" open"; then opens="its shortcut (Super+Alt+D unless you changed it), "; else echo "No shortcut was set."; fi
 fi
 relog=''
 if [ -n "$extension" ]; then
@@ -184,3 +194,6 @@ echo "Open it with ${opens}its icon among your apps, or \`dive open\`."
 [ -z "$relog" ] || echo "Log out and in once first, so that GNOME loads its extension."
 command -v claude >/dev/null || command -v codex >/dev/null || command -v agy >/dev/null || echo "It works through an AI you have: install and sign in to Claude Code, Codex or Antigravity (\`dive models\` shows what it finds)."
 case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin isn't in your PATH, so in a terminal write $bin/dive." ;; esac
+[ -z "$ran" ] || { "$app/dive" open && echo "It was running, so it is open again."; }
+}
+main "$@" </dev/null
