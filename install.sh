@@ -78,7 +78,8 @@ if [ -n "$uninstall" ]; then
 fi
 
 # What the system has to have.
-missing=$(/usr/bin/python3 - 2>/dev/null <<'PY' || echo python
+lacks() {
+  /usr/bin/python3 - 2>/dev/null <<'PY' || echo python
 import importlib
 try:
     import gi, cairo
@@ -87,10 +88,11 @@ try:
     from gi.repository import Gst
     Gst.init(None)
     if not Gst.ElementFactory.find("pipewiresrc"): print("pipewiresrc")
-except Exception as e: print("python", e)
+except Exception as e: print("python:", e)
 PY
-)
-command -v parec >/dev/null || command -v pw-record >/dev/null || missing="$missing recorder"
+  command -v parec >/dev/null || command -v pw-record >/dev/null || echo recorder
+}
+missing=$(lacks)
 if [ -n "$missing" ]; then
   if command -v dnf >/dev/null; then get="dnf install -y python3-gobject python3-cairo gtk3 webkit2gtk4.1 gstreamer1-plugins-base pipewire-gstreamer pulseaudio-utils"
   elif command -v apt-get >/dev/null; then get="apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire pulseaudio-utils"
@@ -100,6 +102,8 @@ if [ -n "$missing" ]; then
   echo "  sudo $get"
   # shellcheck disable=SC2086
   sudo $get || die "run that command, then this again"
+  missing=$(lacks)
+  [ -z "$missing" ] || die "still missing after that: $missing. /usr/bin/python3 has to be the system's own ($(/usr/bin/python3 --version 2>&1))"
 fi
 
 new=$app.new
