@@ -62,6 +62,7 @@ class Session:
         self._preroll: deque = deque(maxlen=int(self.cfg.preroll_s * SR / FRAME) + 1)
         self._level_acc: list = []
         self._level_due = 0
+        self._level_sent: float | None = None
         self._busy = False
         self._reset()
 
@@ -114,7 +115,11 @@ class Session:
             rms = float(np.sqrt(np.mean(self._level_acc)))
             self._level_acc.clear()
             db = 20 * np.log10(rms + 1e-6)
-            self.emit({"t": "level", "v": round(float(np.clip((db + 55) / 45, 0, 1)), 3)})
+            v = round(float(np.clip((db + 55) / 45, 0, 1)), 3)
+            v = v if v >= 0.02 else 0.0                         # the bead draws anything less as silence
+            if v or self._level_sent != 0.0:                    # once is enough: each one wakes the core and the bead
+                self.emit({"t": "level", "v": v})
+                self._level_sent = v
 
         p = self.vad(frame)                              # always: it follows the sound over time
         if not self.near:

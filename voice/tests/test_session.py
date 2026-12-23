@@ -104,8 +104,14 @@ def test_decode_window_stays_bounded():
 
 
 def test_level_rate():
-    out = run([], [], 2.0)
+    out = run([], [(0.0, 2.0)], 2.0)
     assert 38 <= len(of(out, "level")) <= 41
+
+
+def test_silence_is_said_once():
+    assert [m["v"] for m in of(run([], [], 2.0), "level")] == [0.0]
+    after = [m["v"] for m in of(run([], [(0.0, 1.0)], 2.0), "level")]
+    assert after.count(0.0) == 1 and after[-1] == 0.0
 
 
 def test_abort_drops_the_utterance():
