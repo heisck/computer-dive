@@ -172,8 +172,8 @@ const THINK: Duration = Duration::from_secs(3);
 const QUEUE: usize = 400;
 /// The least time between two presses of the mouse: about two in a frame, which a page can still keep up with.
 const PRESS: Duration = Duration::from_millis(8);
-/// How many clicks may be on their way to the shell before one is waited for.
-const AHEAD: usize = 4;
+/// Clicks closer together than this have the pointer stay among them.
+const RAPID: Duration = Duration::from_millis(60);
 
 /// Runs `code` (which must define `frame(s, io)`) until it stops itself, time runs out, or `cancel` moves on from `epoch`.
 pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds: f32, (cancel, epoch): (Arc<AtomicU64>, u64)) -> Result<Report> {
@@ -186,10 +186,9 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
     let pump = tokio::spawn(async move {
         let mut down: Vec<u32> = vec![];
         let mut held = false;
-        // A program that moves the pointer wants it to be there; one that only clicks can leave it to the user.
+        // A program that moves the pointer wants it to be there; one that only clicks, and not all the time, can leave it to the user.
         let mut stays = false;
         let mut clicked = false;
-        let mut going = std::collections::VecDeque::new();
         let mut n = 0u32;
         let mut pressed = tokio::time::Instant::now() - PRESS;
         while let Some((io, ts)) = rx.recv().await {
@@ -199,11 +198,6 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                 break;
             }
             n += 1;
-            if !matches!(io, Io::Click(..)) {
-                for tap in going.drain(..) {
-                    let _ = tap.await;
-                }
-            }
             let _ = match io {
                 Io::Key(k, d) => {
                     down.retain(|x| *x != k);
@@ -217,28 +211,16 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                     d2.move_to(x, y).await
                 }
                 Io::Click(x, y) => {
+                    // Coming and going between clicks takes a page longer than the clicks themselves.
+                    stays |= clicked && pressed.elapsed() < RAPID;
+                    clicked = true;
                     tokio::time::sleep_until(pressed + PRESS).await;
                     pressed = tokio::time::Instant::now();
                     if stays {
                         let there = d2.move_to(x, y).await.and(d2.button("left", true).await);
                         there.and(d2.button("left", false).await)
                     } else {
-                        // The shell answers about once a frame, so a few go out ahead of its answers, in their order.
-                        let ahead = clicked && d2.taps();
-                        clicked = true;
-                        let (d3, mut one) = (&d2, None);
-                        let mut tap = Box::pin(async move { d3.click(x, y, "left", 1).await });
-                        if ahead {
-                            one = tokio::select! { biased; r = &mut tap => Some(r), _ = std::future::ready(()) => None };
-                        }
-                        match one {
-                            Some(r) => r,
-                            None if ahead => {
-                                going.push_back(tap);
-                                if going.len() > AHEAD { going.pop_front().unwrap().await } else { Ok(()) }
-                            }
-                            None => tap.await,
-                        }
+                        d2.click(x, y, "left", 1).await
                     }
                 }
                 Io::Button(d) => {
@@ -251,9 +233,6 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                 }
             };
             let _ = lat_tx.send((now_us().saturating_sub(ts)) as f32 / 1000.0);
-        }
-        for tap in going {
-            let _ = tap.await;
         }
         // Never leave a key or button stuck.
         for k in down {

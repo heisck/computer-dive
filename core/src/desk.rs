@@ -227,11 +227,6 @@ impl Desk {
         self.send_in(&s, "NotifyPointerMotionAbsolute", &(s.stream.as_str(), x * s.dense, y * s.dense)).await
     }
 
-    /// Our extension can click for us, as far as is known.
-    pub fn taps(&self) -> bool {
-        !self.lacks.lock().unwrap().contains("Tap")
-    }
-
     /// The user gets their pointer back now, if it is staying somewhere for us.
     pub async fn let_go(&self) {
         if self.held.swap(false, Ordering::Relaxed) {
