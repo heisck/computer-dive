@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ const RD: &str = "org.gnome.Mutter.RemoteDesktop";
 const SC: &str = "org.gnome.Mutter.ScreenCast";
 const SHELL: &str = "org.computerdive.Shell";
 const ESCAPE: u32 = 0xff1b;
+/// How long the user may keep the mouse to themselves before what needs it is given up.
+const BUSY: Duration = Duration::from_secs(5);
 
 pub struct Desk {
     pub bus: Connection,
@@ -25,8 +27,12 @@ pub struct Desk {
     /// When we last moved the real pointer, and where to.
     pointed: Mutex<Option<Instant>>,
     at: Mutex<(f64, f64)>,
-    /// Our extension can't press for us.
-    alone: AtomicBool,
+    /// What the loaded copy of our extension is too old for.
+    lacks: Mutex<HashSet<&'static str>>,
+    /// The extension has the pointer staying where we pointed.
+    held: AtomicBool,
+    /// Where something was last pointed at on purpose: the wheel is for what is there.
+    pub aim: Mutex<Option<(f64, f64)>>,
     /// While the user has the mouse themselves.
     pub hold: Hold,
     frames: tokio::sync::Mutex<Option<Arc<Frames>>>,
@@ -135,7 +141,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), alone: Default::default(), hold: Default::default(), frames: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), frames: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -204,19 +210,48 @@ impl Desk {
         self.pointed.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(1500))
     }
 
+    /// The pointer stays there for a while. With our extension the user doesn't see it go, and has it back as soon as they move it.
     pub async fn move_to(&self, x: f64, y: f64) -> Result<()> {
         self.hold.free().await;
-        *self.pointed.lock().unwrap() = Some(Instant::now());
         // Past the edge it would stop short, and that would look like the user's own hand.
         let s = self.session().await?;
         let (x, y) = (x.clamp(0.0, s.size.0 as f64 - 1.0), y.clamp(0.0, s.size.1 as f64 - 1.0));
         *self.at.lock().unwrap() = (x, y);
+        if self.by_shell("Point", &(x, y)).await? {
+            self.held.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        *self.pointed.lock().unwrap() = Some(Instant::now());
         // Told to the shell first, so it can tell our motion from the user's.
         self.expect(x, y).await;
         self.send_in(&s, "NotifyPointerMotionAbsolute", &(s.stream.as_str(), x * s.dense, y * s.dense)).await
     }
 
+    /// The user gets their pointer back now, if it is staying somewhere for us.
+    pub async fn let_go(&self) {
+        if self.held.swap(false, Ordering::Relaxed) {
+            self.tell("Rest", &()).await;
+        }
+    }
+
+    /// What comes next may have an app change the pointer's picture; the user is to go on seeing the one they had.
+    pub async fn keep_picture(&self) {
+        self.tell("KeepPicture", &()).await;
+    }
+
     pub async fn button(&self, b: &str, down: bool) -> Result<()> {
+        if self.held.load(Ordering::Relaxed) && b == "left" {
+            let end = Instant::now() + BUSY;
+            // The user has moved it away: back to the place first. A button that was down has been let go for them.
+            while !self.ask("Press", &(down,)).await?.unwrap_or(false) && down {
+                if Instant::now() > end {
+                    bail!("the user is using the mouse");
+                }
+                let (x, y) = *self.at.lock().unwrap();
+                self.move_to(x, y).await?;
+            }
+            return Ok(());
+        }
         if self.hold.free().await {
             // They have moved it meanwhile.
             let (x, y) = *self.at.lock().unwrap();
@@ -230,26 +265,36 @@ impl Desk {
         self.send("NotifyPointerButton", &(code, down)).await
     }
 
-    /// Has the shell press there and leave the user's pointer where it is. False without our extension, or with an older one.
-    async fn by_shell<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &str, body: &B) -> Result<bool> {
-        if self.alone.load(Ordering::Relaxed) {
-            return Ok(false);
+    /// What the shell says to it. None without our extension, or with one too old for it.
+    async fn ask<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &'static str, body: &B) -> Result<Option<bool>> {
+        if self.lacks.lock().unwrap().contains(method) {
+            return Ok(None);
         }
         // For this the session is needed too: with it goes the leave to use the pointer.
         self.session().await?;
-        let end = Instant::now() + Duration::from_secs(5);
+        match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), method, body).await {
+            Ok(m) => Ok(Some(m.body().deserialize()?)),
+            Err(e) => {
+                crate::trace(&format!("the shell can't {method}, so it is done with the real pointer: {e}"));
+                // Any other trouble may pass: the extension is off while the screen is locked, for one.
+                if e.to_string().contains("UnknownMethod") {
+                    self.lacks.lock().unwrap().insert(method);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Has the shell do it there and leave the user's pointer where it is. False if it can't.
+    async fn by_shell<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &'static str, body: &B) -> Result<bool> {
+        let end = Instant::now() + BUSY;
         loop {
             self.hold.free().await;
-            match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), method, body).await {
-                Ok(m) if m.body().deserialize::<bool>()? => return Ok(true),
-                // The user has a button down.
-                Ok(_) if Instant::now() < end => tokio::time::sleep(Duration::from_millis(20)).await,
-                Ok(_) => bail!("the user is holding a mouse button down"),
-                Err(e) => {
-                    crate::trace(&format!("the shell can't {method}, so the real pointer goes there: {e}"));
-                    self.alone.store(true, Ordering::Relaxed);
-                    return Ok(false);
-                }
+            match self.ask(method, body).await? {
+                None => return Ok(false),
+                Some(true) => return Ok(true),
+                Some(false) if Instant::now() < end => tokio::time::sleep(Duration::from_millis(20)).await,
+                Some(false) => bail!("the user is using the mouse"),
             }
         }
     }
@@ -257,7 +302,9 @@ impl Desk {
     pub async fn click(&self, x: f64, y: f64, button: &str, count: u32) -> Result<()> {
         let s = self.size();
         let at = (x.clamp(0.0, s.0 as f64 - 1.0), y.clamp(0.0, s.1 as f64 - 1.0));
+        *self.aim.lock().unwrap() = None;
         if self.by_shell("Tap", &(at.0, at.1, button, count)).await? {
+            self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
         self.move_to(x, y).await?;
@@ -271,6 +318,7 @@ impl Desk {
     pub async fn drag(&self, a: (f64, f64), b: (f64, f64)) -> Result<()> {
         let path: Vec<(f64, f64)> = (0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect();
         if self.by_shell("Drag", &(path,)).await? {
+            self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
         self.move_to(a.0, a.1).await?;
@@ -401,7 +449,12 @@ impl Desk {
         self.flush().await
     }
 
-    pub async fn wheel(&self, steps: i32, horizontal: bool) -> Result<()> {
+    /// Turns the wheel at a place; with an extension too old for that, wherever the pointer is.
+    pub async fn wheel(&self, (x, y): (f64, f64), steps: i32, horizontal: bool) -> Result<()> {
+        if self.by_shell("Scroll", &(x, y, steps, horizontal)).await? {
+            self.held.store(false, Ordering::Relaxed);
+            return Ok(());
+        }
         self.send("NotifyPointerAxisDiscrete", &(horizontal as u32, steps)).await?;
         self.flush().await
     }
@@ -447,11 +500,16 @@ impl Desk {
 
     /// Tells the extension the next pointer motion is ours, so it isn't taken for the user grabbing the mouse.
     async fn expect(&self, x: f64, y: f64) {
-        let m = zbus::message::Message::method_call("/org/computerdive/Shell", "Expect")
+        self.tell("Expect", &(x, y)).await;
+    }
+
+    /// Tells the extension something without waiting for an answer.
+    async fn tell<B: serde::ser::Serialize + zbus::DynamicType>(&self, method: &str, body: &B) {
+        let m = zbus::message::Message::method_call("/org/computerdive/Shell", method)
             .destination(SHELL)
             .interface(SHELL)
             .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
-            .build(&(x, y));
+            .build(body);
         if let Ok(m) = m {
             let _ = self.bus.send(&m).await;
         }

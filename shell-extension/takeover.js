@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 const ESCAPE = 0xff1b;
 const EXPECT_MS = 250;
 const MOVE_PX = 10; // ignore a nudged desk; a hand moving the mouse passes this at once
+const STILL_MS = 300;
 const MONITOR_NAME = 'org.gnome.Orca.KeyboardMonitor';
 const A11Y = ['org.freedesktop.a11y.Manager', '/org/freedesktop/a11y/Manager', 'org.freedesktop.a11y.KeyboardMonitor'];
 const DBUS = ['org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus'];
@@ -34,6 +35,11 @@ export class Takeover {
             this._escOursUntil = until;
         else
             this._expected = [...this._expected.filter(e => e.until > nowMs()), {x, y, until}].slice(-32);
+    }
+
+    /** Whether the user has moved the mouse just now. */
+    moving() {
+        return nowMs() - this._travelAt < STILL_MS;
     }
 
     _moved() {

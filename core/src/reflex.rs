@@ -145,6 +145,7 @@ enum Io {
     Key(u32, bool),
     Move(f64, f64),
     Button(bool),
+    Click(f64, f64),
 }
 
 #[derive(Default, Debug, serde::Serialize)]
@@ -171,6 +172,8 @@ const THINK: Duration = Duration::from_secs(3);
 const QUEUE: usize = 400;
 /// The least time between two presses of the mouse: about two in a frame, which a page can still keep up with.
 const PRESS: Duration = Duration::from_millis(8);
+/// Clicks closer together than this have the pointer stay among them.
+const RAPID: Duration = Duration::from_millis(60);
 
 /// Runs `code` (which must define `frame(s, io)`) until it stops itself, time runs out, or `cancel` moves on from `epoch`.
 pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds: f32, (cancel, epoch): (Arc<AtomicU64>, u64)) -> Result<Report> {
@@ -183,6 +186,9 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
     let pump = tokio::spawn(async move {
         let mut down: Vec<u32> = vec![];
         let mut held = false;
+        // A program that moves the pointer wants it to be there; one that only clicks, and not all the time, can leave it to the user.
+        let mut stays = false;
+        let mut clicked = false;
         let mut n = 0u32;
         let mut pressed = tokio::time::Instant::now() - PRESS;
         while let Some((io, ts)) = rx.recv().await {
@@ -200,7 +206,23 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                     }
                     d2.sym(k, d).await
                 }
-                Io::Move(x, y) => d2.move_to(x, y).await,
+                Io::Move(x, y) => {
+                    stays = true;
+                    d2.move_to(x, y).await
+                }
+                Io::Click(x, y) => {
+                    // Coming and going between clicks takes a page longer than the clicks themselves.
+                    stays |= clicked && pressed.elapsed() < RAPID;
+                    clicked = true;
+                    tokio::time::sleep_until(pressed + PRESS).await;
+                    pressed = tokio::time::Instant::now();
+                    if stays {
+                        let there = d2.move_to(x, y).await.and(d2.button("left", true).await);
+                        there.and(d2.button("left", false).await)
+                    } else {
+                        d2.click(x, y, "left", 1).await
+                    }
+                }
                 Io::Button(d) => {
                     if d {
                         tokio::time::sleep_until(pressed + PRESS).await;
@@ -219,6 +241,7 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
         if held {
             let _ = d2.button("left", false).await;
         }
+        d2.let_go().await;
         let _ = d2.flush().await;
         n
     });
@@ -336,10 +359,7 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                     if last.replace((x, y)) == (x, y) && behind.load(Ordering::Relaxed) > 6 {
                         return Ok(());
                     }
-                    for e in [Io::Move(x, y), Io::Button(true), Io::Button(false)] {
-                        t2((e, t))?;
-                    }
-                    Ok(())
+                    t2((Io::Click(x, y), t))
                 })?,
             )?;
             for (name, d) in [("press", true), ("release", false)] {

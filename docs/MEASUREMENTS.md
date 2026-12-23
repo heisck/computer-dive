@@ -352,9 +352,9 @@ without sound, 5 sentences: 5.5 s when it begins during the sentence, 7.8 s when
 
 ## 18. From a step to the next look (2026-12-23, `tests/sight.py`; three real sessions, 760 programs, read on this computer only)
 
-Where the time of a step went: the model 3895 s (median 3.9 s from being told to its program being written; 80% of what it writes is a program of about 100 letters after a short
-thought), programs with a fixed `wait(ms)` 1816 s (median 2.0 s), reflexes 1072 s, all other programs 476 s, looking afterwards 508 s (0.54 s with a picture, 16 ms without).
-586 of 915 results came with a picture. 89 programs did nothing but look or wait. 65% of the time a click on a place was used, 7% a name: most windows said little or nothing about themselves.
+Where the time of a step went: the model 3895 s (median 3.9 s from being told to its program being written; half of the tokens it wrote were
+thoughts, the median program has 104 letters), programs with a fixed `wait(ms)` 1816 s (median 2.0 s), reflexes 1072 s, all other programs 476 s, looking afterwards 508 s (0.54 s with a picture, 16 ms without).
+586 of 915 results came with a picture. 89 programs did nothing but look or wait. Programs clicked by place in 333 cases, by name in 38.
 
 Now the screen is followed from the moment an action begins, so when the program is over it is known since when it has been at rest; the text is read and the picture taken at the same time, and
 again if anything moved meanwhile. Median of 6, private desktop at 125%, one at a time; "right" = told the result and not the state on the way:
@@ -373,7 +373,7 @@ again if anything moved meanwhile. Median of 6, private desktop at 125%, one at 
 Chrome was measured with the build before the last one, which looked at the screen about twice as often. A wrong look costs a turn of the model, 3.9 s, so waiting 0.2 s longer where nothing happens is worth it.
 On a page that never rests a step takes 1351 ms, before 1210 ms.
 
-- A picture comes by itself where the screen changed but the words say nothing new. In the sessions 34 of 129 results without a picture were followed by a turn only to look.
+- A picture comes by itself where the screen changed but the words say nothing new. In the sessions 36 of 115 results without a picture were followed by a turn only to look.
 - Buttons and the like without a name are told of, with their icon or place; they were left out without a word.
 - The keyboard going to another control is one line, not four.
 
