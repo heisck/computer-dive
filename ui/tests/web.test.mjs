@@ -434,6 +434,13 @@ await test('answer: each one that waited gets its turn; taking back the newest k
   await send(page, { t: 'erase', id: 'say' });
   await page.waitForTimeout(8000);
   assert.deepEqual(await noted(page), [1, 2, 3]);
+  // The one before it came in pieces, the newest whole.
+  await send(page, { t: 'say_delta', text: 'Fourth', start: true, n: 5, at });
+  await send(page, { t: 'say', text: 'Fourth.', n: 5, at });
+  await send(page, { t: 'say', text: 'Never.', n: 6, at });
+  await send(page, { t: 'erase', id: 'say' });
+  await page.waitForTimeout(3500);
+  assert.deepEqual(await noted(page), [1, 2, 3, 5]);
   await page.close();
 });
 await test('answer: one about to leave stays while its look is changed', async () => {

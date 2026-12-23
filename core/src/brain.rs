@@ -489,6 +489,7 @@ impl Brain {
         self.app.begin();
         // What they say meanwhile is judged by this, not by the job before.
         *self.goal.lock().unwrap() = Some(Goal { text: text.into(), unfinished: false, more: false, label: String::new() });
+        self.history.lock().unwrap().push((text.into(), String::new()));
         let run = self.start_program(epoch, Done { aside: true, ..Default::default() });
         // What it gives back is the answer.
         let _ = run.feed.send(json!({"code": format!("((r) => {{ if (typeof r === 'string' && r) say(r); }})({call})"), "last": true}));
@@ -504,11 +505,12 @@ impl Brain {
                 self.app.show(json!({"t": "state", "mode": "idle"}));
                 return Ok(true);
             }
+            // The model is asked for the same next.
+            self.history.lock().unwrap().pop();
             bail!("{log}");
         }
         self.finished(text, String::new());
         self.app.show(json!({"t": "state", "mode": "idle"}));
-        self.history.lock().unwrap().push((text.into(), String::new()));
         let _ = self.log.send(json!({"t": "instant", "ask": text, "how": "kept", "did": [log], "ran": call, "done_ms": at.elapsed().as_millis() as u64}));
         Ok(true)
     }

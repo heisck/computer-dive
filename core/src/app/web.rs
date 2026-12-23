@@ -101,9 +101,9 @@ impl App {
         let b = theirs().await.ok_or_else(|| anyhow!("no default browser is set on this computer; open(address, {{own: true}}) uses yours"))?;
         let (d, a, host) = (self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?, self.reader()?, gate::host(url));
         self.set_place(Place::Desk);
-        let all = self.windows().await;
+        let mut all = self.windows().await;
         let mine: Vec<Value> = apps::windows(&all, &b.name).into_iter().cloned().collect();
-        let here = front(&all).filter(|w| mine.iter().any(|m| id(m) == id(w))).map(id);
+        let own = |all: &[Value]| front(all).filter(|w| mine.iter().any(|m| id(m) == id(w))).map(id);
         // Its windows are of one program.
         let pid = mine.first().and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32;
         if !new
@@ -113,17 +113,31 @@ impl App {
             self.point_at_bar(a);
             a.show_tab(&tab).await;
             let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
-            self.in_front(w.filter(|w| Some(*w) != here)).await?;
-            *self.tab.lock().unwrap() = Some(tab);
-            return Ok(format!("{title} was open already, its tab is in front"));
+            self.in_front(w.filter(|w| Some(*w) != own(&all))).await?;
+            if self.until(1500, |now| now.front() == Some(&tab)).await {
+                *self.tab.lock().unwrap() = Some(tab);
+                return Ok(format!("{title} was open already, its tab is in front"));
+            }
+            // It would not come up, so the address is opened as if there were none.
+            all = self.windows().await;
         }
+        let here = own(&all);
         let before = if here.is_some() { a.page(&all).await } else { None };
-        // What another window hides can't be asked for its page, but its tabs are known: what comes is in none of those.
-        let known: Vec<a11y::Ref> = if before.is_none() && !mine.is_empty() { a.all_tabs(pid).await.into_iter().map(|t| t.0).collect() } else { vec![] };
+        // The tabs there are already: a new one is none of them, so that an old one that moves on by itself meanwhile isn't taken for it.
+        // What another window hides can't be asked for its page, but its tabs are known too.
+        let mut known: Vec<a11y::Ref> = match &before {
+            Some(p) if mine.len() == 1 => p.tabs.iter().map(|t| t.0.clone()).collect(),
+            _ if !mine.is_empty() => a.all_tabs(pid).await.into_iter().map(|t| t.0).collect(),
+            _ => vec![],
+        };
+        // One that shows nothing yet may take what comes itself.
+        if let Some(t) = before.as_ref().filter(|p| blank(&p.url)).and_then(|p| p.front()) {
+            known.retain(|k| k != t);
+        }
         let ours = self.tab.lock().unwrap().clone();
         self.point_at_bar(a);
         let same = match &before {
-            Some(p) if !new && ours.is_some() && p.front() == ours.as_ref() => self.address(d, a, url).await?,
+            Some(p) if !new && ours.is_some() && p.front() == ours.as_ref() => self.address(d, a, url, here).await?,
             _ => false,
         };
         if !same {
@@ -136,7 +150,7 @@ impl App {
         // Until the page has come: another document, with an address.
         let (began, was) = (Instant::now(), before.as_ref().map(|p| (p.at.clone(), p.url.clone())));
         let patience = Duration::from_secs(if mine.is_empty() { 20 } else { 10 });
-        let (mut raised, mut mute, mut asked) = (0, None::<Instant>, Instant::now());
+        let (mut raised, mut mute, mut asked, mut broken) = (0, None::<Instant>, Instant::now(), None::<Instant>);
         loop {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let now = self.windows().await;
@@ -151,12 +165,17 @@ impl App {
             }
             if its.iter().any(|w| Some(id(w)) == shown) {
                 match a.page(&now).await {
-                    Some(p) if !blank(&p.url) && was != Some((p.at.clone(), p.url.clone())) && !p.front().is_some_and(|t| known.contains(t)) => {
-                        *self.tab.lock().unwrap() = p.front().cloned();
+                    Some(p) if !blank(&p.url) && was != Some((p.at.clone(), p.url.clone())) && (same || known.is_empty() || p.front().is_some_and(|t| !known.contains(t))) => {
                         let title = p.tabs.get(p.tab).map(|t| t.1.as_str()).unwrap_or("the browser shows an error");
                         if failed(&p.url, title) {
+                            // A new tab can be there a moment before its page, with a failed one still showing.
+                            if broken.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(500) {
+                                continue;
+                            }
+                            *self.tab.lock().unwrap() = p.front().cloned();
                             bail!("{host} did not load: {title}");
                         }
+                        *self.tab.lock().unwrap() = p.front().cloned();
                         let came = gate::host(&p.url);
                         let led = if came.trim_start_matches("www.") == host.trim_start_matches("www.") || came.is_empty() { String::new() } else { format!(", which led to {came}") };
                         return Ok(format!("opened {host}{led}, in the user's {}", b.name));
@@ -183,18 +202,38 @@ impl App {
     }
 
     /// Puts an address in the browser's own field, for the tab in front. False, with nothing typed, if the field didn't take the keyboard.
-    async fn address(&self, d: &Arc<crate::desk::Desk>, a: &a11y::Desktop, url: &str) -> Result<bool> {
+    async fn address(&self, d: &Arc<crate::desk::Desk>, a: &a11y::Desktop, url: &str, window: Option<u64>) -> Result<bool> {
         let Some((bar, _)) = a.bar() else { return Ok(false) };
         let _h = self.hands.lock().await;
+        if !self.has_keys(window).await {
+            return Ok(false);
+        }
         d.key("ctrl+l").await?;
-        if !a.gets(&bar, a11y::FOCUSED).await {
+        if !a.gets(&bar, a11y::FOCUSED).await || !self.has_keys(window).await {
             return Ok(false);
         }
         d.write(url, false).await?;
         // Or what it guesses the rest to be goes along.
         d.key("Delete").await?;
+        if !self.has_keys(window).await {
+            return Ok(false);
+        }
         d.key("Enter").await?;
         Ok(true)
+    }
+
+    /// Keys go to whichever window has the keyboard, and the user may have gone to another.
+    async fn has_keys(&self, window: Option<u64>) -> bool {
+        front(&self.windows().await).map(id) == window
+    }
+
+    /// Presses a shortcut of the browser's, only if `window` still has the keyboard: looked at with the hands held, right before the key.
+    async fn press_in(&self, d: &Arc<crate::desk::Desk>, window: Option<u64>, chord: &str) -> Result<()> {
+        let _h = self.hands.lock().await;
+        if !self.has_keys(window).await {
+            bail!("another window came to the front, so {chord} was not pressed");
+        }
+        d.key(chord).await
     }
 
     fn point_at_bar(&self, a: &a11y::Desktop) {
@@ -248,13 +287,11 @@ impl App {
     pub async fn their_tab(&self, op: &str, which: &str) -> Result<String> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         let (all, p) = self.tabs_here().await?;
+        let window = front(&all).map(id);
         let titles = || p.tabs.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(" | ");
         let a = self.reader()?;
         if op != "close" && which == "new" {
-            {
-                let _h = self.hands.lock().await;
-                d.key("ctrl+t").await?;
-            }
+            self.press_in(d, window, "ctrl+t").await?;
             if !self.until(1500, |now| now.front() != p.front()).await {
                 bail!("no new tab came up");
             }
@@ -306,15 +343,12 @@ impl App {
             bail!("no tab matches \"{which}\"; open are: {}", titles());
         }
         let n = gone.len();
-        for (_, (tab, title)) in gone {
+        for (done, (_, (tab, title))) in gone.into_iter().enumerate() {
             a.show_tab(tab).await;
             if !a.gets(tab, a11y::SELECTED).await {
                 bail!("the tab \"{title}\" did not come to the front, so it was not closed");
             }
-            {
-                let _h = self.hands.lock().await;
-                d.key("ctrl+w").await?;
-            }
+            self.press_in(d, window, "ctrl+w").await.with_context(|| format!("\"{title}\" was not closed, after closing {done} of {n}"))?;
             // With its last tab the window goes too.
             let end = Instant::now() + Duration::from_millis(2000);
             loop {
@@ -342,11 +376,8 @@ impl App {
     /// Back or forward in the user's browser.
     pub async fn their_step(&self, back: bool) -> Result<String> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
-        let (_, p) = self.tabs_here().await?;
-        {
-            let _h = self.hands.lock().await;
-            d.key(if back { "alt+Left" } else { "alt+Right" }).await?;
-        }
+        let (all, p) = self.tabs_here().await?;
+        self.press_in(d, front(&all).map(id), if back { "alt+Left" } else { "alt+Right" }).await?;
         let way = if back { "back" } else { "forward" };
         if !self.until(4000, |now| !now.url.is_empty() && (&now.at, &now.url) != (&p.at, &p.url)).await {
             bail!("going {way} changed nothing: there may be no page to go to");

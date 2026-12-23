@@ -443,6 +443,11 @@ impl Browser {
         std::mem::take(&mut self.st.lock().unwrap().said)
     }
 
+    /// The same, left there for whoever is to be told.
+    pub fn saying(&self) -> Vec<String> {
+        self.st.lock().unwrap().said.clone()
+    }
+
     /// Rests the pointer on a spot, for what only opens then.
     pub async fn hover(&self, x: f64, y: f64) -> Result<()> {
         let t = self.active()?;
