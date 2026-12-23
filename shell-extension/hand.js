@@ -1,12 +1,20 @@
-// The agent's own hand: it presses where the agent points while the user's pointer stays where they left it. GNOME has one
-// pointer, so it is taken to the place and back again within one turn of the compositor, which draws nothing in between.
+// The agent's own hand: it presses where the agent points while the user's pointer stays where they have it. GNOME has one
+// pointer, so it is taken to the place and back again within one turn of the compositor, which draws nothing in between. Where it
+// has to stay longer, a picture of it (picture.js) stands in, and goes where the user moves it.
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
+
+import {Picture} from './picture.js';
 
 const BUTTONS = {left: Clutter.BUTTON_PRIMARY, middle: Clutter.BUTTON_MIDDLE, right: Clutter.BUTTON_SECONDARY};
 const HELD = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK | Clutter.ModifierType.BUTTON3_MASK;
 const {PRESSED, RELEASED} = Clutter.ButtonState;
+/** How long the pointer stays at a place at most when nothing more is asked for. */
+const HELD_MS = 5000;
+/** By then the compositor's input thread has done a move that we asked for. */
+const LANDS_US = 4000;
 const now = () => GLib.get_monotonic_time();
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = ms => new Promise(done => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, () => (done(), GLib.SOURCE_REMOVE)));
@@ -15,10 +23,24 @@ export class Hand {
     /** @type {any} */
     _device = null;
     _busy = false;
+    /** How far we have moved the pointer away from where the user has it. @type {[number, number]} */
+    _off = [0, 0];
+    /** @type {number[]} */
+    _home = [0, 0];
+    /** When we last moved it. The compositor's input thread does it a moment later. */
+    _movedAt = 0;
+    /** Where it is staying for the agent, until the user moves it. @type {[number, number] | null} */
+    _held = null;
+    _down = false;
+    _until = 0;
+    _timer = 0;
 
-    /** @param {(x: number, y: number) => void} expect tells the takeover watch that a motion is ours */
-    constructor(expect) {
-        this._expect = expect;
+    /** @param {import('./takeover.js').Takeover} takeover is told which motions are ours */
+    constructor(takeover) {
+        this._takeover = takeover;
+        this._picture = new Picture(() => this._place());
+        this._tracker = global.backend.get_cursor_tracker();
+        this._motion = this._tracker.connect('position-invalidated', () => this._seen());
     }
 
     // Apps need a moment to learn of a new pointer, so it is made before it is first used.
@@ -27,10 +49,63 @@ export class Hand {
         this._device ??= this._seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     }
 
+    _at() {
+        const [{x, y}] = this._tracker.get_pointer();
+        return [x, y];
+    }
+
+    /** Where the user has the pointer. Just after we moved it, it can't be told yet whether that is done, so it is what it was. */
+    _place() {
+        if (now() - this._movedAt > LANDS_US) {
+            const [x, y] = this._at();
+            this._home = [x - this._off[0], y - this._off[1]];
+        }
+        return this._home;
+    }
+
+    /**
+     * Always by a distance and never to a place, so that what the user moves it meanwhile stays in.
+     * @param {number} dx @param {number} dy
+     */
+    _by(dx, dy) {
+        const [x, y] = this._place();
+        this._takeover.expect(x + this._off[0] + dx, y + this._off[1] + dy);
+        this._off = [this._off[0] + dx, this._off[1] + dy];
+        this._movedAt = now();
+        // Where GNOME counts in the screen's own pixels, it makes a distance longer by the scale.
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this._device.notify_relative_motion(now(), dx / scale, dy / scale);
+    }
+
     /** @param {number} x @param {number} y */
     _to(x, y) {
-        this._expect(x, y);
-        this._device.notify_absolute_motion(now(), x, y);
+        const [homeX, homeY] = this._place();
+        this._by(x - homeX - this._off[0], y - homeY - this._off[1]);
+    }
+
+    _back() {
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
+        if (this._down)
+            this._press(BUTTONS.left, RELEASED);
+        this._down = false;
+        this._held = null;
+        const [dx, dy] = this._off;
+        if (dx || dy)
+            this._by(-dx, -dy);
+        this._off = [0, 0];
+        this._picture.back();
+    }
+
+    /** The pointer has moved. If it was the user, they get it back where it stays for the agent. */
+    _seen() {
+        if (this._held && !this._busy && now() - this._movedAt > LANDS_US) {
+            const [x, y] = this._at();
+            if (Math.hypot(x - this._held[0], y - this._held[1]) > 0.5)
+                this._back();
+        }
+        this._picture.follow();
     }
 
     /** @param {number} button @param {any} state */
@@ -57,39 +132,61 @@ export class Hand {
 
     /**
      * False: not now, the user is holding a button down.
-     * @param {number} x @param {number} y @param {keyof typeof BUTTONS} button @param {number} count
+     * @param {number} x @param {number} y @param {() => void} what
      */
-    async tap(x, y, button, count) {
+    async _there(x, y, what) {
         if (!this._mayI())
             return false;
         this._busy = true;
-        const [homeX, homeY] = global.get_pointer(), which = BUTTONS[button] ?? BUTTONS.left, stay = this._stay(x, y);
-        const show = stay ? this._hide() : () => {};
+        const stay = this._stay(x, y);
+        this._picture.keep();
         try {
+            if (stay)
+                this._picture.stand();
             this._to(x, y);
-            for (let i = 0; i < count; i++) {
-                this._press(which, PRESSED);
-                this._press(which, RELEASED);
-            }
+            what();
             if (stay)
                 await sleep(stay);
-            this._to(homeX, homeY);
         } finally {
-            show();
             this._busy = false;
+            if (this._device)
+                this._back();
         }
         return true;
     }
 
-    /** Along the way at a speed that apps can follow, out of sight. @param {[number, number][]} path */
+    /** @param {number} x @param {number} y @param {keyof typeof BUTTONS} button @param {number} count */
+    tap(x, y, button, count) {
+        const which = BUTTONS[button] ?? BUTTONS.left;
+        return this._there(x, y, () => {
+            for (let i = 0; i < count; i++) {
+                this._press(which, PRESSED);
+                this._press(which, RELEASED);
+            }
+        });
+    }
+
+    /** Turns the wheel there: down or to the right, or the other way below zero. @param {number} x @param {number} y @param {number} steps @param {boolean} across */
+    scroll(x, y, steps, across) {
+        const {UP, DOWN, LEFT, RIGHT} = Clutter.ScrollDirection;
+        const way = across ? steps < 0 ? LEFT : RIGHT : steps < 0 ? UP : DOWN;
+        return this._there(x, y, () => {
+            for (let i = 0; i < Math.min(Math.abs(steps), 200); i++)
+                this._device.notify_discrete_scroll(now(), way, Clutter.ScrollSource.WHEEL);
+        });
+    }
+
+    /** Along the way at a speed that apps can follow. @param {[number, number][]} path */
     async drag(path) {
         if (!this._mayI())
             return false;
         this._busy = true;
-        const [homeX, homeY] = global.get_pointer(), show = this._hide();
+        this._picture.keep();
+        this._picture.stand();
         try {
             this._to(...path[0]);
             this._press(BUTTONS.left, PRESSED);
+            this._down = true;
             for (const place of path.slice(1)) {
                 await sleep(5);
                 if (!this._device)
@@ -97,33 +194,70 @@ export class Hand {
                 this._to(...place);
             }
             await sleep(5);
-            this._press(BUTTONS.left, RELEASED);
-            this._to(homeX, homeY);
         } finally {
-            show();
             this._busy = false;
+            if (this._device)
+                this._back();
         }
         return true;
     }
 
-    /** Nobody is to see the pointer away from its place. Returns what shows it again. */
-    _hide() {
-        const tracker = global.backend.get_cursor_tracker(), seat = this._seat;
-        // Without this apps would lose the pointer while it is hidden.
-        seat.inhibit_unfocus();
-        tracker.inhibit_cursor_visibility();
-        return () => {
-            tracker.uninhibit_cursor_visibility();
-            seat.uninhibit_unfocus();
-        };
+    /**
+     * Stays there, for what shows only under the pointer and for games, until the user moves it, `HELD_MS` have gone by or the next click.
+     * False while the user is moving it.
+     * @param {number} x @param {number} y
+     */
+    point(x, y) {
+        if (!this._mayI() || !this._held && this._takeover.moving())
+            return false;
+        if (!this._held) {
+            this._picture.keep();
+            this._picture.stand();
+        }
+        this._to(x, y);
+        this._held = [x, y];
+        this._until = now() + HELD_MS * 1000;
+        this._timer ||= GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+            if (now() < this._until)
+                return GLib.SOURCE_CONTINUE;
+            this._timer = 0;
+            this._back();
+            return GLib.SOURCE_REMOVE;
+        });
+        return true;
+    }
+
+    /** The left button where the pointer is staying; false if the user has it back. @param {boolean} down */
+    press(down) {
+        if (!this._held || down === this._down)
+            return !!this._held;
+        this._down = down;
+        this._press(BUTTONS.left, down ? PRESSED : RELEASED);
+        return true;
+    }
+
+    /** The user gets the pointer back. */
+    rest() {
+        if (this._held && !this._busy)
+            this._back();
+    }
+
+    /** What is about to be done may change the pointer's picture, though the user does nothing. */
+    keep() {
+        if (!this._busy)
+            this._picture.keep();
     }
 
     _mayI() {
         this.ready();
-        return !this._busy && !(global.get_pointer()[2] & HELD);
+        return !this._busy && (this._down || !(global.get_pointer()[2] & HELD));
     }
 
     destroy() {
+        this._tracker.disconnect(this._motion);
+        if (this._device)
+            this._back();
+        this._picture.destroy();
         this._device?.run_dispose();
         this._device = null;
     }
