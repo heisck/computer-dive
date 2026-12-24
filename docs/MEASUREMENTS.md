@@ -462,6 +462,69 @@ between two clicks 36 ms apart. A press that begins and ends while our button is
 Eleven jobs in programs that were already open, behind another window; what is really in the file or page afterwards counts. Twice on the same build:
 22 of 22 right, first step after 1.9 to 4.5 s, whole jobs 4 to 46 s. In one of the 22 a word also went into another window.
 
+## 23. From the words to the first act (2026-12-24, `bench/{request,flow,look}.py`, 1920×1080 at 125%, i5-1335U shared with other work, load 8 to 17 unless said)
+
+**What each part of a request costs the model** (Sonnet 5.6 low, 12 requests each on six screens; those of one run by turns; "thinks" is how often it thought before it acted):
+
+| Run | Sent | First act, median (quartiles) | Thinks first | Sent |
+|---|---|--:|--:|--:|
+| 1 | All, as it was | 1512 (1213–2174) ms | 4 of 12 | 64 KB |
+| 1 | Without the picture | 2372 (1821–2558) | 10 of 12 | 12 KB |
+| 1 | Without `<known>` (learned programs and notes that fit) | 1672 (1223–2290) | 4 of 12 | 64 KB |
+| 1 | Without the extras in the system prompt (drawing kit, habits, wishes, fonts) | 1970 (1270–2296) | 8 of 12 | 62 KB |
+| 1 | A whole sentence, not one still being spoken | 1421 (1189–1861) | 3 of 12 | 64 KB |
+| 1 | Without all of these | 1344 (1027–2421) | 2 of 12 | 10 KB |
+| 2 | All, as it was / without the picture | 2236 (1190–2447) / 1912 (1778–2114) | 8 / 10 of 12 | 64 / 11 KB |
+| 3 | All, as it was | 1344 (1153–2378) | 5 of 12 | 64 KB |
+| 3 | With "the program is the first thing you write" | 1358 (1239–1530) | 1 of 12 | 64 KB |
+| 4 | The same without the picture | 1846 (950–2104) | 7 of 12 | 10 KB |
+| 5 | The same, picture as WebP, whole size | 1137 (1060–1422) | 3 of 12 | 37 KB |
+| 5 | The same, picture as WebP, half size (kept) | 1178 (1081–1345) | 4 of 12 | 24 KB |
+
+The very same request had medians of 1512, 2236 and 1344 ms in three runs, so only lines of one run may be compared, and no single part shows a gain beyond the spread. What makes the numbers jump is whether
+the model thinks first: that adds 0.7 to 1.3 s. It did so more often without the picture in the full request (27 of 36, against 17 of 36 with it), but not in the bare one. So the text alone was not found to be quicker.
+Half size takes 617 tokens less than whole.
+
+**The old build next to the new one**, one growing conversation, 12 requests each: first act 1756 ms (1673 to 2409) and 1714 ms (1271 to 1848), worst 2712 and 2086 ms, sent in all 4732 and 1231 KB.
+On this line the medians are the same within the spread. On a slow one (`slow-line.py`: 1 Mbit/s up, 120 ms more, 8 each) the pictures are what counts, because each request uploads the whole
+conversation: turns 3 to 5 took 5855 ms before and 2678 now, 6 to 8 took 8836 and 2770 ms. That is why the picture is small and the conversation is emptied once it is quiet and long.
+
+**Everything around the model** (`flow.py`, a stand-in answers at once; median and quartiles):
+
+| | Before sending, old | new | Whole, old | new | Last request, old | new |
+|---|--:|--:|--:|--:|--:|--:|
+| Chrome, a form, n=40, load 5 to 8, final build | 120 (99–134) ms | 49 (42–61) | 696 ms | 589 | 528 KB | 99 |
+| Firefox, a form, n=20, load 7 to 9, final build | 135 (101–161) ms | 49 (36–73) | 723 ms | 576 | 513 KB | 91 |
+| Chrome, a form, n=15, load 9 to 13 | 280 (211–385) ms | 78 (75–93) | 941 ms | 674 | 528 KB | 119 |
+| Firefox, a form, n=15, load 9 to 13 | 171 (136–207) ms | 73 (65–86) | 834 ms | 649 | 511 KB | 95 |
+| Chrome, Wikipedia, n=15, load 9 to 13 | 126 (88–137) ms | 106 (90–147) | 702 ms | 653 | 646 KB | 181 |
+
+The first request after a while has the screen's capture to start: 253 (247–528) ms new, 258 (196–377) old in Chrome (4 each), so a typed one is no quicker. When the first words were heard 1.5 s before,
+it is 62 (52–111) against 291 (220–416) ms (4 each), in Firefox 55 against 234 (2 each).
+
+**One look** (`look.py`, the final build, 30 looks each by turns, 75 for the form; load 3 to 7; median and quartiles, letters):
+
+| Page | Old | New |
+|---|--:|--:|
+| Chrome, a form | 64 (55–77) ms, 1485 | 34 (29–41) ms, 1291 |
+| Chrome, Hacker News | 165 (135–233) ms, 4398 | 68 (58–118) ms, 4436 |
+| Chrome, a shop | 54 (48–76) ms, 2232 | 32 (26–38) ms, 1385 |
+| Chrome, Wikipedia | 178 (166–196) ms, 3409 | 100 (82–106) ms, 2961 |
+| Chrome, a sheet | 110 (86–135) ms, 847 | 52 (41–67) ms, 698 |
+| Firefox, a sheet | 124 (99–165) ms, 646 | 59 (52–70) ms, 582 |
+| Firefox, Wikipedia | 131 (93–218) ms, 3392 | 78 (56–94) ms, 2814 |
+
+No look told fewer lines than the others of its build. At load 9 to 17 the same comparisons gave 107 against 45 ms for the form and 358 against 168 ms for Hacker News (15 each): the numbers jump with what else the laptop does.
+The names of what is in a window are asked for right from the program (AT-SPI's own connections) and no longer through the bus. Neither Chrome nor Firefox gives its whole tree in one call (`Cache.GetItems`: unknown method).
+
+**Real tasks** (`tests/speed.py` in Firefox, Sonnet 5.6 low, one run each side by side; all succeeded): `threads` 7.6 s old, 8.3 and 5.5 new; `cards` 8.6, 7.1 and 7.3; `boards` 13.9, 11.7 and 13.2, no wrong clicks.
+First act: 3292, 2673, 4511 ms old; 2919 and 2773, 2022 and 1952, 2485 and 2585 new. Too few runs to call it more than "not worse".
+
+**The way there.** The API answers a ping in 88 ms, so another route could save 60 to 120 ms at most; no other is installed here and none was tried. An address not looked up lately took 2 to 6 s
+at times (18 of 36 lookups over 1 s in one run); it is now looked up when the user begins to speak. The CLI keeps its connection for about 5 minutes.
+
+**Reading the picture here** (tesseract, 5 runs a screen): 141 to 1250 ms, 57 to 904 letters, and nothing of a board's pieces or of icons. The small picture is 6 to 30 KB, so this isn't done.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
