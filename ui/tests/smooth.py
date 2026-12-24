@@ -57,6 +57,18 @@ def compositor():
     return found
 
 
+def memory(pids):
+    """MB that are these processes' own, shared pages counted by their share."""
+    kb = 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                kb += sum(int(line.split()[1]) for line in f if line.startswith("Pss:"))
+        except OSError:
+            pass
+    return round(kb / 1024, 1)
+
+
 class Watch:
     """Notes when a part of the picture changed. Only the green of every other pixel is looked at, which keeps up with 60 a second."""
     def __init__(self, desktop, box):
@@ -113,8 +125,10 @@ def main():
             took = time.monotonic() - began
             after = cpu(tree(host.pid) + shell)
             used = {k: round((v - before.get(k, 0)) / took * 100) for k, v in after.items() if v - before.get(k, 0) > 0.005 * took}
-            got = out[name] = {**rate(watch.end()), "cpu": used, "cpu_all": sum(used.values())}
-            print(f"{name:10} {got['fps']:5} fps   95% of gaps under {got.get('p95_ms', '-')} ms, worst {got.get('worst_ms', '-')} ms   CPU {got['cpu_all']}% {used}", flush=True)
+            got = out[name] = {**rate(watch.end()), "frames": watch.all, "cpu": used, "cpu_all": sum(used.values()),
+                               "host_mb": memory(tree(host.pid)), "shell_mb": memory(shell), "load": os.getloadavg()[0]}
+            print(f"{name:10} {got['fps']:5} fps   95% of gaps under {got.get('p95_ms', '-')} ms, worst {got.get('worst_ms', '-')} ms   CPU {got['cpu_all']}% {used}"
+                  f"   memory {got['host_mb']} + {got['shell_mb']} MB   load {got['load']:.1f}", flush=True)
 
         def every(gap, send):
             """Calls `send(n)` every `gap` seconds."""
@@ -140,7 +154,7 @@ def main():
 
         def rest():
             mode("idle", 1.0)
-            during("rest", bead, 2)
+            during("rest", bead, 8)
 
         def working():
             mode("acting", 0.8)

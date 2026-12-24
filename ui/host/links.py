@@ -90,6 +90,7 @@ class ShellLink:
 
     def __init__(self, on_present, on_user_input):
         self.present = False
+        self.lacks = set()  # what a copy of the extension from before this host doesn't know
         try:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         except GLib.Error as error:
@@ -99,6 +100,7 @@ class ShellLink:
 
         def appeared(*_):
             self.present = True
+            self.lacks.clear()
             self.focused_window()  # any call registers us, which is what arms the Esc watch
             on_present(True)
 
@@ -119,7 +121,7 @@ class ShellLink:
 
     def ask(self, method, args, done=None, reply="(b)"):
         """Without waiting for the answer; `done` gets it, or False."""
-        if not self.present:
+        if not self.present or method in self.lacks:
             return
 
         def answered(bus, result):
@@ -127,6 +129,9 @@ class ShellLink:
                 value = bus.call_finish(result).unpack()
             except GLib.Error as error:
                 log(method, "failed:", error.message)
+                if error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD):
+                    self.lacks.add(method)
+                    return
                 value = (False,)
             if done:
                 done(value[0] if value else True)
