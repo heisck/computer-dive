@@ -104,6 +104,7 @@ def main():
     _, width, height, _ = d.frame
     dense = width / 1536 if width == 1920 else 1  # 125%
     core, host, out, behind = FakeCore(), None, {}, None
+    wrong = []  # said at the end, so that what was measured is kept
     if "--video" in sys.argv:
         behind = subprocess.Popen([sys.executable, os.path.join(HERE, "backdrop.py"), "--video", "--bare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         d.pump(2.0)
@@ -198,7 +199,8 @@ def main():
             print(f"           the largest part of the text to come in one picture: {max(steps):.0%}; from a tenth to nine tenths of it in {out['writing']['from_10_to_90_percent_ms']} ms", flush=True)
             if max(steps) >= 0.2:
                 print("           ", [(round((at - ink[0][0]) * 1000), n) for at, n in ink], flush=True)
-            assert max(steps) < 0.2, "the text pops up instead of being written"
+            if max(steps) >= 0.2:
+                wrong.append("the text pops up instead of being written")
 
         parts = [rest, working, listening, flying, clicking, writing]
         wanted = [a for a in sys.argv[1:] if a in {p.__name__ for p in parts}]
@@ -217,6 +219,7 @@ def main():
     if "--json" in sys.argv:
         with open(sys.argv[sys.argv.index("--json") + 1], "w") as f:
             json.dump(out, f, indent=1)
+    assert not wrong, wrong[0]
 
 
 if __name__ == "__main__":
