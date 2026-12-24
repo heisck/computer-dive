@@ -714,6 +714,49 @@ Turns (seconds) of each job; two figures are two rounds:
 
 So the text stays. The switch is in commit 861091d only (`DIVE_SEE`), which `bench/seen.py` needs. Not measured: an idle computer, long conversations, other models, VS Code, a drawing.
 
+## 27. The picture ready beforehand, and LibreOffice (2026-12-24, `bench/{flow,look,eyes}.py`, 1920×1080 at 125%, private headless GNOME, i5-1335U shared with other work)
+
+Old is 43c6a2a. Old and new by turns, no model; median (quartiles).
+
+**From the words to the request going out** (`flow.py chrome 8 states`, load 12 to 24):
+
+| | Old | New |
+|---|--:|--:|
+| first request after a quiet time, n=4 | 561 (403–624) ms | 151 (112–185) ms |
+| the same, first words heard 1.5 s before, n=4 | 107 (83–116) | 112 (67–114) |
+| the five after it, n=40 | 70 (62–98) | 79 (60–101) |
+
+A shorter run before it (load 6 to 10): 341 against 114 ms (2 each), 67 against 63 (1 each), 56 (49–60) against 67 (56–82) (15 each). So the gain is in the first request. The later ones are no quicker: the
+screen has just changed, so the picture has to be made then all the same. Their median was 9 and 11 ms higher in the two runs, within the spread; whether the preparing gets in the way there was not looked into.
+
+**Why capture isn't always on.** With a film over the whole screen, capture kept gnome-shell at 17.5 % of a core instead of 6.2 (load about 10). On a still screen it costs next to nothing, but nobody knows beforehand
+which it will be. So the capture process stays loaded and the stream is made anew: 50 to 71 ms, where a start of everything took about 250. Pausing the stream instead gave no more frames afterwards. It runs from the first
+sound of a voice or an opened input until nothing has needed it for 30 s. The small picture is made then too, about every 400 ms at most and only when something changed; before it goes out it is compared with the screen as it is.
+
+What that costs, % of a core over 5 s each, once (`eyes.py`, load 5 to 7):
+
+| | Core, old | new | Capture, old | new | gnome-shell, old | new | Memory, core + capture, old | new |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| at rest, still screen | 0 | 0 | none | 0 | 3.4 | 0.6 | 10 MB | 11 + 21 |
+| at rest, film | 0 | 0 | none | 0 | 5.4 | 6.6 | 10 | 11 + 19 |
+| somebody speaks, still screen | 0 | 1.0 | 0.4 | 0.8 | 2.0 | 0.0 | 13 + 46 | 46 + 35 |
+| somebody speaks, film | 0.4 | 7.0 | 10.6 | 11.6 | 13.4 | 16.2 | 13 + 46 | 44 + 34 |
+
+**Making it smaller** (median of 15, results equal to the byte): the whole screen at its own size 20.2 -> 4.5 ms, to 1536 wide 12.6 -> 7.2, to 960 5.2 -> 3.7, to 768 4.8 -> 2.9. Comparing two small pictures: 0.1 to 0.3 ms.
+
+**One look** (`look.py apps`, 15 looks each, load 8 to 18; tokens are about letters / 1.8):
+
+| | Old | New |
+|---|--:|--:|
+| Settings | 36 (31–39) ms, 879 letters | 34 (30–37), 879 |
+| Files | 22 (20–26), 655 | 26 (20–33), 655 |
+| Text Editor | 15 (14–20), 249 | 14 (13–17), 249 |
+| Writer, 3 pages | 416 (332–464), 2892, nothing of the text | 231 (148–269), 4364, with the paragraphs in view |
+| Calc, 13 rows of 5 | 211 (206–231), 3096, no cells | 212 (196–253), 3534, with the cells in view |
+
+A second run of the last two (10 each, load 4 to 10): Writer 272 against 150 ms, Calc 595 (570–652) against 543 (397–642). LibreOffice's time went into `Cache.GetItems`, 667 ms for 2016 items, most of them not on
+the screen. Its menus stood there twice; the rest is as before. The letters went up, not down, because what the document says was missing before. The first three had nothing worth cutting.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;

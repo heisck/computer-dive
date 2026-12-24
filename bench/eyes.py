@@ -18,10 +18,10 @@ def part(which, screen, state):
     a, t = {k: cpu(p) for k, p in who.items()}, time.time(); time.sleep(secs); t = time.time() - t
     print(f"{which} {screen:5} {state:8} " + ", ".join(f"{k} {(cpu(p) - a[k]) / t * 100:.1f} %" for k, p in who.items()) + " | " + ", ".join(f"{k} {pss(p):.0f} MB" for k, p in who.items() if k != "gnome-shell") + f" | load {os.getloadavg()[0]:.0f}", flush=True)
 for screen in ("still", "film"):
-    film = subprocess.Popen(["/usr/bin/python3", str(REPO / "ui/tests/backdrop.py"), "--video"], stdout=subprocess.DEVNULL) if screen == "film" else None; time.sleep(3)
     for which in ("old", "new"):
-        lib.BIN = bins[which]; c = Core("--no-model", "--no-ui", "--no-voice"); time.sleep(3); part(which, screen, "at rest"); v = c.connect("voice"); on = [True]
+        lib.BIN = bins[which]; c = Core("--no-model", "--no-ui", "--no-voice"); time.sleep(2)  # the film comes last, so that nothing lies over it
+        film = subprocess.Popen(["/usr/bin/python3", str(REPO / "ui/tests/backdrop.py"), "--video"], stdout=subprocess.DEVNULL) if screen == "film" else None; time.sleep(2)
+        part(which, screen, "at rest"); v = c.connect("voice"); on = [True]
         def talk():
             while on: v.write(json.dumps({"t": "partial", "utt": 1, "text": "and then we"}) + "\n" + json.dumps({"t": "vad", "speaking": True}) + "\n"); v.flush(); time.sleep(.5)
-        threading.Thread(target=talk, daemon=True).start(); time.sleep(1.5); part(which, screen, "speaking"); on.clear(); time.sleep(.6); c.close()
-    film and film.terminate()
+        threading.Thread(target=talk, daemon=True).start(); time.sleep(1.5); part(which, screen, "speaking"); on.clear(); time.sleep(.6); c.close(); film and film.terminate()
