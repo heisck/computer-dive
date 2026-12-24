@@ -67,8 +67,8 @@ doesn't change Claude's image token count, only the upload size. Sample line: `c
   window geometry (and stacking order) so window-relative boxes become screen boxes.
 - Chrome did not appear in the tree (its accessibility is off unless forced), so browsers go through CDP.
 
-What a picture costs Sonnet 5.6, counted by the API (2026-12-24): 703 tokens at 960×540, 2,694 at 1920×1080, whatever the file format. That is one token for each
-piece of 28×28 pixels, not w×h/750. The small one is what Dive sends.
+What a picture costs Sonnet 5.6, counted by the API as the difference to the same request without one (2026-12-24): 451 tokens at 768×432, 703 at 960×540, 1,708 at 1536×864, 2,694 at 1920×1080;
+WebP, JPEG and PNG the same. That is ⌈w/28⌉ × ⌈h/28⌉ + 3, not w×h/750. The one of 960×540 is what Dive sends.
 
 ## 5. Acting
 
@@ -508,7 +508,7 @@ on their way at that very moment still land there. 176 letters take 577 ms with 
 
 The very same request had medians of 1512, 2236 and 1344 ms in three runs, so only lines of one run may be compared, and no single part shows a gain beyond the spread. What makes the numbers jump is whether
 the model thinks first: that adds 0.7 to 1.3 s. It did so more often without the picture in the full request (27 of 36, against 17 of 36 with it), but not in the bare one. So the text alone was not found to be quicker.
-Half size takes 1,257 tokens less than whole by the rule of 28×28 pieces (section 4); not counted for this run.
+Half size takes 1,257 tokens less than whole by the rule in section 4; not counted for this run.
 
 **The old build next to the new one**, one growing conversation, 12 requests each: first act 1756 ms (1673 to 2409) and 1714 ms (1271 to 1848), worst 2712 and 2086 ms, sent in all 4732 and 1231 KB.
 On this line the medians are the same within the spread. On a slow one (`slow-line.py`: 1 Mbit/s up, 120 ms more, 8 each) the pictures are what counts, because each request uploads the whole
