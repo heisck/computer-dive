@@ -673,6 +673,10 @@ class App:
                 page.post([{"t": "host", "glass": False}])
         for name in list(self.glass):
             self.lay_glass(name)
+        if present:
+            # Words and cards go on glass from the first one on, so their pages hear beforehand that there is such a thing.
+            self.shell.ask("Glass", GLib.Variant("(sds)", ("answer", 1.0, "[]")),
+                           lambda there: there and [self.pages[n].post([{"t": "host", "glass": True}]) for n in ("answer", "overlay")])
 
     def lay_glass(self, name, tries=10):
         """Has the compositor put glass under a page's window, and tells the page whether it did."""

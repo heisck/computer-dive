@@ -23,6 +23,8 @@
         }
       }
     };
+    // Glass may come to lie under the card, or go, after it was made.
+    addEventListener('message', (e) => { if (e.source === parent && e.data?.dive === 'glass') document.documentElement.toggleAttribute('data-glass', !!e.data.on); });
     addEventListener('DOMContentLoaded', () => {
       tidy();
       new MutationObserver(tidy).observe(document.body, { childList: true, subtree: true });
@@ -71,12 +73,19 @@
       const { dataset, classList } = document.documentElement;
       frame.srcdoc = `<!doctype html><html data-theme="${dataset.theme === 'dark' ? 'dark' : 'light'}"${classList.contains('lensed') ? ' data-glass' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">` +
         `<style>${this.kit}</style><script>${PREAMBLE}</script></head><body>${String(html ?? '')}</body></html>`;
+      frame.onload = () => frame.contentWindow?.postMessage({ dive: 'glass', on: document.documentElement.classList.contains('lensed') }, '*');
       if (item.frame) item.frame.replaceWith(frame); else item.card.append(frame);
       item.frame = frame;
       const cascade = (item.index % 6) * 28;
       item.x = Number.isFinite(Number(x)) && x !== null ? Number(x) : item.x ?? at?.[0] ?? Math.max(12, (innerWidth - item.width) / 2 - 80 + cascade);
       item.y = Number.isFinite(Number(y)) && y !== null ? Number(y) : item.y ?? at?.[1] ?? Math.max(44, innerHeight * 0.14 + cascade);
       this.place(item);
+    }
+
+    /** Whether real glass lies under the cards. */
+    glass(on) {
+      this.lensed = !!on;
+      for (const item of this.items.values()) item.frame.contentWindow?.postMessage({ dive: 'glass', on: this.lensed }, '*');
     }
 
     /** The panel's rectangle: widgets move (and narrow) to stay out of it. @param {number[]} rect */

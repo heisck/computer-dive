@@ -13,7 +13,8 @@ html { background: var(--paper); }
 body { padding: 14px 16px 16px; display: flow-root; color: var(--ink); background: var(--paper); overflow-wrap: break-word;
   font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", "Adwaita Sans", Inter, sans-serif; -webkit-font-smoothing: antialiased; }
 /* (only as strong as a plain `body` rule, so that a background a widget asks for still wins) */
-:where(:root[data-glass]), :where(:root[data-glass]) body { background: transparent; }
+:root[data-glass] { background: transparent; }
+:where(:root[data-glass]) body { background: transparent; }
 body > * + * { margin-top: 12px; }
 
 h1 { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -.015em; }
