@@ -1,6 +1,7 @@
 //! The hub's state and everything the agent can do.
 use crate::change::{Glance, Watch};
-use crate::{a11y, browser::{Browser, Frame}, cdp, desk::{Desk, Hold}, gate, matching, paths, place, reflex, system};
+use crate::picture::{self, Kind, Small};
+use crate::{a11y, browser::{Browser, Frame}, cdp, desk::{Desk, Frames, Hold}, gate, matching, paths, place, reflex, system};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -51,6 +52,8 @@ pub struct App {
     unseen: AtomicBool,
     /// Where our own bead, answer and widgets are now.
     pub ours: Mutex<Vec<[f64; 4]>>,
+    /// Those of them that are the bead, which moves all the time and tells the model nothing.
+    pub bead: Mutex<Vec<[f64; 4]>>,
     /// Sounds a program waits for, which the voice part then listens for.
     pub sounds: watch::Sender<Vec<&'static str>>,
     pub rule: Mutex<crate::called::Rule>,
@@ -78,6 +81,8 @@ pub struct App {
     ended: Mutex<Option<Instant>>,
     /// The screen on the last whole picture the model was given.
     pictured: Mutex<Option<Glance>>,
+    /// The small picture of the screen, and the last few of them.
+    small: tokio::sync::Mutex<Small>,
     /// How many lines the last look had to tell.
     news: AtomicUsize,
     /// Clicks on places, of which only the screen can tell whether they did anything.
@@ -233,27 +238,26 @@ impl Note {
     }
 }
 
-/// How a picture is written down.
-enum Kind {
-    Jpeg(u8),
-    Webp,
+/// The screen or a part of it, made smaller.
+struct View {
+    rgb: Vec<u8>,
+    w: usize,
+    h: usize,
+    /// What it is of, in the screen's own pixels, how many of them make one of its own, and how many make one as windows count them.
+    area: [usize; 4],
+    step: f64,
+    dense: f64,
+    /// Of the whole screen.
+    glance: Option<Glance>,
 }
 
-impl Kind {
-    fn encode(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
-        match self {
-            Kind::Jpeg(quality) => {
-                let mut out = vec![];
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, *quality).encode(rgb, w, h, image::ExtendedColorType::Rgb8)?;
-                Ok(out)
-            }
-            Kind::Webp => {
-                let mut c = webp::WebPConfig::new().map_err(|_| anyhow!("no WebP here"))?;
-                // The quickest way there is; the slower ones save another quarter and take up to three times as long.
-                (c.quality, c.method, c.thread_level) = (60.0, 0, 1);
-                Ok(webp::Encoder::from_rgb(rgb, w, h).encode_advanced(&c).map_err(|e| anyhow!("no picture: {e:?}"))?.to_vec())
-            }
-        }
+impl View {
+    /// What the model is told of where it was taken.
+    fn told(&self) -> String {
+        let (k, [x, y, w, h]) = (self.step / self.dense, self.area);
+        let scale = if (k - 1.0).abs() < 0.004 && (x, y) == (0, 0) { "; a place in it is that place on the screen, `640,400`".into() } else if (k - 1.0).abs() > 0.004 { format!("; 1 image pixel = {k:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else { "; a place in it is `i640,400`".to_string() };
+        let [x, y, w, h] = [x, y, w, h].map(|v| (v as f64 / self.dense).round());
+        format!("screen area x={x} y={y} w={w} h={h}{scale}")
     }
 }
 
@@ -415,6 +419,8 @@ impl App {
             scenes: Default::default(),
             hosts: Default::default(),
             ours: Default::default(),
+            bead: Default::default(),
+            small: Default::default(),
             sounds: watch::channel(vec![]).0,
             speech: Default::default(),
             talking: watch::channel(false).0,
@@ -494,10 +500,6 @@ impl App {
                 me.find_room(&mut v, &text, &text, letters, near);
                 me.shown(&text);
                 me.show(v);
-            }
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            if me.said.load(Ordering::SeqCst) == n {
-                d.rest().await;
             }
         });
     }
@@ -722,20 +724,49 @@ impl App {
         }
     }
 
-    /// The user has begun to speak. The capture takes a few hundred milliseconds to begin, which are then over before the request is out;
+    /// The user has begun to speak or to type. The capture takes a moment to begin, which is then over before the request is out;
     /// it ends again if nothing comes of it.
-    pub fn expect_work(&self, busy: tokio::sync::watch::Receiver<bool>) {
-        if let Some(d) = self.desk.clone().filter(|d| d.frames_now().is_none()) {
-            let claude = self.sharp.load(Ordering::Relaxed);
+    pub fn expect_work(&self) {
+        if let Some(d) = self.desk.clone() {
+            let find = self.sharp.load(Ordering::Relaxed) && d.frames_now().is_none();
             tokio::spawn(async move {
                 // After five minutes the way to the model has to be found anew, and asking for its address alone can take seconds on a poor line.
-                let find = async { if claude { drop(tokio::net::lookup_host("api.anthropic.com:443").await) } };
+                let find = async { if find { drop(tokio::net::lookup_host("api.anthropic.com:443").await) } };
                 let _ = tokio::join!(d.frames(), find);
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                if !*busy.borrow() {
-                    d.rest().await;
-                }
             });
+        }
+    }
+
+    /// Sees to the capture of the screen: has it at the ready from the start, has the small picture made while somebody speaks or a job runs (`busy`),
+    /// and ends it once nobody has needed it for a while. Kept on through a film it takes a good part of a core for nothing.
+    pub async fn keep_eyes(self: Arc<Self>, busy: watch::Receiver<bool>) {
+        let Some(d) = self.desk.clone() else { return };
+        if d.frames().await.is_ok() {
+            d.rest().await;
+        }
+        loop {
+            let Some(f) = d.frames_now() else {
+                d.looked.notified().await;
+                continue;
+            };
+            let mut seq = f.seq.clone();
+            seq.mark_unchanged();
+            if *busy.borrow() {
+                d.needed();
+            }
+            let quiet = d.unneeded();
+            if quiet > Duration::from_secs(30) {
+                drop(f);
+                d.rest().await;
+                *self.small.lock().await = Small::default();
+            } else if quiet < Duration::from_secs(3) {
+                let _ = self.small(f).await;
+            } else {
+                drop(f);
+            }
+            // Frames only come when something changes. Where nothing ever rests, a picture made more often would be too old all the same.
+            let _ = tokio::time::timeout(Duration::from_secs(1), seq.changed()).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
         }
     }
 
@@ -2962,7 +2993,7 @@ impl App {
     }
 
     pub async fn screenshot(&self, area: Option<[i32; 4]>) -> Result<(String, Vec<u8>)> {
-        self.grab(area, self.wide(), if self.sharp.load(Ordering::Relaxed) { Kind::Webp } else { Kind::Jpeg(75) }).await
+        self.grab(area, self.wide(), self.kind()).await
     }
 
     /// As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
@@ -2973,7 +3004,39 @@ impl App {
     /// The whole screen, small: enough to see how it is laid out where its text says what is there. With it the model begins its program
     /// at once far more often than with the text alone, and it is soon sent.
     pub async fn sketch(&self) -> Result<(String, Vec<u8>)> {
-        self.grab(None, self.wide() / 2.0, Kind::Webp).await
+        let (v, p) = self.small(self.frames().await?).await?;
+        self.given(&v);
+        Ok((v.told(), p.to_vec()))
+    }
+
+    /// The small picture of the screen as it is this moment: the one that is ready, unless anything but our own icon has changed since it was made.
+    async fn small(&self, f: Arc<Frames>) -> Result<(View, Arc<Vec<u8>>)> {
+        let mut small = self.small.lock().await;
+        let (at, v) = (Instant::now(), self.view(f, None, self.wide() / 2.0).await?);
+        let k = v.w as f64 / self.desk.as_ref().map_or(1.0, |d| d.size().0 as f64);
+        let bead: Vec<_> = self.bead.lock().unwrap().iter().map(|r| [(r[0] * k) as usize, (r[1] * k) as usize, ((r[0] + r[2]) * k).ceil() as usize, ((r[1] + r[3]) * k).ceil() as usize]).collect();
+        if let Some(p) = small.ready(&v.rgb, v.w, &bead) {
+            return Ok((v, p));
+        }
+        let (v, p) = tokio::task::spawn_blocking(move || Kind::Webp.encode(&v.rgb, v.w as u32, v.h as u32).map(|p| (v, Arc::new(p)))).await??;
+        small.put(v.rgb.clone(), v.w, at, p.clone());
+        Ok((v, p))
+    }
+
+    /// What the screen showed over the last seconds, as far as it was looked at: up to three small pictures, and the one of now.
+    pub async fn past(&self, secs: f64) -> Result<(String, Vec<u8>)> {
+        let from = Instant::now().checked_sub(Duration::from_secs_f64(secs.clamp(0.5, 60.0))).ok_or_else(|| anyhow!("no pictures of that time"))?;
+        let (_, now) = self.small(self.frames().await?).await?;
+        let before = self.small.lock().await.since(from, 3);
+        let when: Vec<String> = before.iter().map(|b| format!("{:.1} s ago", b.0.elapsed().as_secs_f64())).chain(["now".into()]).collect();
+        let kind = self.kind();
+        let picture = tokio::task::spawn_blocking(move || {
+            let all: Vec<_> = before.into_iter().map(|b| b.1).chain([now]).collect();
+            let (rgb, w, h) = picture::sheet(&all).ok_or_else(|| anyhow!("no pictures of that time"))?;
+            kind.encode(&rgb, w, h)
+        })
+        .await??;
+        Ok((format!("the screen as it came to be, left to right, then the row below: {}; for looking only, places are not to be read off it", when.join(", ")), picture))
     }
 
     /// The same as a file any program opens.
@@ -2981,51 +3044,48 @@ impl App {
         self.grab(None, self.wide(), Kind::Jpeg(75)).await
     }
 
-    async fn grab(&self, area: Option<[i32; 4]>, widest: f64, kind: Kind) -> Result<(String, Vec<u8>)> {
-        if let Some(d) = &self.desk
-            && let Ok(f) = d.frames().await
-        {
+    fn kind(&self) -> Kind {
+        if self.sharp.load(Ordering::Relaxed) { Kind::Webp } else { Kind::Jpeg(75) }
+    }
+
+    async fn frames(&self) -> Result<Arc<Frames>> {
+        self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?.frames().await
+    }
+
+    /// Part of the screen as it is this moment, or all of it, at most so wide.
+    async fn view(&self, f: Arc<Frames>, area: Option<[i32; 4]>, widest: f64) -> Result<View> {
+        // The area is given as windows count it, the frame has the screen's own pixels.
+        let dense = self.desk.as_ref().map_or(1.0, |d| d.dense());
+        // Apart, so that the window can be read meanwhile.
+        Ok(tokio::task::spawn_blocking(move || {
             let mut px = vec![];
             let (w, h, _) = f.latest(&mut px);
-            // The area is given as windows count it, the frame has the screen's own pixels.
-            let dense = d.dense();
             let [x, y, aw, ah] = area.map_or([0, 0, w as i32, h as i32], |a| a.map(|v| (v as f64 * dense).round() as i32));
             let (x, y) = (x.clamp(0, w as i32 - 1) as usize, y.clamp(0, h as i32 - 1) as usize);
             let (aw, ah) = ((aw.max(1) as usize).min(w - x), (ah.max(1) as usize).min(h - y));
             let step = (aw as f64 / widest).max(1.0);
             let (ow, oh) = ((aw as f64 / step) as usize, (ah as f64 / step) as usize);
+            View { rgb: picture::shrink(&px, w, [x, y, aw, ah], step, [ow, oh]), w: ow, h: oh, area: [x, y, aw, ah], step, dense, glance: area.is_none().then(|| Glance::of(&px, w, dense)) }
+        })
+        .await?)
+    }
+
+    /// The model gets this one: the places it names are places in it.
+    fn given(&self, v: &View) {
+        *self.shot.lock().unwrap() = (v.area[0] as f64 / v.dense, v.area[1] as f64 / v.dense, v.step / v.dense);
+        if v.glance.is_some() {
+            self.pictured.lock().unwrap().clone_from(&v.glance);
+        }
+    }
+
+    async fn grab(&self, area: Option<[i32; 4]>, widest: f64, kind: Kind) -> Result<(String, Vec<u8>)> {
+        if let Ok(f) = self.frames().await {
+            let v = self.view(f, area, widest).await?;
             if widest < f64::MAX {
-                *self.shot.lock().unwrap() = (x as f64 / dense, y as f64 / dense, step / dense);
-                if area.is_none() {
-                    *self.pictured.lock().unwrap() = Some(Glance::of(&px, w, dense));
-                }
+                self.given(&v);
             }
-            // Apart, so that the window can be read meanwhile.
-            let out = tokio::task::spawn_blocking(move || {
-                let mut rgb = Vec::with_capacity(ow * oh * 3);
-                // The pixels each new one covers, blended: skipping some would break up small letters.
-                let covers = |i: usize, most: usize| ((i as f64 * step) as usize, (((i + 1) as f64 * step).ceil() as usize).min(most));
-                let columns: Vec<_> = (0..ow).map(|i| covers(i, aw)).collect();
-                for j in 0..oh {
-                    let rows = covers(j, ah);
-                    for &(a, b) in &columns {
-                        let (mut sum, n) = ([0u32; 3], ((b - a) * (rows.1 - rows.0)) as u32);
-                        for v in rows.0..rows.1 {
-                            let k = ((y + v) * w + x) * 4;
-                            for p in px[k + a * 4..k + b * 4].as_chunks::<4>().0 {
-                                sum = [sum[0] + p[2] as u32, sum[1] + p[1] as u32, sum[2] + p[0] as u32];
-                            }
-                        }
-                        rgb.extend(sum.map(|c| (c / n) as u8));
-                    }
-                }
-                kind.encode(&rgb, ow as u32, oh as u32)
-            })
-            .await??;
-            let k = step / dense;
-            let scale = if (k - 1.0).abs() < 0.004 && (x, y) == (0, 0) { "; a place in it is that place on the screen, `640,400`".into() } else if (k - 1.0).abs() > 0.004 { format!("; 1 image pixel = {k:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else { "; a place in it is `i640,400`".to_string() };
-            let [x, y, aw, ah] = [x, y, aw, ah].map(|v| (v as f64 / dense).round());
-            return Ok((format!("screen area x={x} y={y} w={aw} h={ah}{scale}"), out));
+            let told = v.told();
+            return Ok((told, tokio::task::spawn_blocking(move || kind.encode(&v.rgb, v.w as u32, v.h as u32)).await??));
         }
         let b = self.browser().await?;
         Ok(("the browser page".into(), b.screenshot().await?))

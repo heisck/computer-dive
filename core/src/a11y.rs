@@ -45,6 +45,8 @@ const LABEL: u32 = 29;
 const COMBO: u32 = 11;
 const HEADING: u32 = 83;
 const ROW: u32 = 90;
+const TABLE: u32 = 55;
+const PARAGRAPH: u32 = 73;
 /// What browsers, and apps with a browser in them, say they are built with.
 const BROWSERS: [&str; 2] = ["Chromium", "Gecko"];
 /// Questions that wait for an answer at the same time. An app answers one after the other, and what has to wait too long is given up.
@@ -66,6 +68,39 @@ const WORDS: [u32; 7] = [29, 61, 73, 81, 83, SECTION, 116];
 /// smoothly, Chromium tells where things are only every 150 ms or so.
 const AT_REST: Duration = Duration::from_millis(100);
 const SCROLLED: Duration = Duration::from_millis(220);
+
+/// A spreadsheet as far as it is in view; rows and columns counted from 0.
+struct Sheet {
+    left: i32,
+    right: i32,
+    end: i32,
+    /// Boxes of the first cells.
+    columns: Vec<Extents>,
+    /// Number, box of the first cell, and what is in the cells up to the last with something in it.
+    rows: Vec<(i32, Extents, Cells)>,
+}
+
+type Cells = Vec<(Ref, String)>;
+
+/// What LibreOffice calls itself.
+const OFFICE: &str = "soffice";
+
+/// `C14` as column and row, from 0.
+fn cell(name: &str) -> Option<(i32, i32)> {
+    let n = name.find(|c: char| c.is_ascii_digit()).filter(|n| (1..4).contains(n))?;
+    let column = name[..n].bytes().try_fold(0, |all, c| c.is_ascii_uppercase().then(|| all * 26 + (c - b'A') as i32 + 1))?;
+    Some((column - 1, name[n..].parse::<i32>().ok()? - 1))
+}
+
+/// The letters a column goes by.
+fn letters(mut n: i32) -> String {
+    let mut out = String::new();
+    while n >= 0 {
+        out.insert(0, (b'A' + (n % 26) as u8) as char);
+        n = n / 26 - 1;
+    }
+    out
+}
 
 #[derive(Clone, Debug)]
 pub struct Node {
@@ -471,7 +506,9 @@ impl Desktop {
             return all;
         }
         let cache: Ref = (app.0.clone(), OwnedObjectPath::try_from("/org/a11y/atspi/cache").unwrap());
-        let known: Vec<Item> = self.call(&cache, "org.a11y.atspi.Cache", "GetItems", &()).await.unwrap_or_default();
+        // LibreOffice would tell of every entry of its shut menus, two thousand things; asking only for what shows takes a fraction of the time.
+        let office = self.name(app).await == OFFICE;
+        let known: Vec<Item> = if office { vec![] } else { self.call(&cache, "org.a11y.atspi.Cache", "GetItems", &()).await.unwrap_or_default() };
         let mut below: HashMap<&Ref, Vec<&Item>> = HashMap::new();
         for i in known.iter().filter(|i| i.0 != i.2) {
             below.entry(&i.2).or_default().push(i);
@@ -484,6 +521,7 @@ impl Desktop {
             let got = join_all(level.iter().map(|(at, parent, place)| async move {
                 let mut item = match known.get(at) {
                     Some(i) => (*i).clone(),
+                    None if office && at != frame && self.state(at).await >> SHOWING & 1 == 0 => return ((at.clone(), app.clone(), parent.clone(), *place, 0, vec![], String::new(), 0, String::new(), vec![]), vec![]),
                     None => self.item(at, app, parent, true).await,
                 };
                 item.3 = *place;
@@ -508,6 +546,35 @@ impl Desktop {
             out.extend(got.into_iter().map(|g| g.0));
         }
         out
+    }
+
+    /// What can be seen of a spreadsheet, which has far too many cells to go through: the boxes of its columns by their letters, and the rows with something in them.
+    async fn sheet(&self, at: &Ref) -> Option<Sheet> {
+        let b = self.extents(at.clone()).await?;
+        let corner = |x: i32, y: i32| async move {
+            let c: Ref = self.call(at, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &(x, y, 1u32)).await.ok()?;
+            cell(&self.name(&c).await)
+        };
+        let (from, to) = tokio::join!(corner(b.0 + 3, b.1 + 3), corner(b.0 + b.2 - 3, b.1 + b.3 - 3));
+        let ((left, top), (right, end)) = (from?, to?);
+        let (wide, high) = ((right - left + 1).clamp(0, 60), (end - top + 1).clamp(0, 100));
+        let places: Vec<(i32, i32)> = (0..high).flat_map(|r| (0..wide).map(move |c| (top + r, left + c))).collect();
+        let cells: Vec<Option<Ref>> = join_all(places.iter().map(|p| async move { self.call(at, "org.a11y.atspi.Table", "GetAccessibleAt", p).await.ok() })).await;
+        let cells: Vec<Ref> = cells.into_iter().collect::<Option<_>>()?;
+        let texts = self.each(&cells, |c| async move { self.call::<_, String>(c, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.unwrap_or_default() }).await;
+        let mut rows: Vec<(i32, Cells)> = vec![];
+        for (r, row) in cells.iter().cloned().zip(texts).collect::<Vec<_>>().chunks((wide as usize).max(1)).enumerate() {
+            let used = row.iter().rposition(|c| !c.1.trim().is_empty()).map_or(0, |n| n + 1);
+            if used > 0 {
+                rows.push((top + r as i32, row[..used].to_vec()));
+            }
+        }
+        // One column more than is used, for what is to be added.
+        let used = (rows.iter().map(|r| r.1.len()).max().unwrap_or(0) + 1).min(wide as usize);
+        let columns = self.each(&cells[..used.min(cells.len())], |c| self.extents(c.clone())).await.into_iter().collect::<Option<Vec<_>>>()?;
+        let firsts: Vec<Ref> = rows.iter().map(|r| r.1[0].0.clone()).collect();
+        let boxes = self.each(&firsts, |c| self.extents(c.clone())).await.into_iter().collect::<Option<Vec<_>>>()?;
+        Some(Sheet { left, end, right, columns, rows: rows.into_iter().zip(boxes).map(|((n, c), b)| (n, b, c)).collect() })
     }
 
     /// Firefox has plain words only as the text of the block they are in, with a mark where something else stands in it. Gives back what is chosen
@@ -670,7 +737,7 @@ impl Desktop {
                 items = self.items(&app, &frame).await;
             }
         }
-        let kit = self.kit(&app).await;
+        let (kit, office) = tokio::join!(self.kit(&app), async { self.name(&app).await == OFFICE });
         let mut chosen = if kit == "Chromium" { HashMap::new() } else { self.spell(&mut items).await };
         let full: HashSet<Ref> = items.iter().map(|i| i.2.clone()).collect();
         if kit == "Chromium" {
@@ -709,6 +776,8 @@ impl Desktop {
             }
             false
         };
+        // A spreadsheet is told of by its rows.
+        let grid = items.iter().find(|i| i.7 == TABLE && bits(&i.9) >> SHOWING & 1 == 1 && office).map(|i| i.0.clone());
         let label_below = |i: &Item| items.iter().filter(|c| c.2 == i.0 || by.get(&c.2).is_some_and(|p| p.2 == i.0)).find(|c| !c.6.is_empty()).map(|c| c.6.clone()).unwrap_or_default();
         let order = in_order(&items, &frame);
         let up = |i: &Item| std::iter::successors(by.get(&i.2).copied(), |p| by.get(&p.2).copied().filter(|q| q.0 != p.0)).take(40);
@@ -752,6 +821,13 @@ impl Desktop {
             }
             None => true,
         });
+        if office {
+            // It has its menus twice, its window's name once more, and around each box to type in with a list two that are named like it.
+            let mut told = HashSet::new();
+            let list = |i: &Item| up(i).take(2).find(|q| q.7 == COMBO).map(|q| q.0.clone());
+            let field: HashSet<Ref> = picked.iter().filter(|p| p.1 == "textbox").filter_map(|p| list(p.0)).collect();
+            picked.retain(|(i, r)| (*r != "menu" || told.insert(i.6.clone())) && (*r != "text" || i.6 != title) && (*r != "combobox" || !field.contains(&i.0)));
+        }
         let above = |i: &Item, what: u32| up(i).find(|p| p.7 == what).map(|p| p.0.clone());
         // A cell or an entry of a list with something in it is only that.
         let filled: HashSet<Ref> = picked.iter().filter(|p| p.1 != "picture").flat_map(|p| up(p.0).filter(|q| matches!(role(q.7, false), "cell" | "listitem")).map(|q| q.0.clone()).collect::<Vec<_>>()).collect();
@@ -797,6 +873,7 @@ impl Desktop {
         let places: Vec<Ref> = picked.iter().map(|p| p.0.0.clone()).collect();
         let options = join_all(drops.iter().map(|i| self.options(&i.0)));
         let (boxes, whole, (url, (tabs, tab), screens), options) = tokio::join!(self.each(&places, |i| self.extents(i.clone())), self.extents(frame.clone()), about, options);
+        let sheet_now = match &grid { Some(g) => self.sheet(g).await, None => None };
         let options: HashMap<Ref, (String, Vec<String>)> = drops.iter().map(|i| i.0.clone()).zip(options).collect();
         let busy = page.is_some_and(|p| bits(&p.9) >> BUSY & 1 == 1);
         let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens, busy };
@@ -815,9 +892,13 @@ impl Desktop {
         let values = join_all(picked.iter().map(|(i, r)| async move {
             match *r {
                 "textbox" | "terminal" if i.7 != 40 && i.5.iter().any(|f| f.ends_with(".Text")) => {
-                    let t = self.call::<_, String>(&i.0, "org.a11y.atspi.Text", "GetText", &(0i32, most)).await.unwrap_or_default();
+                    let mut t = self.call::<_, String>(&i.0, "org.a11y.atspi.Text", "GetText", &(0i32, most)).await.unwrap_or_default();
+                    // Nor does LibreOffice, but only for its documents.
+                    if t.is_empty() && i.7 == PARAGRAPH {
+                        t = self.call(&i.0, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.unwrap_or_default();
+                    }
                     let t = t.trim();
-                    if *r == "terminal" { t.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n") } else { t.chars().take(200).collect() }
+                    if *r == "terminal" { t.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n") } else { t.chars().take(if i.7 == PARAGRAPH { 300 } else { 200 }).collect() }
                 }
                 // How many letters there are is all anyone learns of it.
                 "textbox" if i.7 == 40 => {
@@ -887,7 +968,7 @@ impl Desktop {
         };
         // A browser's own buttons, the same in every look, take one line.
         let (mut rim, mut nameless, mut empty, browser) = (vec![], vec![], vec![], page_now.browser());
-        let mut sheets = vec![];
+        let (mut sheets, mut keys) = (vec![], false);
         let close = |a: Extents, b: Extents| [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)].iter().all(|(a, b)| (a - b).abs() <= 6);
         for (((i, r), b), v) in picked.into_iter().zip(boxes).zip(values) {
             let unseen = b.is_some_and(|b| b.2 * b.3 <= 1);
@@ -956,7 +1037,9 @@ impl Desktop {
                     continue;
                 }
             }
-            let name = [i.6.clone(), label_below(i), i.8.clone()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty() && !hint(n)).unwrap_or_default();
+            // Its box to type in has no name, but the list beside it does.
+            let beside = || if office && r == "textbox" { up(i).take(2).find(|q| q.7 == COMBO).and_then(|q| items.iter().find(|c| c.2 == q.0 && c.7 == COMBO)).map(|c| c.6.clone()).unwrap_or_default() } else { String::new() };
+            let name = [i.6.clone(), label_below(i), i.8.clone(), beside()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty() && !hint(n)).unwrap_or_default();
             if r == "listitem" && crate::scene::mark(&name) {
                 continue;
             }
@@ -972,7 +1055,8 @@ impl Desktop {
                 name,
                 role: r,
                 value: v,
-                states: bits(&i.9),
+                // LibreOffice doesn't say of the text of a document that it can be worked.
+                states: bits(&i.9) | if office && matches!(i.7, PARAGRAPH | TABLE) { 1 << SENSITIVE } else { 0 },
                 area: place(i, b),
                 password: i.7 == 40,
                 behind,
@@ -981,6 +1065,12 @@ impl Desktop {
                 raw: b,
                 scale: scale(i),
             };
+            if sheet_now.is_some() && Some(&i.0) == grid.as_ref() {
+                // Told of by its rows; here it only counts as what may have the keyboard.
+                keys = n.has(FOCUSED);
+                nodes.push(n);
+                continue;
+            }
             let (known, choice) = options.get(&i.0).cloned().unwrap_or_default();
             let choice = if choice.is_empty() || n.states >> EXPANDED & 1 == 1 { String::new() } else { format!("options: {}", clip(&choice.join(" | "), 160)) };
             let picked_in = chosen.get(&i.0).cloned().unwrap_or(known);
@@ -1019,6 +1109,21 @@ impl Desktop {
             nodes.push(n);
         }
         text.extend(crate::scene::lines(pieces));
+        if let (Some(s), Some(o)) = (sheet_now, off) {
+            let mid = |b: &Extents| (b.0 as f64 + o.0 + b.2 as f64 / 2.0, b.1 as f64 + o.1 + b.3 as f64 / 2.0);
+            let columns: Vec<String> = s.columns.iter().enumerate().map(|(n, b)| format!("{} {:.0}", letters(s.left + n as i32), mid(b).0)).collect();
+            let mut all = vec![format!("- the sheet{}, in view to {}{}; a cell is clicked by its place, x of its column, y of its row: {}", if keys { " (focused)" } else { "" }, letters(s.right), s.end + 1, columns.join(", "))];
+            for (n, b, cells) in &s.rows {
+                all.push(format!("- row {} (y {:.0}): {}", n + 1, mid(b).1, cells.iter().map(|c| clip(&c.1, 60)).collect::<Vec<_>>().join(" | ")));
+                for ((at, cell), c) in cells.iter().zip(&s.columns).filter(|c| !c.0.1.trim().is_empty()) {
+                    let area = [c.0 as f64 + o.0, b.1 as f64 + o.1, c.2 as f64, b.3 as f64];
+                    words.push(Node { id: 0, at: at.clone(), name: clip(cell, 90), role: "cell", value: String::new(), states: 1 << SENSITIVE | 1 << SHOWING, area: Some(area), password: false, behind, web: false, rim: false, raw: (c.0, b.1, c.2, b.3), scale: 1.0 });
+                }
+            }
+            flat.extend(all.iter().cloned());
+            // Before the bars and buttons, which are the same every time.
+            text.splice(0..0, all);
+        }
         if page_now.at.is_some() && text.is_empty() && nameless.is_empty() {
             text.push(format!("(Nothing of the page can be read{}.)", if busy { " yet: it is still loading" } else { ": it may be all picture" }));
         }
@@ -1513,6 +1618,15 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cells_by_their_letters() {
+        for (name, at) in [("A1", (0, 0)), ("C14", (2, 13)), ("Z9", (25, 8)), ("AA1", (26, 0)), ("XFD1048576", (16383, 1048575))] {
+            assert_eq!(cell(name), Some(at));
+            assert_eq!(format!("{}{}", letters(at.0), at.1 + 1), name);
+        }
+        assert!(["", "A", "12", "Sheet1", "a1"].iter().all(|n| cell(n).is_none()));
+    }
+
     #[test]
     fn a_box_moves_as_the_app_says_in_our_pixels() {
         // On a screen at 125 %, where a browser counts in the screen's own pixels.

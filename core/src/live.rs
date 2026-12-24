@@ -306,8 +306,8 @@ pub struct Done {
     pub log: Mutex<Vec<String>>,
     /// How much of the text now being written is already in its field.
     pub given: Mutex<usize>,
-    /// It asked for a picture: of an area, or everything.
-    pub picture: Mutex<Option<Option<[i32; 4]>>>,
+    /// It asked for a picture: of an area, of everything ([]), or of the last so many seconds (a number).
+    pub picture: Mutex<Value>,
     /// It read something, so its steps can't be repeated blindly.
     pub read: AtomicBool,
     /// It said that the job is done.

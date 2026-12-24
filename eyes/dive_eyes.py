@@ -1,7 +1,8 @@
 """Copies live screen frames from PipeWire into shared memory for the core.
 Usage: dive_eyes.py <pipewire node id> <shared file>. Prints one line (the frame number) per frame.
+A line `off` on its input ends the capture and is answered with 0; `on <node id>` begins it anew, in a fifth of the time a fresh start of all this takes.
 Layout: 8 u64 words (sequence, width, height, 0, time of slot 0..2 in µs, 0), then 3 frame slots of width*height*4 BGRx."""
-import ctypes, mmap, os, struct, sys, time
+import ctypes, mmap, os, select, struct, sys, time
 import gi
 gi.require_version("Gst", "1.0"); gi.require_version("GstApp", "1.0")
 from gi.repository import Gst, GstApp  # noqa: F401  (GstApp adds pull_sample)
@@ -29,21 +30,44 @@ def frame(buf, put):
         put(m.data, m.size); gst.gst_buffer_unmap(at, m)
 
 
-node, path = sys.argv[1], sys.argv[2]
+def told(secs):
+    """The next line from the core, if one is there within that time."""
+    global heard
+    if b"\n" not in heard and select.select([0], [], [], secs)[0]:
+        more = os.read(0, 4096)
+        if not more: os._exit(0)  # the core is gone
+        heard += more
+    line, end, rest = heard.partition(b"\n")
+    if end: heard = rest
+    return line.decode().split() if end else []
+
+
+def begin(node):
+    p = Gst.parse_launch(f"pipewiresrc path={node} do-timestamp=true keepalive-time=1000 ! video/x-raw,format=BGRx ! appsink name=s max-buffers=1 drop=true sync=false")
+    p.set_state(Gst.State.PLAYING)
+    return p, p.get_by_name("s"), p.get_bus()
+
+
+path, heard = sys.argv[2], b""
 Gst.init(None)
-pipe = Gst.parse_launch(f"pipewiresrc path={node} do-timestamp=true keepalive-time=1000 ! video/x-raw,format=BGRx ! appsink name=s max-buffers=1 drop=true sync=false")
-sink = pipe.get_by_name("s")
-bus, parent = pipe.get_bus(), os.getppid()
-pipe.set_state(Gst.State.PLAYING)
+pipe, sink, bus = begin(sys.argv[1])
 HEAD, mem, size, seq, out = 64, None, None, 0, sys.stdout
 while True:
-    sample = sink.try_pull_sample(Gst.SECOND)
+    word = told(0 if pipe else None)
+    if word[:1] == ["off"] and pipe:
+        # Not just paused: a stream of Mutter's that was gives no more than one frame afterwards.
+        pipe.set_state(Gst.State.NULL); pipe = sink = bus = None
+        # The frames are not kept in memory meanwhile.
+        if size: mem.madvise(mmap.MADV_REMOVE); struct.pack_into("<QQQ", mem, 0, seq, *size)
+        out.write("0\n"); out.flush()
+    elif word[:1] == ["on"] and not pipe: pipe, sink, bus = begin(word[1])
+    if not pipe: continue
+    sample = sink.try_pull_sample(Gst.SECOND // 10)
     if sample is None:
         # A stream that broke says so here only, never with an end of stream; the core starts us again.
         if broke := bus.pop_filtered(Gst.MessageType.ERROR):
             print(f"dive-eyes: screen stream broke: {broke.parse_error()[0].message}", file=sys.stderr, flush=True); break
-        # Orphans go to whoever collects them, which in a user session is not process 1.
-        if sink.is_eos() or os.getppid() != parent: break
+        if sink.is_eos(): break
         continue
     c = sample.get_caps().get_structure(0); w, h = c.get_value("width"), c.get_value("height")
     if size is None:

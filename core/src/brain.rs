@@ -1087,13 +1087,6 @@ impl Brain {
             });
         }
         self.app.show(json!({"t": "state", "mode": "idle"}));
-        let me = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            if let Some(d) = me.app.desk.as_ref().filter(|_| !me.working()) {
-                d.rest().await;
-            }
-        });
         let ask = self.history.lock().unwrap().last().map(|h| h.0.clone()).unwrap_or_default();
         let ms = t.asked.map(|a| a.elapsed().as_secs_f64() * 1000.0);
         // Pieces of a sentence and changes of mind don't show which words led to which step.
@@ -1245,7 +1238,7 @@ impl Brain {
             if d.read.load(Ordering::Relaxed) && !d.aside {
                 me.turn.lock().unwrap().mixed = true;
             }
-            let picture = d.picture.lock().unwrap().map(|p| json!(p.map_or(json!([]), |a| json!(a)))).unwrap_or_default();
+            let picture = d.picture.lock().unwrap().clone();
             let log = folded(&d.log.lock().unwrap());
             // More was said meanwhile: that has to be answered, with a fresh look at the screen.
             let over = !failed && picture.is_null() && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
@@ -1418,7 +1411,8 @@ impl Brain {
                 Value::Null
             }
             "picture" => {
-                *d.picture.lock().unwrap() = Some(area(&a["area"]));
+                // Seconds to look back, or an area; none means all of the screen as it is.
+                *d.picture.lock().unwrap() = [&a["past"], &a["area"]].into_iter().find(|v| !v.is_null()).cloned().unwrap_or(json!([]));
                 Value::Null
             }
             "draw" => {
@@ -1634,7 +1628,8 @@ with just the answer. A new program waits for this one to end, unless its first 
         let log = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
         let told = |still: &[String]| if still.is_empty() { log.clone() } else { format!("{log}\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; ")) };
         // Who works by places has to see what came of it, and so has who is told little by a window.
-        let shot = (!r["picture"].is_null() || self.app.by_place() || self.app.blind.load(Ordering::Relaxed)).then(|| area(&r["picture"]));
+        let past = r["picture"].as_f64();
+        let shot = (past.is_none() && (!r["picture"].is_null() || self.app.by_place() || self.app.blind.load(Ordering::Relaxed))).then(|| area(&r["picture"]));
         // Pressed, and nothing came of it: that isn't done, whatever the program thought.
         let first = if r["over"] == true { Some(self.app.unmoved().await) } else { None };
         if first.as_ref().is_some_and(|s| s.is_empty()) {
@@ -1661,6 +1656,9 @@ with just the answer. A new program waits for this one to end, unless its first 
         self.job.lock().unwrap().add(format!("[the screen now: {}]", head(&screen)));
         self.glance();
         let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+        if let Some(secs) = past {
+            picture = Some(self.app.past(secs).await);
+        }
         if picture.is_none() && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
             self.app.still().await;
             picture = Some(self.app.screenshot(shot.flatten()).await);

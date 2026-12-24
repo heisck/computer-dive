@@ -74,6 +74,7 @@
     openedAt = performance.now();
     render();
     Dive.host({ t: 'focus', on: true });
+    Dive.core({ t: 'typing' }); // so that it has begun to look at the screen by the time the words are there
     input.focus();
   }
   function closeInput() {
