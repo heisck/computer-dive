@@ -130,6 +130,7 @@ class Parakeet:
     def _open(self) -> None:
         import transcribe_cpp as tc
         self.model = tc.Model(self._path)
+        self._takes_names = self.model.supports("vocabulary")
         on_chip = "cpu" not in self.model.backend.lower()
         self.session = self.model.session(n_threads=min(2, self._threads) if on_chip else self._threads)
 
@@ -143,11 +144,12 @@ class Parakeet:
         self._hotwords = hotwords(words)
 
     def transcribe(self, audio: np.ndarray) -> list[Word]:
+        how = {"timestamps": "word", "language": "en", **({"vocabulary": self._hotwords} if self._takes_names else {})}
         try:
-            result = self.session.run(audio, timestamps="word", vocabulary=self._hotwords or None)
+            result = self.session.run(audio, **how)
         except Exception:                         # noqa: BLE001  (the chip was reset, as after sleep: once more from the start)
             self._open()
-            result = self.session.run(audio, timestamps="word", vocabulary=self._hotwords or None)
+            result = self.session.run(audio, **how)
         words = [make_word(w.text.strip(), w.t0_ms / 1000, w.t1_ms / 1000) for w in result.words]
         return [w for w in words if w.norm]
 
