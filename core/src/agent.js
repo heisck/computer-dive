@@ -37,6 +37,7 @@
   // Walks the page, open shadow roots and same-origin frames, giving each element's box in top-page coordinates.
   // `texts`: also each piece of text, where it stands among them.
   function* walk(root, ox = 0, oy = 0, texts = false) {
+    if (!root) return;   // a page that has only begun has no body yet
     const tw = (root.ownerDocument || root).createTreeWalker(root, texts ? 5 : 1);
     /** @type {any} */
     let el = tw.currentNode; if (el.nodeType !== 1) el = tw.nextNode();
@@ -258,16 +259,17 @@
   const target = (on, opt) => { const f = find(on, opt); return f?.gone ? { gone: true } : f ? describe(f, opt?.still) : null; };
   const nearest = (on) => { const w = norm(on).split(" "); return collect(false).map(({ el }) => name(el)).filter(Boolean).map((n) => [w.filter((x) => norm(n).includes(x.slice(0, 4))).length, n]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]); };
   // Resolves as soon as fn() gives something, checking on every DOM change and at least every 50 ms.
-  const until = (fn, ms) => new Promise((res) => {
+  /** `more`: this much longer while the page itself is still loading, as it does on a slow line. */
+  const until = (fn, ms, more = 0) => new Promise((res) => {
     let v = fn(); if (v) return res(v);
     const end = performance.now() + ms; let last = performance.now(), queued = false;
     const done = (x) => { mo.disconnect(); clearInterval(iv); res(x); };
-    const check = () => { queued = false; last = performance.now(); v = fn(); if (v) done(v); else if (last > end) done(null); };
+    const check = () => { queued = false; last = performance.now(); v = fn(); if (v) done(v); else if (last > end + (document.readyState === "complete" ? 0 : more)) done(null); };
     const mo = new MutationObserver(() => { if (!queued && performance.now() - last > 15) { queued = true; queueMicrotask(check); } });
     mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     const iv = setInterval(check, 50);
   });
-  const waitTarget = async (on, ms, opt) => (await until(() => { const t = target(on, opt); return t && !t.gone && !t.covered && !t.disabled && t.s >= 45 ? t : null; }, ms)) || late(on, opt);
+  const waitTarget = async (on, ms, opt) => (await until(() => { const t = target(on, opt); return t && !t.gone && !t.covered && !t.disabled && t.s >= 45 ? t : null; }, ms, ms < 2000 ? 0 : 8000)) || late(on, opt);
   // Time is up: say what is in the way, never settle for something that only half fits.
   const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
   // What the page calls out by itself, each thing once: "Message sent", "Choose a date first".
@@ -282,7 +284,7 @@
     }
     return out;
   };
-  const waitText = async (q, ms) => { const n = norm(q); const there = await until(() => norm(document.title).includes(n) || norm(document.body?.innerText).includes(n) || (location.href.toLowerCase().includes(q.toLowerCase())), ms); if (there) alerts(); return there; };
+  const waitText = async (q, ms) => { const n = norm(q); const there = await until(() => norm(document.title).includes(n) || norm(document.body?.innerText).includes(n) || (location.href.toLowerCase().includes(q.toLowerCase())), ms, ms < 2000 ? 0 : 8000); if (there) alerts(); return there; };
   // Quiet = nothing changed for `quiet` ms (or `max` passed). Pages that never rest just use up `max`.
   /** At rest: nothing on the screen moves, and nothing has been changed for a while. */
   const rest = (quiet) => new Promise((res) => {

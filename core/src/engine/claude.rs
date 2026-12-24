@@ -40,6 +40,8 @@ pub fn begin(spec: &Spec, tools: &str, cmds: Cmds, out: Msgs) -> Result<()> {
         .env("CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS", "1000000")
         .env("CLAUDE_CODE_SILENT_TURN_REMINDER_SECONDS", "1000000")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        // A request that got lost on the way is sent again after this. The first sign of an answer takes 1.1 s, the slowest of 622 took 3.7 s; one never came for 52 s.
+        .env("API_TIMEOUT_MS", "15000")
         .current_dir(&dir);
     if !tools.is_empty() {
         cli.args(["--allowedTools", tools]);

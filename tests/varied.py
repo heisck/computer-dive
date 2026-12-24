@@ -110,7 +110,8 @@ if "writer" in parts:
 def page(name, title, body, script):   # what is really there is told in the window's name
     (run / f"{name}.html").write_text(f"<title>{title}</title><body style='font:18px sans-serif;margin:30px'><h1>{title}</h1>{body}<script>{script}</script>"); return [run / "launch", (run / f"{name}.html").as_uri()]
 def named(part, want):
-    def right(): t = next((w["title"] for w in windows() if part in w["title"]), ""); return re.search(want, t) is not None, t
+    def right():   # GNOME hears of a new name a moment later
+        t = lambda: next((w["title"] for w in windows() if part in w["title"]), ""); return soon(lambda: re.search(want, t()), 2) is not None, t()
     return right
 if "week" in parts:   # by dragging only
     a = page("week", "My week", "<div id=w style='display:flex;gap:8px'></div>", """let c={Dentist:0,Choir:1,'Call Kofi':3,Market:4},D=['Monday','Tuesday','Wednesday','Thursday','Friday'],h=null;
