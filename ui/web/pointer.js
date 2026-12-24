@@ -77,6 +77,12 @@
     look: shades(BLACK, 0.14),
     /** @param {string} [hex] none for its own black */
     dye(hex) { Pointer.look = shades(hex || BLACK, 0.14); },
+    /** The colour of its streak: its own, but neither so dark nor so light that it would be lost on a window like it. */
+    streak() {
+      const { body } = Pointer.look, light = 0.299 * body[0] + 0.587 * body[1] + 0.114 * body[2];
+      const grey = light < 80 ? 1 - light / 80 : light > 185 ? 0.6 * ((light - 185) / 70) : 0;
+      return body.map((v, i) => Math.round(mix(v, [165, 171, 186][i], grey)));
+    },
     /** Pixels of the page for one of its units. */
     unit: 24 * UNIT,
     /** As large as the user's own pointer. @param {number} px as GNOME counts it: 24 unless they chose another */
