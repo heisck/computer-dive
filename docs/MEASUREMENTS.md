@@ -421,6 +421,7 @@ Errors are those of Whisper small.en; UTMOS guesses how natural people would fin
 
 With so few words 1% is one or two of them, and "Sent." heard as "scent" is among them. NeuTTS was run through its maker's public page there, the others on the
 machine itself. Speeds from there say nothing: it was shared and busy.
+Chatterbox Nano (MIT), which clones too, held 2.7 GB of memory and had not finished its first sentence after four minutes there, with little of the processor to itself; it was given up and not judged. Pocket TTS did not start there.
 
 **How fast** on the i5-1335U, five fresh processes each, 12 sentences a process, median (lowest to highest). Two others were working on the laptop (load 8 to 13)
 and its cores ran at about 2.0 GHz, not the 4.6 they can.
@@ -434,7 +435,8 @@ and its cores ran at about 2.0 GHz, not the 4.6 they can.
 With the laptop at rest (others 8 to 14%), two runs: first sound 42 and 48 ms, real-time factor 0.095 and 0.100, 0.20 s of CPU, 239 and 252 MB. The maker says
 47 ms, 0.095 and 206 MB on phones, so the speed holds and the memory nearly. Why it varies: the same work costs 0.2 s of CPU at rest and 0.4 to 0.8 s when the
 cores are shared and clocked down. Four threads instead of two gain nothing at rest and take twice the CPU, so two are used.
-A voice is learnt in 2.3 to 4.6 s at rest, 4.8 to 9.1 s busy.
+A voice is learnt in 2.3 to 4.6 s at rest, 4.8 to 9.1 s busy. One made on the laptop from 5.9 s of a LibriSpeech speaker has a likeness of 0.57 over six sentences
+(0.35 for "Sent." alone); two other recordings of that speaker have 0.78 and 0.85.
 
 **In the whole program**, load 7 to 16: "talk to me from now on" switches it on in 4.1 to 7.6 s, a spoken question is answered aloud after 3.2 to 5.7 s, 0.1 to 0.4 s after it was
 written, "stop talking" takes 2.2 to 4.0 s (the AI decides), Esc 13 to 20 ms (3 runs, 30 of 30 checks). An answer that is ready is heard 0.37 to 0.90 s after it is written, 1.1 to 2.5 s if the voice
