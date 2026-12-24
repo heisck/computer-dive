@@ -462,7 +462,13 @@ The echo filter, in simulated rooms, both sides with the same voice; what is tak
 
 The adaptive filter before it had 3 to 5 dB from 0.5 to 1 s, left the user at 1 to 2 dB at 0.7 s and at 6 to 9 at 3 s, and over headphones *added* Dive's voice (28 dB down to 3 to 11).
 The new one takes about 10 % of a core while something plays and 27 % while the user speaks over it; the old one took 3 %. It never makes the sound louder.
-A lone "Stop" said over Dive was lost about every second time, because a pause was decoded once, sometimes 0.03 s too soon; it is now asked again until there is a word: 24 of 24.
+
+**A lone "Stop" over Dive** was lost about every second time, because a pause was decoded once, sometimes 0.03 s too soon; it is now asked again until there is a word. That still left 2 of 12 unheard, for two reasons.
+Of a sound shorter than a second the model often makes nothing unless there is quiet around it, and beside a short word it reads what is left of Dive's own voice, 40 dB lower, as words. On 45 recordings of
+what it was given: "Stop" 17 times, nothing 26, something else 2; with half a second of quiet at both ends 41, 2, 2; with the leftovers taken out too 43, 2, 0. Now both are done (the quiet only if nothing was
+found, the leftovers only beside a lone word); over 12 short commands in 3 voices without Dive 92 of 108 right before, 101 now; of 60 noises 17 were taken for "Uh" or the like before, 18 now.
+The first short sound after a start also took 3.4 to 4.5 s on a busy computer with nothing cached, for the chip was not warmed up for that length; now 1.2 s. After that 6 of 6 at load 12 to 13.
+
 On an overloaded computer the microphone loses pieces of 5 ms and the two recordings slip apart; that is noticed and put right.
 
 ## 21. The user's clicks while Dive has the pointer (2026-12-24, private headless GNOME, 50 clicks a round, load 9 to 26)

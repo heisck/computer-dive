@@ -58,6 +58,17 @@ class Config:
     max_window_s: float = 12.0   # steady noise or music commits nothing; decode cost must still stay bounded
 
 
+def cleared(audio: np.ndarray) -> np.ndarray:
+    """A lone short word without what is far below it for longer than a moment: while the computer plays something, that is what is
+    left of it, and beside a "stop" the model makes words of that instead. Whole sentences are read as they are."""
+    step = SR // 100
+    power = np.square(audio[:len(audio) // step * step]).reshape(-1, step).mean(1)
+    near = np.convolve(power > 10 ** -2.5 * power.max(initial=0), np.ones(21))[10:-10] > 0.5
+    if near.sum() * step < 1.5 * SR:
+        audio[:len(near) * step] *= np.repeat(near, step)
+    return audio
+
+
 class Session:
     def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None, keep=None):
         self.emit, self.vad, self.submit, self.now = emit, vad, submit, now
@@ -195,7 +206,8 @@ class Session:
         if keep > self._base:
             self._audio = self._audio[keep - self._base:]
             self._base = keep
-        return self._audio[start - self._base:].copy()
+        audio = self._audio[start - self._base:].copy()
+        return audio if self.over is None else cleared(audio)
 
     # ------------------------------------------------------------ decoding
     def _silent_for(self) -> float:

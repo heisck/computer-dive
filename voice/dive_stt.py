@@ -122,7 +122,7 @@ class Parakeet:
         self._open()
         self.name = f"{path.stem} on {self.model.backend}"
         self.set_hotwords([])
-        for s in (1, 2, 4, 8):                    # the first run of each length sets up the chip's memory for it
+        for s in (0.5, 1, 2, 4, 8):               # the first run of each length sets up the chip for it; a lone word is short
             self._time(s)
         #: an old graphics chip may be slower than the processor; the best of a few, for other programs may be busy too
         self.quick = min(self._time(4) for _ in range(3)) < 1.2
@@ -134,9 +134,9 @@ class Parakeet:
         on_chip = "cpu" not in self.model.backend.lower()
         self.session = self.model.session(n_threads=min(2, self._threads) if on_chip else self._threads)
 
-    def _time(self, seconds: int) -> float:
+    def _time(self, seconds: float) -> float:
         t = time.perf_counter()
-        self.transcribe(np.random.default_rng(0).standard_normal(SR * seconds).astype(np.float32) * 0.02)
+        self.transcribe(np.random.default_rng(0).standard_normal(int(SR * seconds)).astype(np.float32) * 0.02)
         return time.perf_counter() - t
 
     def set_hotwords(self, words) -> None:

@@ -3,10 +3,13 @@ import queue
 import threading
 import time
 
+import numpy as np
 import pytest
 
 import dive_voice
-from dive_voice import Clock, Mic, Speakers
+from dive_session import SR, Job
+from dive_text import make_word
+from dive_voice import Clock, Engine, Mic, Speakers
 
 
 class Recorder:
@@ -106,3 +109,20 @@ def test_stopping_the_monitor_waits_for_the_follower():
         assert t.is_alive() and speakers._proc is not None
     t.join(1)
     assert speakers._proc is None and not speakers._live
+
+
+def test_a_short_sound_without_a_word_is_read_once_more_with_quiet_around_it():
+    asked = []
+
+    class Stt:
+        def transcribe(self, audio):
+            asked.append(len(audio))
+            return [make_word("Stop", 0.6, 0.9)] if len(audio) > SR else []
+
+    en = Engine.__new__(Engine)
+    en.stt, en.names, en.decode_ms = Stt(), type("N", (), {"fix": lambda self, w: w})(), []
+    word, = en._decode(Job(1, np.zeros(SR // 2, np.float32), 0, SR // 2))
+    assert asked == [SR // 2, SR * 3 // 2] and (round(word.start, 3), round(word.end, 3)) == (0.1, 0.4)
+    asked.clear()
+    en.stt.transcribe = lambda audio: asked.append(len(audio)) or []
+    assert en._decode(Job(1, np.zeros(SR * 4, np.float32), 0, SR * 4)) == [] and asked == [SR * 4]

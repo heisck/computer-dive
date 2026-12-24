@@ -1,7 +1,7 @@
 """The session with a scripted recogniser and an energy VAD: no model needed."""
 import numpy as np
 
-from dive_session import FRAME, SR, Job, Session
+from dive_session import FRAME, SR, Job, Session, cleared
 from dive_text import make_word
 
 BLOCK = 320
@@ -341,3 +341,16 @@ def test_tells_how_far_the_voice_rises_above_what_the_computer_plays():
     s._over = [(i * .032, 6.0 if 20 <= i < 40 else -2.0) for i in range(60)]
     assert s._beyond(0, 2) == 6.0 and s._beyond(1.4, 2) == -2.0, "a word beside ours is still theirs"
     assert s._beyond(3, 4) is None, "nothing plays"
+
+
+def test_what_is_left_of_our_own_sound_is_not_read_beside_a_short_word():
+    rng = np.random.default_rng(1)
+    a = (rng.standard_normal(SR * 2) * 0.002).astype(np.float32)          # what the echo filter leaves
+    a[SR // 2:SR * 3 // 4] += (rng.standard_normal(SR // 4) * 0.2).astype(np.float32)
+    was = a.copy()
+    out = cleared(a)
+    assert np.array_equal(out[SR // 2 - SR // 20:SR * 3 // 4 + SR // 20], was[SR // 2 - SR // 20:SR * 3 // 4 + SR // 20])
+    assert not out[:SR // 3].any() and not out[SR:].any()
+    assert not cleared(np.zeros(700, np.float32)).any()
+    long = np.concatenate([was, was + 0.2, was])
+    assert np.array_equal(cleared(long.copy()), long)

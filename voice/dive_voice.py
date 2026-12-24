@@ -34,6 +34,7 @@ from dive_stt import DEFAULT_THREADS, SileroVad, load  # noqa: E402
 from echo import Echo                                 # noqa: E402
 
 BLOCK = 320                                            # 20 ms
+AROUND = np.zeros(SR // 2, np.float32)
 
 
 def read_wav(path: str) -> np.ndarray:
@@ -281,7 +282,12 @@ class Engine:
     def _decode(self, job):
         t = time.perf_counter()
         try:
-            words = self.names.fix(self.stt.transcribe(job.audio))
+            words = self.stt.transcribe(job.audio)
+            if not words and len(job.audio) < 3 * SR:       # of a lone short word the model often makes nothing without quiet around it
+                words = self.stt.transcribe(np.concatenate([AROUND, job.audio, AROUND]))
+                for w in words:
+                    w.start, w.end = w.start - len(AROUND) / SR, w.end - len(AROUND) / SR
+            words = self.names.fix(words)
         except Exception as exc:                        # noqa: BLE001  (one bad decode must not stop the mic)
             self.events.put(("error", f"decode failed: {exc}", None))
             words = []
