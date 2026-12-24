@@ -664,8 +664,8 @@ Seconds for the whole job, each run (✗ wrong):
 **Turning thinking off.** CLI 2.1.357 ignores `--thinking disabled` and `MAX_THINKING_TOKENS=0` for these models; it still sends `adaptive` (seen with a local server in place of the API). `CLAUDE_CODE_EXTRA_BODY='{"thinking":{"type":"disabled"}}'` does work
 for Haiku 5.5 and `between_tools` for Sonnet 5.5; the service then counted 0 thinking tokens in all of these turns. Sonnet 5.6 refuses `disabled` with an error.
 
-**A bug of ours seen on the way:** `type('Hours', '4')` in a number field in Chrome made 44 of it in 3 of the first 4 runs, whatever the model, and Dive reported "Hours is at 4". Probably Chrome takes the value but tells so late, so it is typed a second time
-(`set_number` in `a11y.rs`, then `write` in `app.rs`). `hall` accepts 44 until that is mended.
+**Two bugs of ours seen on the way, corrected since** (`tests/unasked.py`): `type('Hours', '4')` in a number field in Chrome made 44 of it in 3 of the first 4 runs, whatever the model: Chrome said yes to the value and took it a moment
+later, by when it was typed a second time. And a date it can't take is now an error that says how to write it. The three wrong `form`s of Haiku were that.
 
 Not run: drawing, flag, files, terminal, code, slides and the real sites. Two sessions did not come up on the busy laptop ("no frame captured") and were run again.
 
