@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Host timings and memory inside the private desktop.
 
-  scripts/headless.sh python3 ui/tests/measure.py [--no-extension]
+  scripts/headless.sh python3 ui/tests/measure.py [--no-extension] [--cpu]      (--cpu: only what the bead takes)
 
 "message → pixel" is from writing the core's socket to the first recorded frame showing the change, so it includes the
 screen recording's own delay (an upper bound). The virtual monitor runs at 60 Hz: one frame is 16.7 ms.
@@ -65,6 +65,54 @@ def usage(pid):
     return pss / 1024, private / 1024, cpu, parts
 
 
+def bead_cpu(d, core, host, gnome_shell):
+    """What the host and the compositor take with the bead at rest, at work and with a voice."""
+    def of_shell():
+        with open(f"/proc/{gnome_shell}/stat") as f:  # it alone, not the programs it has started
+            fields = f.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    def cpu_over(seconds, during=lambda: None, every=0.05):
+        cpu, shell, end = usage(host.pid)[2], of_shell(), time.monotonic() + seconds
+        while time.monotonic() < end:
+            during()
+            d.pump(every)
+        return (usage(host.pid)[2] - cpu) / seconds * 100, (of_shell() - shell) / seconds * 100
+
+    stamps = []
+    watch = lambda frame: stamps.append(frame[0])
+    core.send("state", mode="idle")
+    d.pump(6)
+    d.watchers.append(watch)
+    idle = cpu_over(8, every=0.5)
+    d.watchers.remove(watch)
+    print(f"CPU idle (bead at rest, over 8 s): {idle[0]:.1f} % of one core (gnome-shell {idle[1]:.1f} %); screen frames: {len(stamps)}")
+    for name, mode, during in (("'Working'", "acting", lambda: None), ("the voice ripple", "listening", lambda: core.send("level", v=0.3 + 0.5 * random.random()))):
+        core.send("state", mode=mode)
+        d.pump(1)
+        stamps.clear()
+        d.watchers.append(watch)
+        used = cpu_over(5, during, every=0.005 if mode == "acting" else 0.05)
+        d.watchers.remove(watch)
+        print(f"CPU while {name}: {used[0]:.1f} % of one core (gnome-shell {used[1]:.1f} %); frame interval:", quantiles([(b - a) * 1000 for a, b in zip(stamps, stamps[1:])]))
+
+
+def shell_pid():
+    """The private desktop's own gnome-shell."""
+    mine = os.environ["XDG_RUNTIME_DIR"].encode()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "gnome-shell":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                if b"XDG_RUNTIME_DIR=" + mine in f.read():
+                    return int(pid)
+        except OSError:
+            pass
+    return 0
+
+
 def main():
     if not EXTENSION:
         subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", "[]"], check=True)
@@ -94,6 +142,9 @@ def main():
         d.pump(1.0)
         pss, private, _, parts = usage(host.pid)
         print(f"memory after start: PSS {pss:.0f} MB, private {private:.0f} MB  [{', '.join(parts)}]")
+        if "--cpu" in sys.argv:
+            bead_cpu(d, core, host, shell_pid())
+            return
 
         def latency(send, x, y):
             before = d.pixel(x, y)

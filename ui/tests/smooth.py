@@ -3,6 +3,8 @@
 
   SCALE=1.25 SIZE=1920x1080 scripts/headless.sh python3 ui/tests/smooth.py [rest working listening flying clicking writing] [--json FILE]
 
+--video puts a moving picture behind everything: what it costs while something moves under the bead, whose frames then count too.
+
 Counts the pictures the compositor really puts out in which the cursor or the bead has changed, so a frame the page drew but nobody
 saw doesn't count. The private screen runs at 60 Hz, so 60 is the most there can be.
 """
@@ -89,7 +91,10 @@ def main():
     d.pump(0.5)
     _, width, height, _ = d.frame
     dense = width / 1536 if width == 1920 else 1  # 125%
-    core, host, out = FakeCore(), None, {}
+    core, host, out, behind = FakeCore(), None, {}, None
+    if "--video" in sys.argv:
+        behind = subprocess.Popen([sys.executable, os.path.join(HERE, "backdrop.py"), "--video", "--bare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d.pump(2.0)
     try:
         host = core.start_host("--exit-with-core", "--measure", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         assert host.stdout.readline().startswith("ready")
@@ -187,6 +192,8 @@ def main():
             if not wanted or part.__name__ in wanted:
                 part()
     finally:
+        if behind:
+            behind.terminate()
         core.close()
         if host:
             try:
