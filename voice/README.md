@@ -23,7 +23,8 @@ machine compiles the runtime for about a minute), and again after each reconnect
 
 ## What the messages mean here
 
-- `partial` goes out after every decode. `stable` is a prefix of `text` that never changes. Neither carries the
+- `partial` goes out after every decode. `stable` is the prefix of `text` that two decodes agree on; what of it was sent as a
+  clause is put right, if need be, by `whole` on the final clause. Neither carries the
   punctuation the model guesses; it is used only to split.
 - `clause.end_ms` is on the utterance's own clock (0 = speech onset, as `audio_ms`). `lag_ms` is measured from the
   model's word end, or the VAD's end of voice for a final clause; model word ends run early, so it is not the same as
