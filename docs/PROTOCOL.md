@@ -89,15 +89,25 @@ One JSON line each; every answer ends with `{"t":"end"}` except `watch`.
 `{"t":"pointed"}` what the user's mouse is on and what they have selected, as a request would carry it ·
 Anything else is answered with what is wrong.
 `{"t":"watch"}` streams everything that happens: `heard` (`text`, `as`: You/Stop/Room/More, `ms`; `sure`: the second look at a whole sentence before a job is given up), `halted`, `ignored`, `instant` (done
-without the model), `dropped` (halted before it began), `turn` (`acts`, `reply`, `first_act_ms`, `done_ms`, `halted`, `error`),
+without the model), `dropped` (halted before it began), `turn` (`acts`, `reply`, `given_ms` when the model was given the request, `first_act_ms`, `done_ms`, `halted`, `error`),
 `listener` (`error`: nobody is listening for "stop").
+
+## How a screen is told
+First what it is (window or page, address, tabs, how far it is scrolled, `[still loading]`), then a line for each thing, in the order the app has them:
+`# heading`, `- words`, `d12 button "Save" (disabled)`, `d13 textbox "To" = "Ama" (focused)`. What stands side by side or in one row is joined by ` | `, `[Name]` heads
+a group whose lines are indented under it, a dialog comes first and the rest after `(behind that:)`, rows with nothing in them take one line together
+(`- 5 to 26 (empty)`), and drawings are told with their place (`(canvas [20,215,562,562])`). `core/src/scene.rs` puts it together, both for what
+`a11y.rs` reads of the user's browser and apps and for what `agent.js` reads of our own browser. A program (`see`) gets each thing on a line of its own.
+After the first look only what changed is told: `+` lines, and `gone d12 button`.
 
 ## Engines (`core/src/engine/`)
 An engine gets user messages (also while a turn runs), an interrupt and a clear, and reports in Claude Code's stream-json:
 `system/init`, `stream_event` (`message_start` with `usage`, `content_block_start`/`delta`/`stop`) and `result`. Claude
 passes through; Codex (`app-server`), Antigravity (`agy acp`) and OpenAI-compatible servers are translated. Claude and
 Antigravity reach the tool through `dive mcp`; Codex and servers have it run inside the core. `Cmd::Seen` is a message with a picture of the
-screen; only Claude gets one with each request. The functions of `go` are explained in the system prompt, because Claude Code cuts a tool's own
+screen; only Claude gets one with each request: a WebP at half the screen's width beside the text, or a whole one where much of the window is drawn (a map, a
+canvas, a film), a field with the keyboard says nothing of what is in it, or getting ready took long. Once nobody is waiting and a conversation has more than
+30,000 tokens, `Cmd::Clear` empties it (its whole length, pictures included, is uploaded with every request), and the next request says what went before. The functions of `go` are explained in the system prompt, because Claude Code cuts a tool's own
 description off after 4096 characters. When a program has ended the turn itself
 (`Spec::over`), the engine stops there: Claude Code through a `PostToolUse` hook it asks the core about, servers by leaving their loop.
 

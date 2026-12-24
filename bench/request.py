@@ -2,7 +2,7 @@
 """What each part of a real request costs until the first action: the whole of what the live program sends, and the same with parts taken away.
 bench/request.py SCREENS ROUNDS ARM [ARM ...]     SCREENS: a folder written by describe.py. Uses the AI subscription: one request a run, ended after its first program.
 ARM: live, or live with changes, as `live-picture-known` or `bare+picture`; parts: nudge (a last line that asks for the program at once) picture known extras (KIT, habits, wishes, fonts) piece (a sentence still being said) history (one long conversation).
-`@model:effort`, `=N` (JPEG quality N; 100 + N: WebP; 200 + N: WebP at half the size) and `%file` (other instructions, a copy of prompt.rs) may follow. All arms run side by side, but only one uploads at a time."""
+`@model:effort`, `=N` (JPEG quality N; 100 + N: WebP; 200 + N: WebP at half the size) `~folder` (screens described by another version) and `%file` (other instructions, a copy of prompt.rs) may follow. All arms run side by side, but only one uploads at a time."""
 import base64, io, json, os, pathlib, re, statistics, subprocess, sys, tempfile, threading, time
 repo = pathlib.Path(__file__).resolve().parent.parent
 shots, rounds, arms = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
@@ -22,7 +22,7 @@ KNOWN = ["search_on_site(site, words) – opens the site's results for the words
     "- shops: the basket count at the top changes once a thing is in it; no page is loaded", "- file dialogs: a full path typed into the name field goes straight there"]
 ASKS = {"mail": ["Write to Nadia that Friday lunch works for me", "okay can you start a new mail to Andrew Park and tell him that the"], "shop": ["Open the book about the Himalayas and put it in the basket", "go to the travel books and open the"], "news": ["Open the first story in a new tab and tell me what it says", "scroll down a bit and open the comments of the"],
     "form": ["Put my name Kofi in the first field, pick two in the dropdown and submit it", "in the text input write hello and then in the"], "wiki": ["How many people live there?", "okay so now search for Kumasi and then"], "states": ["Set delivery to by post and turn turbo on", "make the speed one fifty and the country"]}
-def content(ask, screen, parts, quality):
+def content(ask, screen, parts, quality, shots):
     t = ask + (" …" if "piece" in parts else "")
     if "known" in parts: t += "\n\n<known>\n" + "\n".join(KNOWN) + "\n</known>"
     t += f"\n\n<screen>\n{(shots / f'chrome-{screen}.txt').read_text().split(chr(10), 1)[1].strip()}\n</screen>"
@@ -50,10 +50,10 @@ fonts = sorted({l.split(",")[0].strip() for l in subprocess.run(["fc-list", ":la
 line = threading.Lock()
 class Arm:
     def __init__(s, spec):
-        s.spec = spec; m = re.fullmatch(r"(live|bare)([^@=%]*)(?:@([^=%]+))?(?:=(\d+))?(?:%(.+))?", spec); s.quality = int(m[4] or 0)
+        s.spec = spec; m = re.fullmatch(r"(live|bare)([^@=%~]*)(?:@([^=%~]+))?(?:=(\d+))?(?:~([^%]+))?(?:%(.+))?", spec); s.shots = pathlib.Path(m[5] or shots); s.quality = int(m[4] or 0)
         s.parts = {"picture", "known", "extras", "piece"} if m[1] == "live" else set()
         for sign, p in re.findall(r"([+-])(\w+)", m[2]): assert p in PARTS, p; (s.parts.add if sign == "+" else s.parts.discard)(p)
-        model, effort = (m[3] or "claude-sonnet-5-6:low").split(":"); SYSTEM, GO = consts(m[5] or repo / "core/src/prompt.rs"); p = SYSTEM
+        model, effort = (m[3] or "claude-sonnet-5-6:low").split(":"); SYSTEM, GO = consts(m[6] or repo / "core/src/prompt.rs"); p = SYSTEM
         if "extras" in s.parts: p += "\n\n" + (repo / "ui/KIT.md").read_text() + "\n\nWhat your own record has taught you about how to work:\n" + "\n".join("- " + h for h in HABITS) + "\n\nWhat they have told you about how they want things, which holds unless they say otherwise:\n" + "\n".join("- " + w for w in WISHES)
         p += "\n\nWhat `go` does: " + GO
         if "extras" in s.parts: p += f"\n\nFonts on this computer (any other shows as a plain one, unless the page brings it): {', '.join(fonts)}."
@@ -88,11 +88,13 @@ class Arm:
     def go(s):
         s.ask("Starting up. Reply with just `-`.")
         for n in range(rounds):
-            name = list(ASKS)[n % len(ASKS)]; c, size = content(ASKS[name]["piece" in s.parts], name, s.parts, s.quality)
+            name = list(ASKS)[n % len(ASKS)]; c, size = content(ASKS[name]["piece" in s.parts], name, s.parts, s.quality, s.shots)
             if "history" not in s.parts: s.clear()
             m = s.ask(c); m["jpg"] = size // 1000; s.out.append(m)
             if os.environ.get("SHOW"): print(f"{s.spec} | {name} | { {k: v for k, v in m.items() if k != 'code'} } {m['code'][:int(os.environ['SHOW'])]}", flush=True)
         s.p.kill()
+for d in {re.search(r"~([^%]+)", a)[1] if "~" in a else str(shots) for a in arms}:  # before anything is sent
+    if gone := [f"chrome-{k}{e}" for k in ASKS for e in (".txt", ".jpg") if not (pathlib.Path(d) / f"chrome-{k}{e}").exists()]: sys.exit(f"{d} has no {', '.join(gone)}")
 all = [Arm(a) for a in arms]; ts = [threading.Thread(target=a.go) for a in all]; [t.start() for t in ts]; [t.join() for t in ts]
 mid = lambda x: round(statistics.median(x)) if x else 0
 print(f"{'':34} acts: middle (quarter to three quarters) | begins | thought in, for | sent KB | tokens read / new")
