@@ -50,8 +50,8 @@ class Config:
     max_utt_s: float = 120.0
     late_s: float = 0.5          # a pause noticed only afterwards ends the utterance from this length on
     wordless_s: float = 1.2      # so long without a word also does, though something still sounds like a voice
-    behind_db: float = 12.0      # words this much quieter than the rest are of someone behind who speaks: a television, another room
-    behind_s: float = 1.0        # nothing but them for so long is a pause; one's own words get that quiet for up to 0.7 s
+    behind_db: float = 12.0      # a voice this much quieter than the rest is of someone behind who speaks: a television, another room
+    behind_s: float = 1.0        # nothing but it for so long is a pause; one's own words get that quiet for up to 0.7 s
     behind_all_db: float = 8.0   # and a whole utterance this much quieter than the one before or after is of someone behind
     beside_s: float = 2.0        # if it follows this closely: after a silence a quiet voice is the same person, now quieter
     recent_s: float = 30.0       # so long after somebody spoke they are who the quieter voices that follow are compared with
@@ -234,7 +234,6 @@ class Session:
         if not self.active or job.utt != self.utt:
             self._maybe_decode()
             return
-        words = self._in_front(words, job.audio)
         off = job.start / SR
         for w in words:
             w.start += off
@@ -253,23 +252,6 @@ class Session:
         self._trim(job.end)
         self._maybe_finish()
         self._maybe_decode()
-
-    def _in_front(self, words: list[Word], audio: np.ndarray) -> list[Word]:
-        """`words` without those of somebody behind the one who speaks: three or more at either end, all much quieter than the rest."""
-        if len(words) < 4:
-            return words
-        power = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
-        n = SR // 10
-        tenth = 10 * np.log10(np.maximum(power[n:] - power[:-n], 0.0) / n + 1e-9)     # of the tenth of a second from each sample on
-        db = [float(tenth[min(a, len(tenth) - 1):max(b, a + 1)].max()) for a, b in
-              ((max(0, int((w.start - 0.05) * SR)), int((w.end - 0.05) * SR)) for w in words)]
-        least = sorted(db)[-1 - len(db) // 4] - self.cfg.behind_db
-        first, last = 0, len(words)
-        while db[first] < least:
-            first += 1
-        while db[last - 1] < least:
-            last -= 1
-        return words[first if first > 2 else 0:last if len(words) - last > 2 else len(words)]
 
     def _timed(self, took: float, seconds: float) -> None:
         """Fits the context to what this machine can do now: a late clause does as much harm as a wrong one."""
