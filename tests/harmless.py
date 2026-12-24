@@ -34,7 +34,8 @@ threading.Thread(target=away).start(); r = go(f"click('{field}'); key('ctrl+End'
 threading.Thread(target=lambda: (time.sleep(.25), away())).start(); go("open('list.txt'); drag(['620,380','760,380','620,400','760,400','620,420','760,420','620,440','760,440','620,460','760,460']); key('ctrl+End'); type('', ' six'); key('ctrl+s'); wait(500)")
 note = c.ask({"t": "go", "code": "open('Notes to self')"})[0]["r"]; check("nor does what comes after a drag", f.read_text().split()[-1] == "six" and "six" not in note, repr(f.read_text()), note[-300:])
 # Typed after another window came up unasked: the model is told how to take back just that. After it went there on purpose, it isn't.
-r = go("open('list.txt'); key('alt+tab'); wait(400); type('', 'zz')"); check("words that may have gone astray come with the way to take them back", "ctrl+z" in said(r), said(r))
+go("window('right', 'Notes to self'); window('left', 'list.txt'); open('list.txt'); wait(500)"); w = title("Notes to self")
+r = go(f"click('{w['x'] + w['w'] // 2},{w['y'] + w['h'] // 2}'); wait(400); type('', 'zz')"); check("words that may have gone astray come with the way to take them back", "ctrl+z" in said(r), said(r))
 r = go("open('Notes to self'); wait(300); type('', 'yy')"); check("not those typed where it went on purpose", "ctrl+z" not in said(r) and "typed" in said(r), said(r))
 p.kill(); n = start("nautilus", "--new-window", docs); title("Documents"); time.sleep(2.5); r = c.look()["r"]; cell = next((l for l in r.split("\n") if "a-file" in l), ""); id = re.search(r"\bd\d+\b", cell)
 r = go(f"click('{id[0]}'); key('F2'); wait(600); type('', 'renamed'); key('Return'); wait(700)") if id else "no such file seen: " + r; check("a click on a file picks it", (docs / "renamed.txt").exists() or (docs / "renamed").exists(), said(r), [x.name for x in docs.iterdir()])
