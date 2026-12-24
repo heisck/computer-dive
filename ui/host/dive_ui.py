@@ -224,7 +224,7 @@ def colours(asked):
 class Streak(Sprite):
     """What the cursor leaves behind when it is fast: one ribbon along the way it took, faded at its sides and towards its end.
     Its window is as large as the flight, from its beginning to its end, so it is drawn in short pieces: nearly all of it is empty."""
-    PIECE = 4  # points of the way
+    PIECE = 6  # points of the way
 
     def __init__(self, window):
         super().__init__(window)
@@ -253,7 +253,7 @@ class Streak(Sprite):
             dx, dy = after[0] - before[0], after[1] - before[1]
             far = math.hypot(dx, dy) or 1
             sides.append((x - dy / far * half, y + dx / far * half, x + dy / far * half, y - dx / far * half))
-        self.lay([self.piece(points[i:i + self.PIECE + 1], sides[i:i + self.PIECE + 1], color) for i in range(0, len(points) - 1, self.PIECE)])
+        self.lay([self.piece(points, sides, color, i, min(i + self.PIECE, len(points) - 1)) for i in range(0, len(points) - 1, self.PIECE)])
 
     def lay(self, pieces):
         context = cairo.Context(self.sheet)
@@ -261,19 +261,23 @@ class Streak(Sprite):
         for box in self.drawn:
             context.rectangle(*box)
         context.fill()
-        context.set_operator(cairo.OPERATOR_OVER)
-        for ribbon, box in pieces:
+        # Every pixel belongs to one piece only: where two both drew, a dot would show.
+        context.set_operator(cairo.OPERATOR_SOURCE)
+        context.set_antialias(cairo.ANTIALIAS_NONE)
+        for ribbon, edge, _box in pieces:
             context.set_source(ribbon)
-            context.rectangle(*box)
+            for point in edge:
+                context.line_to(*point)
             context.fill()
-        new = [box for _ribbon, box in pieces]
+        new = [box for *_, box in pieces]
         self.touched, self.drawn = [box for box in self.drawn if box not in new] + new, new
         self.paint(Gdk.cairo_create(self.gdk))
 
     @staticmethod
-    def piece(points, sides, color):
+    def piece(points, sides, color, start, end):
+        """The ribbon from one point to another, the outline of that, and the box it is in."""
         ribbon = cairo.MeshPattern()
-        for i in range(len(points) - 1):
+        for i in range(max(0, start - 1), min(end + 1, len(points) - 1)):  # a little of its neighbours, so there is no seam
             for side in (0, 2):
                 ribbon.begin_patch()
                 ribbon.move_to(*points[i][:2])
@@ -282,9 +286,9 @@ class Streak(Sprite):
                 for corner, much in enumerate((points[i][3], points[i + 1][3], 0, 0)):
                     ribbon.set_corner_color_rgba(corner, *color, much)
                 ribbon.end_patch()
-        xs, ys = [v for side in sides for v in side[::2]], [v for side in sides for v in side[1::2]]
-        x, y = math.floor(min(xs)), math.floor(min(ys))
-        return ribbon, (x, y, math.ceil(max(xs)) - x, math.ceil(max(ys)) - y)
+        edge = [side[:2] for side in sides[start:end + 1]] + [side[2:] for side in reversed(sides[start:end + 1])]
+        x, y = (math.floor(min(p[i] for p in edge)) for i in (0, 1))
+        return ribbon, edge, (x, y, math.ceil(max(p[0] for p in edge)) - x, math.ceil(max(p[1] for p in edge)) - y)
 
     def paint(self, context):
         context.set_operator(cairo.OPERATOR_SOURCE)
