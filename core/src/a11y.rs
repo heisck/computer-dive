@@ -283,14 +283,14 @@ impl Desktop {
     /// Puts a slider or number field at `v`.
     pub async fn set_number(&self, n: &Node, v: f64) -> bool {
         let body = ("org.a11y.atspi.Value", "CurrentValue", zbus::Variant::from(v));
-        self.ask(&n.at, "org.freedesktop.DBus.Properties", "Set", &body, 400).await.is_ok() && self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0))
+        self.ask(&n.at, "org.freedesktop.DBus.Properties", "Set", &body, 400).await.is_ok() && self.comes_to(n, v, 150).await
     }
 
-    /// Whether a number field gets to `v` shortly.
-    pub async fn comes_to(&self, n: &Node, v: f64) -> bool {
-        let end = Instant::now() + Duration::from_millis(500);
+    /// Whether a number field gets to `v` within so many ms: a browser says yes first and does it after.
+    pub async fn comes_to(&self, n: &Node, v: f64, ms: u64) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
         loop {
-            if self.number(&n.at, "CurrentValue").await == Some(v) {
+            if self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0)) {
                 return true;
             }
             if Instant::now() > end {

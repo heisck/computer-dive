@@ -2023,12 +2023,18 @@ impl App {
                     if !a.set_number(n, v).await {
                         // Browsers let only the keyboard in.
                         a.focus(n).await;
+                        if n.role == "spinner" {
+                            d.key("ctrl+a").await?;
+                        }
                         self.write(d, text.trim(), false).await?;
-                        if !a.comes_to(n, v).await {
+                        if !a.comes_to(n, v, 500).await {
                             bail!("\"{field}\" did not take {v}; it is at {}", n.value);
                         }
                     }
                     return Ok(format!("\"{field}\" is at {v}"));
+                }
+                if n.role == "spinner" && matching::date(text).is_none() && a.date_parts(n).is_some() {
+                    bail!("\"{field}\" is part of a date and can't take \"{text}\"; give all of it like 2027-01-31, or the number for this part");
                 }
                 // A date in one go, into its day, month and year in the order they stand in.
                 if n.role == "spinner" && let Some(date) = matching::date(text) && let Some(parts) = a.date_parts(n) {
@@ -2037,7 +2043,7 @@ impl App {
                         for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
                             self.write(d, &c.to_string(), false).await?;
                         }
-                        if !a.comes_to(p, date[*i].into()).await {
+                        if !a.comes_to(p, date[*i].into(), 500).await {
                             bail!("\"{}\" did not take {}", p.name, date[*i]);
                         }
                     }

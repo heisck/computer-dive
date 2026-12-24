@@ -28,8 +28,11 @@ for asked, want in (("sales.ods", "sales.ods"), ("Weaving - Wikipedia", "Weaving
 r = c.ask({"t": "go", "code": "open('letter.txt')"})[0]["r"]; check("a file that isn't open is not taken for a website", "FAILED" in r and len(windows()) == 5, r[:200])
 for m in more: m.kill()
 # A date in one go, in the user's own browser.
-(run / "date.html").write_text("<title>when</title><label>Arrival <input id=a type=date></label><p><label>Leaving <input id=b type=date></label><script>oninput=()=>document.title='when '+a.value+' '+b.value</script>")
+(run / "date.html").write_text("<title>when</title><label>Arrival <input id=a type=date></label><p><label>Leaving <input id=b type=date></label><p><label>Hours <input id=h type=number value=1></label><script>oninput=()=>document.title='when '+a.value+' '+b.value+' '+h.value+'.'</script>")
 subprocess.run([run / "launch", (run / "date.html").as_uri()], capture_output=True, timeout=20); assert soon(lambda: any("when" in w["title"] for w in windows())), windows(); time.sleep(1); go("the page with the dates", "tab('when')", "when")
-go("dates", "type('Arrival', '2027-03-14'); type('Leaving', '2027-11-02')", "when 2027-03-14 2027-11-02", 800); go("back to the tabs from before", "tab('close', 'when'); tab('board')", "board 1")
+go("dates", "type('Arrival', '2027-03-14'); type('Leaving', '2027-11-02')", "when 2027-03-14 2027-11-02", 800)
+for n in (4, 12, 4, 30, 7): go(f"a number field gets {n}", f"type('Hours', '{n}')", f"when 2027-03-14 2027-11-02 {n}.", 800)
+r = c.ask({"t": "go", "code": "type('Arrival', '03/14/2027')"})[0]["r"]; check("a date written so that it isn't clear is not said to be in", "like 2027-01-31" in r and "2027-03-14" in front()["title"], r[:300])
+go("back to the tabs from before", "tab('close', 'when'); tab('board')", "board 1")
 n = c.look()["r"].split("\n")[0]; check("nothing was opened twice", "of 2" in n, n)
 p.kill(); q.kill(); c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
