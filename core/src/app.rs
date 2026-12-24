@@ -186,6 +186,34 @@ fn reading(text: &str) -> Duration {
     Duration::from_millis((1200 + 280 * text.split_whitespace().count() as u64).clamp(2000, 15_000))
 }
 
+/// The colours the model asked for of our own look, as the UI takes them: `#rrggbb`, or empty for a part's own.
+pub fn dyed(asked: &Value) -> Result<Value> {
+    const NAMES: [(&str, &str); 20] = [
+        ("red", "#e5484d"), ("orange", "#f76b15"), ("yellow", "#f5b400"), ("green", "#18a058"), ("blue", "#224eff"), ("purple", "#8250df"), ("violet", "#8250df"),
+        ("pink", "#e93d82"), ("black", "#141519"), ("white", "#ffffff"), ("gray", "#7b808c"), ("grey", "#7b808c"), ("brown", "#8a5a35"), ("gold", "#d4a017"),
+        ("silver", "#b8bcc6"), ("teal", "#0f9a94"), ("turquoise", "#1fc4b8"), ("cyan", "#12b5e0"), ("magenta", "#d926c9"), ("navy", "#1c2f73"),
+    ];
+    let mut out = json!({"t": "colors"});
+    for (part, want) in asked.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        if !["orb", "liquid", "cursor"].contains(&part.as_str()) {
+            bail!("colors() has orb, liquid and cursor, no {part}");
+        }
+        let word = want.as_str().unwrap_or_default().trim().to_lowercase();
+        out[part] = match NAMES.iter().find(|n| n.0 == word) {
+            _ if word == "default" => "".into(),
+            Some((_, hex)) => (*hex).into(),
+            None => match crate::reflex::colour(&word).filter(|_| word.starts_with('#')) {
+                Some([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}").into(),
+                None => bail!("{want} is no color known here: give it as '#rrggbb', or 'default'"),
+            },
+        };
+    }
+    if out.as_object().is_none_or(|o| o.len() == 1) {
+        bail!("colors() needs at least one of orb, liquid and cursor, or 'default'");
+    }
+    Ok(out)
+}
+
 /// What the page needs to know of the look the model asked for, but for the size.
 fn dress(v: &mut Value, look: &Value) {
     for k in ["color", "font"] {
@@ -3221,6 +3249,15 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_colours_are_checked_before_they_are_used() {
+        assert_eq!(dyed(&json!({"cursor": "Red", "orb": "#0F8", "liquid": null})).unwrap(), json!({"t": "colors", "cursor": "#e5484d", "orb": "#00ff88"}));
+        assert_eq!(dyed(&json!({"liquid": "default"})).unwrap(), json!({"t": "colors", "liquid": ""}));
+        for wrong in [json!({"cursor": "url(x)"}), json!({"cursor": "beef00"}), json!({"cursor": "#+12345"}), json!({"cursor": 3}), json!({"tail": "red"}), json!({})] {
+            assert!(dyed(&wrong).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn a_line_goes_through_every_place() {

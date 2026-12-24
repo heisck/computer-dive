@@ -1466,6 +1466,10 @@ impl Brain {
                 how.as_str().into_iter().for_each(|h| self.note(h.into()));
                 how
             }
+            "colors" => {
+                self.app.show(crate::app::dyed(&a)?);
+                Value::Null
+            }
             "voice" => self.app.speech.voice(a["name"].as_str().unwrap_or_default()).await?,
             "clone" => self.app.speech.open().await?,
             "sleep" => {

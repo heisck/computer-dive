@@ -56,6 +56,7 @@ filter takes it out of the microphone like a video's.
 | `say_move` | `at`, `plain`, `dark` — the answer on screen moves there, because something came up under it |
 | `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
 | `sounds` | `on` — the sound as it drops down at the start, the only one it makes; remembered |
+| `colors` | `orb`?, `liquid`?, `cursor`? — `#rrggbb`, or empty for its own colour: the bead's glass, what moves in it, the cursor (with its rings and its streak). A part that isn't named stays as it is; remembered |
 | `state` | `mode`: `idle`\|`listening`\|`thinking`\|`acting` |
 | `goal` | `text` — two or three words under the bead for what a longer job is after; empty takes them away. While the model thinks for long it says so there |
 | `level` | `v` — moves the ripple while the mode is `listening` |

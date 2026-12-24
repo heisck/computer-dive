@@ -11,7 +11,7 @@ What moves all the time (the cursor, a click's rings, the bead at work) comes fr
 small windows of its own (Sprite): through a page's window, each frame costs a copy of all of it to the GPU and back.
 
 The bead can be dragged to the top or bottom of the screen, left, centre or right; that and whether it makes its one sound,
-at the start, are kept in $XDG_CONFIG_HOME/computer-dive/ui.json.
+at the start, and the colours the user wants are kept in $XDG_CONFIG_HOME/computer-dive/ui.json.
 
 Env: DIVE_SOCK, DIVE_TOKEN (see docs/PROTOCOL.md). Options: --exit-with-core, --measure.
 """
@@ -33,6 +33,7 @@ os.environ.pop("WEBKIT_DISABLE_DMABUF_RENDERER", None)
 import base64
 import ctypes
 import json
+import re
 import signal
 import subprocess
 
@@ -214,8 +215,13 @@ class Sprite:
             self.paint(Gdk.cairo_create(self.gdk))
 
 
+def colours(asked):
+    """Those of `asked` that can be used: a part of ours, and its colour as #rrggbb."""
+    return {part: asked[part] for part in ("orb", "liquid", "cursor") if re.fullmatch("#[0-9a-f]{6}", str(asked.get(part)))}
+
+
 def load_prefs():
-    prefs = {"v": "top", "h": "center", "hello": True}
+    prefs = {"v": "top", "h": "center", "hello": True, "colors": {}}
     try:
         with open(PREFS) as file:
             saved = json.load(file)
@@ -223,6 +229,7 @@ def load_prefs():
         if "minimised" not in saved:
             prefs.update({k: saved[k] for k, ok in (("v", ("top", "bottom")), ("h", ("left", "center", "right")),
                                                     ("hello", (True, False))) if saved.get(k) in ok})
+            prefs["colors"] = colours(saved.get("colors") or {})
     except FileNotFoundError:
         pass
     except (OSError, ValueError, AttributeError, TypeError) as error:
@@ -552,6 +559,11 @@ class App:
                 elif kind == "sounds":
                     self.prefs["hello"] = bool(message.get("on"))
                     save_prefs(self.prefs)
+                elif kind == "colors":  # a part that isn't named stays as it is; an empty one goes back to its own colour
+                    self.prefs["colors"] = colours({**self.prefs["colors"], **message})
+                    save_prefs(self.prefs)
+                    for name in ("panel", "answer"):
+                        self.pages[name].post([{"t": "host", "colors": self.prefs["colors"]}])
             except (TypeError, ValueError, OverflowError) as error:  # raised from here, it would end the watch on the core's socket
                 log("bad", kind, "message from the core:", error)
                 continue
@@ -599,7 +611,7 @@ class App:
             page.ready = True
             _, x, y = page.window.get_window().get_origin()
             greeting = [{"t": "host", "origin": [round(x / self.scale), round(y / self.scale)], "measure": self.measure,
-                         "connected": self.connected, "dark": self.dark,
+                         "connected": self.connected, "dark": self.dark, "colors": self.prefs["colors"],
                          "anchor": {"v": self.prefs["v"], "h": self.prefs["h"]}}, self.measures()]
             queued, page.queue = page.queue, []
             page.post(greeting + queued)

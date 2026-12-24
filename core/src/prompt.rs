@@ -90,6 +90,7 @@ key('ctrl+l', times), hover(on), drag(on, to), or drag([place, place, …]) for 
 tab('new' | words of its title), tab('close', words | 'all' | 'others')\n\
 window(op, app) – minimize maximize restore close fullscreen center left right top bottom top-left … larger smaller raise next-workspace `move:x,y,w,h`\n\
 system(op, to) – wifi bluetooth dark_mode do_not_disturb night_light airplane_mode volume brightness settings lock; bead (your icon: 'top right'), sounds (the one you make when you start); without `to`, wifi and bluetooth list what is there\n\
+colors({orb, liquid, cursor}) – how you look, kept for good: your icon's glass, what moves in it, your cursor; a name, '#rrggbb' or 'default', and only what is named changes; colors('default') – all as it was\n\
 media(op, to) – the page's video or audio: play pause seek ('1:20', '+10', '50%') most_replayed rate volume mute unmute\n\
 see(words, {window, all}) → [{id, role, name, value, state, to}] on the screen now, or `all` over the whole page, links with where they lead `to`; read(about) → text from anywhere on the page or app\n\
 run(shell command) → its output, throws if it fails\n\

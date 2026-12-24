@@ -611,6 +611,30 @@ await test('bead: the cursor in it is centred by its weight, and never turns blu
     assert.deepEqual(melting, [0, 0, 0, 0, 0]);
   }
 });
+await test('bead and cursor: each part takes the colour it is given, and its own again', async () => {
+  const count = () => panel.evaluate(() => {
+    const seen = (mode) => {
+      const o = new (/** @type {any} */ (window).Orb)(document.createElement('canvas'), 52), n = o.canvas.width;
+      o.dress(/** @type {any} */ (window).worn); o.mode = mode; o[mode === 'working' ? 'work' : 'talk'] = mode === 'idle' ? 0 : 1; o.paint();
+      const d = o.ctx.getImageData(0, 0, n, n).data, all = { red: 0, green: 0, blue: 0, black: 0 };
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 60) continue;
+        const [r, g, b] = d.slice(i, i + 3);
+        if (Math.max(r, g, b) < 60) { if (d[i + 3] > 200) all.black++; } else if (r > Math.max(g, b) + 40) all.red++; else if (g > Math.max(r, b) + 40) all.green++; else if (b > Math.max(r, g) + 40) all.blue++;
+      }
+      return all;
+    };
+    return { idle: seen('idle'), working: seen('working') };
+  });
+  const wear = async (/** @type {any} */ colors) => { await send(panel, { t: 'host', colors }); await panel.evaluate((c) => { /** @type {any} */ (window).worn = c; }, colors); return count(); };
+  const own = await wear({});
+  assert.ok(own.idle.black > 60 && own.idle.blue < 5 && own.idle.green < 5 && own.working.blue > 300, JSON.stringify(own));
+  const dyed = await wear({ orb: '#18a058', cursor: '#e5484d' });
+  assert.ok(dyed.idle.red > 60 && dyed.idle.green > 1000 && dyed.idle.black < 40 && dyed.working.blue > 300, JSON.stringify(dyed));
+  const drink = await wear({ liquid: '#e5484d' });
+  assert.ok(drink.idle.black > 60 && drink.idle.red < 5 && drink.working.red > 300 && drink.working.blue < 40, JSON.stringify(drink));
+  assert.deepEqual(await wear({}), own);
+});
 await test('bead: at work a drop leaps out of a pool and dives back; with reduced motion the pool lies still', async () => {
   // Where the liquid is, `s` seconds into the work: how much of it in the upper half, the lower, and the whole picture.
   const at = (page, s) => page.evaluate((s) => {

@@ -1,5 +1,6 @@
 // What the agent's cursor looks like, in the one place both of those that show it take it from: on the screen (drop.js)
-// and resting inside the bead (orb.js). A black pointer with softened corners and a white rim, so it shows on anything.
+// and resting inside the bead (orb.js). A pointer with softened corners, black unless the user
+// wants another colour, and a light rim (a dark one round a light colour), so it shows on anything.
 (() => {
   // The pointer's corners from its tip on, clockwise, and how much each is rounded.
   const CORNERS = [[0, 0, 1.6], [18.4, 19.8, 3.2], [11.2, 27.6, 3], [0.4, 27, 3.2]];
@@ -33,6 +34,15 @@
     const a = Math.atan2(y - py, x - px) - Math.PI / 2, turn = (Math.atan2(ny - y, nx - x) - Math.PI / 2 - a + Math.PI * 4) % (Math.PI * 2), b = a + turn, k = (4 / 3) * Math.tan(turn / 4);
     return [[1, 0, a], [1, k, a], [1, -k, b], [1, 0, b]].map(([c, s, r]) => [DOT * (Math.cos(r) * c - Math.sin(r) * s), DOT * (Math.sin(r) * c + Math.cos(r) * s)]);
   });
+  const BLACK = '#141519';
+  const rgb = (/** @type {string} */ hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const css = (/** @type {number[]} */ c, a = 1) => `rgba(${c.map(Math.round)},${a})`;
+  /** A colour with its lit and its shadowed side, and what sets it apart from anything: a rim, and a line around that.
+   * @param {string} hex @param {number} lift how light its lit side is */
+  const shades = (hex, lift) => {
+    const body = rgb(hex), light = 0.299 * body[0] + 0.587 * body[1] + 0.114 * body[2] > 185, pale = [255, 255, 255], dark = [14, 16, 22];
+    return { body, lit: body.map((v) => mix(v, 255, lift)), deep: body.map((v) => v * 0.42), rim: light ? dark : pale, line: light ? pale : dark };
+  };
   // Its soft shadow: the same outline a little lower, a few times over, wider and fainter.
   const SHADE = [[9, 0.05], [7, 0.07], [5.6, 0.1]];
 
@@ -54,15 +64,19 @@
     g.translate(0, 2);
     for (const [width, dark] of SHADE) { g.strokeStyle = `rgba(6,12,40,${dark})`; g.lineWidth = width; g.stroke(path); }
     g.translate(0, -2);
-    g.strokeStyle = 'rgba(14,16,22,.42)'; g.lineWidth = 5.6; g.stroke(path);
-    g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(path); g.fill(path);
+    const { lit, body, deep, rim, line } = Pointer.look;
+    g.strokeStyle = css(line, 0.42); g.lineWidth = 5.6; g.stroke(path);
+    g.fillStyle = g.strokeStyle = css(rim); g.lineWidth = 4; g.stroke(path); g.fill(path);
     const smoke = g.createLinearGradient(-DOT * round, -DOT * round, mix(11, 1.3, round), mix(27.6, DOT, round));
-    smoke.addColorStop(0, '#34363d'); smoke.addColorStop(0.55, '#141519'); smoke.addColorStop(1, '#08090b');
+    smoke.addColorStop(0, css(lit)); smoke.addColorStop(0.55, css(body)); smoke.addColorStop(1, css(deep));
     g.fillStyle = smoke; g.fill(path);
   };
 
   const Pointer = {
-    MIDDLE, outline, paint,
+    MIDDLE, outline, paint, shades, css,
+    look: shades(BLACK, 0.14),
+    /** @param {string} [hex] none for its own black */
+    dye(hex) { Pointer.look = shades(hex || BLACK, 0.14); },
     /** Pixels of the page for one of its units. */
     unit: 24 * UNIT,
     /** As large as the user's own pointer. @param {number} px as GNOME counts it: 24 unless they chose another */
