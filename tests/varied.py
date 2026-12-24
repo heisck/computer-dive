@@ -37,7 +37,7 @@ def job(name, ask, launch, part, right, settle=3, secs=170, too=()):
     while th.is_alive() and T() - t < secs:
         f = front(); seen.append((T(), f.get("id"))) if f["title"] else None
         more.update({x["id"]: x["title"] for x in windows() if x["id"] not in before and x["app"] != w["app"]})   # also what is closed again
-        if gone is None and acts() and T() - acts()[0] > 5: d.shot(shots / f"varied-{name}-1.png"); focus(mine); d.key(0xffe1); gone = T(); time.sleep(.3)
+        if gone is None and acts() and T() - acts()[0] > 5: d.shot(shots / f"varied-{name}-1.png"); d.key(0xffe1); focus(mine); gone = T(); time.sleep(.3)
         elif gone and back is None and f.get("id") in its: back = T()
         time.sleep(.2)
     done = not th.is_alive(); t1 = T() - t

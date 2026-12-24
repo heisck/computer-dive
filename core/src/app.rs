@@ -120,6 +120,8 @@ struct Bench {
     at: Instant,
     /// The user went to another window during an action that couldn't have brought it up.
     gone: bool,
+    /// It came to the front with an action that wasn't meant to go to another window. That may have been its doing, or the user's.
+    odd: bool,
 }
 
 /// Whether this can't bring another program's window to the front: what presses nothing but keys that write or move about, and what only moves the pointer.
@@ -884,7 +886,7 @@ impl App {
             let r = self.act_inner(a).await;
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
-                self.works_here().await;
+                self.works_in(matches!(s(a, "do"), "open" | "tab" | "window" | "script" | "system")).await;
             }
             r
         };
@@ -917,12 +919,20 @@ impl App {
 
     /// The window in front is the one the work is in.
     pub async fn works_here(&self) {
+        self.works_in(true).await;
+    }
+
+    /// `meant`: a window that was there before is in front because the work went to it.
+    async fn works_in(&self, meant: bool) {
         if self.desk.is_none() {
             return;
         }
         let all = self.windows().await;
         if let Some(w) = front(&all) {
-            *self.bench.lock().unwrap() = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false });
+            let mut b = self.bench.lock().unwrap();
+            let other = b.as_ref().is_some_and(|b| w["pid"].as_u64() != Some(b.pid) && w["id"].as_u64().is_some_and(|id| b.all.contains(&id)));
+            let odd = !meant && (other || b.as_ref().is_some_and(|b| b.odd && w["id"].as_u64() == Some(b.id)));
+            *b = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
     }
 
@@ -1800,6 +1810,13 @@ impl App {
     }
 
     async fn type_in(&self, on: &str, text: &str, enter: bool, clear: bool, wait: u64) -> Result<String> {
+        // At a place: what is there gets the keyboard first, as for anybody else.
+        let on = if self.point(on).is_some() {
+            self.click(on, "left", 1, wait, None).await?;
+            ""
+        } else {
+            on
+        };
         if self.here().await == Place::Desk || on.starts_with('d') && on[1..].parse::<u32>().is_ok() {
             let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
@@ -1900,7 +1917,10 @@ impl App {
             let w = self.windows().await;
             let whose = front(&w).map(|f| format!(" in {}", s(f, "app"))).unwrap_or_default();
             let into = if field.is_empty() { "typed where the keyboard was".into() } else { format!("typed into \"{field}\"") };
-            return Ok(format!("{into}{whose}{}", if enter { " and pressed Enter" } else { "" }));
+            // Emptying a field to be rid of a stray word would take what the user has written there along.
+            let odd = on.is_empty() && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.odd);
+            let astray = if odd { ". The window before was another one: if this wasn't meant for here, take back just that with key('ctrl+z'), and leave the rest of what is there alone" } else { "" };
+            return Ok(format!("{into}{whose}{}{astray}", if enter { " and pressed Enter" } else { "" }));
         }
         let b = self.browser().await?;
         b.ready(Duration::from_millis(wait)).await;
