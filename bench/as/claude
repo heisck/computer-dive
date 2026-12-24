@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Stands in for `claude` in a test, to try another model as the brain without changing the core, and writes down what each turn took.
+PATH=bench/as:$PATH  DIVE_AS=MODEL:EFFORT:THINKING  DIVE_AS_LOG=file.jsonl  <any test>
+THINKING: adaptive, disabled or between_tools. The CLI's own --thinking and MAX_THINKING_TOKENS=0 are ignored for these models (2.1.357), so it goes in with CLAUDE_CODE_EXTRA_BODY.
+Only the brain, the one that is given tools, is changed; the listener and the lookout stay as they are. The log holds what the model wrote and what came back: keep it out of the repository."""
+import json, os, shutil, subprocess, sys, threading, time
+here = os.path.dirname(os.path.realpath(__file__)); args = sys.argv[1:]
+real = shutil.which("claude", path=":".join(p for p in os.environ["PATH"].split(":") if os.path.realpath(p or ".") != here))
+if "--mcp-config" not in args or not os.environ.get("DIVE_AS"): os.execv(real, ["claude", *args])
+model, effort, thinking = os.environ["DIVE_AS"].split(":"); env = dict(os.environ)
+args[args.index("--model") + 1] = model; args[args.index("--effort") + 1] = effort
+if thinking != "adaptive": env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps({"thinking": {"type": thinking}})
+log = open(os.environ["DIVE_AS_LOG"], "a", buffering=1); lock = threading.Lock()
+def note(what, **k):
+    with lock: log.write(json.dumps({"at": round(time.time() * 1000), "what": what, **k}) + "\n")
+p = subprocess.Popen([real, *args], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE); note("start", way=os.environ["DIVE_AS"])
+def down():
+    for l in iter(sys.stdin.buffer.readline, b""):
+        p.stdin.write(l); p.stdin.flush(); v = json.loads(l)
+        if v.get("type") == "user":
+            c = v["message"]["content"]; note("user", text=(c if isinstance(c, str) else c[0]["text"])[:20000], picture=not isinstance(c, str))
+        elif v.get("request", {}).get("subtype") == "interrupt": note("interrupt")
+    p.stdin.close()
+threading.Thread(target=down, daemon=True).start()
+def look(l):
+    v = json.loads(l); e = v.get("event") or {}; t = e.get("type")
+    if t == "message_start": note("begins", model=e["message"]["model"], usage=e["message"]["usage"])
+    elif t == "content_block_start": note("block", kind=e["content_block"]["type"], n=e["index"])
+    elif t == "content_block_stop": note("block_end", n=e["index"])
+    elif t == "content_block_delta" and e["delta"]["type"] == "input_json_delta" and e["delta"]["partial_json"]: note("code", text=e["delta"]["partial_json"])
+    elif t == "content_block_delta" and e["delta"]["type"] == "text_delta": note("words", text=e["delta"]["text"])
+    elif t == "message_delta": note("usage", usage=e["usage"], stop=e["delta"].get("stop_reason"))
+    elif t == "message_stop": note("ends")
+    elif v.get("type") == "user" and isinstance(v["message"]["content"], list):
+        for b in v["message"]["content"]:
+            if b.get("type") == "tool_result": c = b.get("content"); note("came", error=bool(b.get("is_error")), text=(c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or []))[:3000])
+    elif v.get("type") == "result": note("result", usd=v.get("total_cost_usd"), usage=v.get("usage"), error=v.get("is_error"), said=str(v.get("result"))[:300])
+for l in iter(p.stdout.readline, b""):
+    sys.stdout.buffer.write(l); sys.stdout.buffer.flush()   # passed on first, looked at after
+    try: look(l)
+    except Exception as e: note("odd", why=repr(e))
+sys.exit(p.wait())
