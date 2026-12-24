@@ -24,6 +24,7 @@ mod place;
 mod prompt;
 mod record;
 mod reflex;
+mod scene;
 mod settings;
 mod skills;
 mod sound;

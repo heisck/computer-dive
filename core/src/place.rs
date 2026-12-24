@@ -97,6 +97,42 @@ impl Map {
         Some(Map { cw, ch, cells })
     }
 
+    /// The largest part of `view` with something in it that is not in any of the `told` boxes, and how much of the view that is: a map, a game,
+    /// a photo without a word to it.
+    pub fn untold(&self, view: [f64; 4], told: &[[f64; 4]]) -> Option<([f64; 4], f64)> {
+        let [l, t, r, b] = self.squares(view, 0);
+        let mut open: Vec<bool> = self.cells.iter().enumerate().map(|(i, c)| c.0 > 0.0 && (l..r).contains(&(i % self.cw)) && (t..b).contains(&(i / self.cw))).collect();
+        for s in told.iter().map(|b| self.squares(*b, 1)) {
+            for y in s[1]..s[3] {
+                open[y * self.cw + s[0]..y * self.cw + s[2]].fill(false);
+            }
+        }
+        let mut best = (0, [0; 4]);
+        for i in 0..open.len() {
+            if !std::mem::take(&mut open[i]) {
+                continue;
+            }
+            let (mut todo, mut n, mut area) = (vec![i], 0, [usize::MAX, usize::MAX, 0, 0]);
+            while let Some(at) = todo.pop() {
+                let (x, y) = (at % self.cw, at / self.cw);
+                n += 1;
+                area = [area[0].min(x), area[1].min(y), area[2].max(x + 1), area[3].max(y + 1)];
+                for v in y.saturating_sub(1)..(y + 2).min(self.ch) {
+                    for u in x.saturating_sub(1)..(x + 2).min(self.cw) {
+                        if std::mem::take(&mut open[v * self.cw + u]) {
+                            todo.push(v * self.cw + u);
+                        }
+                    }
+                }
+            }
+            if n > best.0 {
+                best = (n, area);
+            }
+        }
+        let (n, [x, y, x2, y2]) = best;
+        (n * 3 > (x2.saturating_sub(x)) * (y2.saturating_sub(y))).then(|| ([x, y, x2 - x, y2 - y].map(|v| v as f64 * CELL), n as f64 / ((r - l) * (b - t)) as f64))
+    }
+
     /// The squares `r` touches, and `more` around them: left, top, right, bottom.
     fn squares(&self, r: [f64; 4], more: usize) -> [usize; 4] {
         let n = |v: f64, most: usize| (v.max(0.0) as usize).min(most);
@@ -436,6 +472,16 @@ mod tests {
 
     fn map(p: &[u8]) -> Map {
         Map::read(p, W, H, W as f64, None).unwrap()
+    }
+
+    #[test]
+    fn a_large_drawing_nobody_told_of_is_found() {
+        let (m, all) = (map(&screen()), [0.0, 0.0, W as f64, H as f64]);
+        let words = [0.0, 0.0, 640.0, 800.0];
+        let (photo, share) = m.untold(all, &[words]).unwrap();
+        assert!((photo[0] - 853.0).abs() < 17.0 && (photo[1] - 533.0).abs() < 17.0 && photo[2] > 400.0 && photo[3] > 240.0 && (0.08..0.12).contains(&share), "{photo:?} {share}");
+        assert!(m.untold(all, &[words, [850.0, 530.0, 430.0, 270.0]]).is_none());
+        assert!(map(&vec![255u8; W * H * 4]).untold(all, &[]).is_none());
     }
 
     const NOTE: [Shape; 1] = [(300.0, 60.0, 0.0)];

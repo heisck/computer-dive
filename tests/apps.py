@@ -20,7 +20,7 @@ if "electron" in sys.argv:
     (P / "elec.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Test Editor\nStartupWMClass=code\nExec=/usr/bin/code --user-data-dir {d}/code --extensions-dir {d}/x --ozone-platform=wayland --disable-workspace-trust --password-store=basic --new-window %F\n")
     x = r({"do": "open", "on": "test editor"}); end = time.time() + 20
     while time.time() < end and "Open File" not in c.look()["r"]: time.sleep(.5)
-    seen = c.look()["r"]; check("an Electron app can be read", len(re.findall(r"^d\d+ ", seen, re.M)) >= 8, (x, seen))
+    seen = c.look()["r"]; check("an Electron app can be read", len(re.findall(r'\bd\d+ \w+ "', seen)) >= 8, (x, seen))
     x = r({"do": "click", "on": "New File..."}); time.sleep(1.2); check("and used", x[0][0] and c.look()["r"] != seen, (x, c.look()["r"]))
     c.close(); subprocess.run(["pkill", "-f", d + "/code"]); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
 a = window("First Things"); end = time.time() + 8   # in the first two seconds the browser still takes itself for the window in front

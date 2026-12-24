@@ -1,5 +1,6 @@
 //! Desktop apps through the accessibility bus (AT-SPI): the active window as text, and actions on its controls.
 use crate::matching;
+use crate::scene::{Piece, What};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -26,12 +27,38 @@ const PRESSED: u32 = 20;
 pub const SELECTED: u32 = 23;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
+const BUSY: u32 = 3;
+const EXPANDABLE: u32 = 9;
+const MODAL: u32 = 16;
+const SELECTABLE: u32 = 22;
+const PARTLY: u32 = 32;
+const REQUIRED: u32 = 33;
+const WRONG: u32 = 36;
+const READ_ONLY: u32 = 43;
 /// Roles.
 const TAB: u32 = 37;
 const CELL: u32 = 56;
 const PAGE: u32 = 95;
 const SECTION: u32 = 85;
 const LINK: u32 = 88;
+const LABEL: u32 = 29;
+const COMBO: u32 = 11;
+const HEADING: u32 = 83;
+const ROW: u32 = 90;
+/// What browsers, and apps with a browser in them, say they are built with.
+const BROWSERS: [&str; 2] = ["Chromium", "Gecko"];
+/// Questions that wait for an answer at the same time. An app answers one after the other, and what has to wait too long is given up.
+const AT_ONCE: usize = 64;
+/// What stands in one row, or belongs to one thing in a list.
+const ROWS: [u32; 4] = [ROW, 32, 91, 109];
+/// What lies on top of the rest, and what is told with its name when it has one.
+const BOXES: [u32; 2] = [2, 16];
+const GROUPS: [u32; 19] = [2, 16, 28, 31, 33, 38, 39, 41, 55, 63, 65, SECTION, 87, 98, 99, 101, 102, 109, 110];
+/// Drawings, pictures and films.
+const PICTURES: [u32; 5] = [6, 18, 27, 80, 107];
+/// A browser's own buttons that every browser has: nobody needs to be told of them again and again.
+const USUAL: [&str; 28] = ["close", "close tab", "back", "forward", "reload", "minimize", "maximize", "restore", "new tab", "open a new tab", "tab search", "search tabs", "search and manage tabs", "list all tabs", "sidebars", "view site information",
+    "address and search bar", "search with google or enter address", "bookmark this tab", "bookmark this page", "share this page", "save to pocket", "chrome", "firefox", "extensions", "account", "main menu", "open application menu"];
 /// What can be worked in a page, and where its words are.
 const CONTROLS: [u32; 20] = [7, 8, 11, 32, 33, TAB, 35, 40, 43, 44, 45, 51, 52, 59, 62, 79, LINK, 91, 129, 130];
 const WORDS: [u32; 7] = [29, 61, 73, 81, 83, SECTION, 116];
@@ -84,6 +111,8 @@ pub struct Page {
     pub bar: Option<(Ref, [f64; 4])>,
     /// How many screens it is long, and how many of them are above what shows.
     pub screens: Option<(f64, f64)>,
+    /// It is still loading.
+    pub busy: bool,
 }
 
 impl Page {
@@ -110,10 +139,14 @@ pub struct Desktop {
     last: Mutex<Vec<Node>>,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
+    /// Where its empty cells are.
+    gaps: Mutex<Vec<[f64; 4]>>,
     /// All the text of the window last looked at.
     text: Mutex<Vec<String>>,
     /// What apps on the bus are built with.
     kits: Mutex<HashMap<String, String>>,
+    /// Straight to the browsers and what is built like them. The bus takes longer to pass a question on than they take to answer it.
+    lines: Mutex<HashMap<String, Connection>>,
     /// Their windows that said nothing about a page, and when they were last asked to.
     roused: Mutex<HashMap<Ref, Instant>>,
     /// The page in the window last looked at.
@@ -126,8 +159,12 @@ pub struct Window {
     pub app: String,
     pub title: String,
     pub text: Vec<String>,
+    /// The same with every control and every piece of text on a line of its own, for programs.
+    pub flat: Vec<String>,
     /// There is a page in it that says next to nothing: pictures, a game, a drawing.
     pub mute: bool,
+    /// A good part of it is a canvas, a picture without words to it, or a film.
+    pub pictorial: bool,
     pub page: Page,
 }
 
@@ -144,13 +181,14 @@ fn role(r: u32, editable: bool) -> &'static str {
         44 => "radio",
         51 => "slider",
         52 => "spinner",
-        56 => "cell",
+        10 | 47 | 56..=58 => "cell",
         60 => "terminal",
         61 | 73 if editable => "textbox",
         62 => "toggle",
         88 => "link",
         91 => "treeitem",
         130 => "switch",
+        42 | 103 => "progress",
         13 | 26 => "icon",
         29 | 61 | 64 | 73 | 81 | 83 | 116 => "text",
         _ => "",
@@ -165,7 +203,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), text: Default::default(), kits: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -173,10 +211,26 @@ impl Desktop {
         B: serde::Serialize + zbus::DynamicType,
         R: serde::de::DeserializeOwned + zbus::zvariant::Type,
     {
-        let m = tokio::time::timeout(Duration::from_millis(400), self.bus.call_method(Some(at.0.as_str()), &at.1, Some(iface), method, body))
-            .await
-            .map_err(|_| anyhow!("an app did not answer"))??;
-        Ok(m.body().deserialize::<R>()?)
+        Ok(self.ask(at, iface, method, body, 400).await?.body().deserialize::<R>()?)
+    }
+
+    /// Asks an app something and waits up to `ms` for the answer.
+    async fn ask<B: serde::Serialize + zbus::DynamicType>(&self, at: &Ref, iface: &str, method: &str, body: &B, ms: u64) -> Result<zbus::Message> {
+        let line = self.lines.lock().unwrap().get(&at.0).cloned();
+        let answer = async {
+            if let Some(l) = line {
+                match l.call_method(None::<&str>, &at.1, Some(iface), method, body).await {
+                    Err(zbus::Error::InputOutput(_)) => drop(self.lines.lock().unwrap().remove(&at.0)),
+                    r => return r,
+                }
+            }
+            self.bus.call_method(Some(at.0.as_str()), &at.1, Some(iface), method, body).await
+        };
+        Ok(tokio::time::timeout(Duration::from_millis(ms), answer).await.map_err(|_| anyhow!("an app did not answer"))??)
+    }
+
+    async fn property<T: TryFrom<zbus::OwnedVariant>>(&self, at: &Ref, iface: &str, what: &str) -> Option<T> {
+        self.ask(at, "org.freedesktop.DBus.Properties", "Get", &(iface, what), 400).await.ok()?.body().deserialize::<zbus::OwnedVariant>().ok()?.try_into().ok()
     }
 
     /// Chrome, Electron and the like say nothing about what is in their pages until somebody asks for the attributes of something of theirs, which is
@@ -201,12 +255,21 @@ impl Desktop {
         if let Some(k) = self.kits.lock().unwrap().get(&app.0) {
             return k.clone();
         }
-        let body = ("org.a11y.atspi.Application", "ToolkitName");
-        let r = self.bus.call_method(Some(app.0.as_str()), &app.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
-        let Ok(Ok(m)) = tokio::time::timeout(Duration::from_millis(400), r).await else { return String::new() };
-        let kit = m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default();
+        let Some(kit) = self.property::<String>(app, "org.a11y.atspi.Application", "ToolkitName").await else { return String::new() };
+        if BROWSERS.contains(&kit.as_str())
+            && let Some(l) = self.straight(app).await
+        {
+            self.lines.lock().unwrap().insert(app.0.clone(), l);
+        }
         self.kits.lock().unwrap().insert(app.0.clone(), kit.clone());
         kit
+    }
+
+    /// A connection to the app itself, where it takes one.
+    async fn straight(&self, app: &Ref) -> Option<Connection> {
+        let at: String = self.call(app, "org.a11y.atspi.Application", "GetApplicationBusAddress", &()).await.ok().filter(|a: &String| !a.is_empty())?;
+        let open = zbus::connection::Builder::address(at.as_str()).p2p().build();
+        tokio::time::timeout(Duration::from_millis(400), open).await.ok()?.ok()
     }
 
     async fn state(&self, at: &Ref) -> u64 {
@@ -214,17 +277,13 @@ impl Desktop {
     }
 
     async fn number(&self, at: &Ref, what: &str) -> Option<f64> {
-        let body = ("org.a11y.atspi.Value", what);
-        let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
-        let m = tokio::time::timeout(Duration::from_millis(300), r).await.ok()?.ok()?;
-        f64::try_from(m.body().deserialize::<zbus::OwnedVariant>().ok()?).ok()
+        self.property(at, "org.a11y.atspi.Value", what).await
     }
 
     /// Puts a slider or number field at `v`.
     pub async fn set_number(&self, n: &Node, v: f64) -> bool {
         let body = ("org.a11y.atspi.Value", "CurrentValue", zbus::Variant::from(v));
-        let r = self.bus.call_method(Some(n.at.0.as_str()), &n.at.1, Some("org.freedesktop.DBus.Properties"), "Set", &body);
-        tokio::time::timeout(Duration::from_millis(400), r).await.is_ok_and(|r| r.is_ok()) && self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0))
+        self.ask(&n.at, "org.freedesktop.DBus.Properties", "Set", &body, 400).await.is_ok() && self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0))
     }
 
     /// Whether a number field gets to `v` shortly.
@@ -329,12 +388,7 @@ impl Desktop {
     }
 
     async fn text_of(&self, at: &Ref, what: &str) -> String {
-        let body = (ACC, what);
-        let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &body);
-        match tokio::time::timeout(Duration::from_millis(300), r).await {
-            Ok(Ok(m)) => m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| String::try_from(v).ok()).unwrap_or_default(),
-            _ => String::new(),
-        }
+        self.property(at, ACC, what).await.unwrap_or_default()
     }
 
     /// What there is to know about one thing; `ask`: also what it can do.
@@ -359,26 +413,29 @@ impl Desktop {
         let none = HashMap::<&str, &str>::new();
         let rule = (mask(2, states), ALL, none, ALL, mask(5, roles), ANY, Vec::<&str>::new(), ALL, false);
         let ask = (rule, 1u32, 0i32, true);
-        let call = self.bus.call_method(Some(root.0.as_str()), &root.1, Some("org.a11y.atspi.Collection"), "GetMatches", &ask);
         // A page of many thousand things takes its time.
-        let m = tokio::time::timeout(Duration::from_millis(1500), call).await.map_err(|_| anyhow!("an app did not answer"))??;
-        Ok(m.body().deserialize()?)
+        Ok(self.ask(root, "org.a11y.atspi.Collection", "GetMatches", &ask, 1500).await?.body().deserialize()?)
     }
 
-    /// Asks the same about many things, not so many at once that the last would have to wait too long for its answer.
+    /// Asks the same about many things.
     async fn each<'a, T, F: Future<Output = T>>(&self, all: &'a [Ref], ask: impl Fn(&'a Ref) -> F) -> Vec<T> {
-        let mut out = Vec::with_capacity(all.len());
-        for some in all.chunks(250) {
-            out.extend(join_all(some.iter().map(&ask)).await);
-        }
-        out
+        let turns = tokio::sync::Semaphore::new(AT_ONCE);
+        let turns = &turns;
+        join_all(all.iter().map(|a| {
+            let answer = ask(a);
+            async move {
+                let _turn = turns.acquire().await;
+                answer.await
+            }
+        }))
+        .await
     }
 
     /// All that can be seen in a browser's window, or in that of an app built like one. Going down a long page level by level takes far longer.
     async fn in_view(&self, app: &Ref, frame: &Ref) -> Option<Vec<Item>> {
         // Chromium answers for its texts wherever there are any; Firefox has to be asked where.
         let kit = self.kit(app).await;
-        if !["Chromium", "Gecko"].contains(&kit.as_str()) {
+        if !BROWSERS.contains(&kit.as_str()) {
             return None;
         }
         let ask = kit == "Gecko";
@@ -404,9 +461,7 @@ impl Desktop {
 
     /// What it is in.
     async fn above(&self, at: &Ref) -> Option<Ref> {
-        let r = self.bus.call_method(Some(at.0.as_str()), &at.1, Some("org.freedesktop.DBus.Properties"), "Get", &(ACC, "Parent"));
-        let m = tokio::time::timeout(Duration::from_millis(400), r).await.ok()?.ok()?;
-        Ref::try_from(m.body().deserialize::<zbus::OwnedVariant>().ok()?).ok().filter(|p| !p.1.as_str().ends_with("/null"))
+        self.property::<Ref>(at, ACC, "Parent").await.filter(|p| !p.1.as_str().ends_with("/null"))
     }
 
     /// Everything in a window. Toolkits give all they know in one call, but some (GTK 4) know only what was asked about
@@ -423,19 +478,25 @@ impl Desktop {
         }
         let known: HashMap<&Ref, &Item> = known.iter().map(|i| (&i.0, i)).collect();
         let mut out: Vec<Item> = vec![];
-        let mut level = vec![(frame.clone(), frame.clone())];
+        let mut level = vec![(frame.clone(), frame.clone(), 0)];
         while !level.is_empty() && out.len() < 4000 {
             let (known, below) = (&known, &below);
-            let got = join_all(level.iter().map(|(at, parent)| async move {
-                let item = match known.get(at) {
+            let got = join_all(level.iter().map(|(at, parent, place)| async move {
+                let mut item = match known.get(at) {
                     Some(i) => (*i).clone(),
                     None => self.item(at, app, parent, true).await,
                 };
+                item.3 = *place;
                 let kids: Vec<Ref> = if bits(&item.9) >> SHOWING & 1 == 0 && at != frame {
                     vec![]
                 } else {
                     match below.get(at) {
-                        Some(k) if item.4 >= 0 && k.len() >= item.4 as usize => k.iter().map(|i| i.0.clone()).collect(),
+                        Some(k) if item.4 >= 0 && k.len() >= item.4 as usize => {
+                            // They are in no order there, but each knows its place.
+                            let mut k = k.clone();
+                            k.sort_by_key(|i| i.3);
+                            k.iter().map(|i| i.0.clone()).collect()
+                        }
                         None if item.4 == 0 => vec![],
                         _ => self.call(at, ACC, "GetChildren", &()).await.unwrap_or_default(),
                     }
@@ -443,26 +504,65 @@ impl Desktop {
                 (item, kids)
             }))
             .await;
-            level = got.iter().flat_map(|(i, k)| k.iter().take(400).map(|c| (c.clone(), i.0.clone()))).collect();
+            level = got.iter().flat_map(|(i, k)| k.iter().take(400).enumerate().map(|(n, c)| (c.clone(), i.0.clone(), n as i32))).collect();
             out.extend(got.into_iter().map(|g| g.0));
         }
         out
     }
 
-    /// Firefox has plain words only as the text of the block they are in, which it doesn't name.
-    async fn spell(&self, items: &mut [Item]) {
-        let named: HashSet<&Ref> = items.iter().filter(|i| !i.6.is_empty()).map(|i| &i.2).collect();
-        let bare = |i: &Item| i.6.is_empty() && matches!(i.7, SECTION | 73) && bits(&i.9) >> SHOWING & 1 == 1 && bits(&i.9) >> EDITABLE & 1 == 0 && i.5.iter().any(|f| f.ends_with(".Text")) && !named.contains(&i.0);
-        let which: Vec<usize> = items.iter().enumerate().filter(|(_, i)| bare(i)).map(|(n, _)| n).take(300).collect();
-        let texts = join_all(which.iter().map(|&n| self.call::<_, String>(&items[n].0, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)))).await;
-        for (n, t) in which.into_iter().zip(texts) {
-            // Where something else stands in the text there is a mark for it.
-            let t = t.unwrap_or_default().replace('\u{fffc}', " ");
-            if !t.trim().is_empty() {
-                items[n].6 = t.trim().chars().take(400).collect();
-                items[n].7 = 116;
+    /// Firefox has plain words only as the text of the block they are in, with a mark where something else stands in it. Gives back what is chosen
+    /// in drop-downs, which it only says in the name of their label.
+    async fn spell(&self, items: &mut Vec<Item>) -> HashMap<Ref, String> {
+        let mut inside: HashMap<Ref, Vec<usize>> = HashMap::new();
+        for (n, i) in items.iter().enumerate().filter(|(_, i)| i.0 != i.2) {
+            inside.entry(i.2.clone()).or_default().push(n);
+        }
+        let block = |i: &Item| {
+            let s = bits(&i.9);
+            matches!(role(i.7, false), "" | "text" | "cell" | "listitem") && s >> SHOWING & 1 == 1 && s >> EDITABLE & 1 == 0 && i.5.iter().any(|f| f.ends_with(".Text")) && (i.6.is_empty() || inside.contains_key(&i.0)) && (i.7 != PAGE || inside.contains_key(&i.0))
+        };
+        let which: Vec<usize> = items.iter().enumerate().filter(|(_, i)| block(i)).map(|(n, _)| n).take(600).collect();
+        let at: Vec<Ref> = which.iter().map(|&n| items[n].0.clone()).collect();
+        let texts = self.each(&at, |i: &Ref| {
+            let i = i.clone();
+            async move { self.call::<_, String>(&i, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await }
+        });
+        let mut chosen = HashMap::new();
+        for (n, t) in which.into_iter().zip(texts.await) {
+            let Ok(t) = t else { continue };
+            let kids = inside.get(&items[n].0).cloned().unwrap_or_default();
+            // The words of a link belong to the sentence it is in; other things are told of apart.
+            let all = t.matches('\u{fffc}').count() == kids.len();
+            let (mut own, mut k) = (String::new(), kids.iter());
+            // Before the first word and after the last a link is only beside them, and is told of by itself.
+            let word = |c: char| c.is_alphanumeric();
+            let (first, last) = (t.find(word).unwrap_or(0), t.rfind(word).unwrap_or(0));
+            for (at, c) in t.char_indices() {
+                match c {
+                    '\u{fffc}' => own += k.next().filter(|_| all && (first..last).contains(&at)).map(|k| &items[*k]).filter(|k| k.7 == LINK).map_or(" ", |k| k.6.as_str()),
+                    c => own.push(c),
+                }
+            }
+            let own = own.split_whitespace().collect::<Vec<_>>().join(" ");
+            if items[n].7 == PAGE {
+                // Words right in the page, which has to stay what it is.
+                if let (false, Ok(at)) = (own.is_empty(), OwnedObjectPath::try_from(format!("{}/words", items[n].0.1.as_str()))) {
+                    let page = items[n].clone();
+                    items.push(((page.0.0.clone(), at), page.1, page.0, 0, 0, vec![], own.chars().take(400).collect(), 116, String::new(), page.9));
+                }
+            } else if items[n].7 == LABEL {
+                if let (Some(v), Some(c)) = (items[n].6.strip_prefix(own.as_str()), kids.iter().find(|k| items[**k].7 == COMBO)) {
+                    chosen.insert(items[*c].0.clone(), v.trim().to_string());
+                }
+                items[n].6 = own;
+            } else if !own.is_empty() && items[n].7 != HEADING && (items[n].6.is_empty() || !kids.is_empty()) {
+                items[n].6 = own.chars().take(400).collect();
+                if items[n].7 != 73 && (!kids.is_empty() || !matches!(role(items[n].7, false), "cell" | "listitem")) {
+                    items[n].7 = 116;
+                }
             }
         }
+        chosen
     }
 
     /// The window in use, or the one called `which`: (app, frame, name of the app, title).
@@ -536,6 +636,19 @@ impl Desktop {
         (long > 1.2).then(|| (long, ((view[1] - top) / view[3]).clamp(0.0, long - 1.0)))
     }
 
+    /// What is chosen in a drop-down and what else there is.
+    async fn options(&self, at: &Ref) -> (String, Vec<String>) {
+        let mut all: Vec<Ref> = self.call(at, ACC, "GetChildren", &()).await.unwrap_or_default();
+        // They are in a list of their own.
+        if let [list] = &all[..] {
+            all = self.call(list, ACC, "GetChildren", &()).await.unwrap_or_default();
+        }
+        all.truncate(30);
+        let got = self.each(&all, |o| async move { tokio::join!(self.name(o), self.state(o)) }).await;
+        let chosen = got.iter().find(|o| o.1 >> SELECTED & 1 == 1).map(|o| o.0.clone()).unwrap_or_default();
+        (chosen, got.into_iter().map(|o| o.0).filter(|n| !n.is_empty()).collect())
+    }
+
     async fn extents(&self, at: Ref) -> Option<(i32, i32, i32, i32)> {
         self.call::<_, (i32, i32, i32, i32)>(&at, "org.a11y.atspi.Component", "GetExtents", &(1u32,)).await.ok()
     }
@@ -557,9 +670,8 @@ impl Desktop {
                 items = self.items(&app, &frame).await;
             }
         }
-        if self.kit(&app).await != "Chromium" {
-            self.spell(&mut items).await;
-        }
+        let kit = self.kit(&app).await;
+        let mut chosen = if kit == "Chromium" { HashMap::new() } else { self.spell(&mut items).await };
         let parent: HashMap<&Ref, &Ref> = items.iter().map(|i| (&i.0, &i.2)).collect();
         let by: HashMap<&Ref, &Item> = items.iter().map(|i| (&i.0, i)).collect();
         let inside = |r: &Ref| {
@@ -589,6 +701,11 @@ impl Desktop {
             false
         };
         let label_below = |i: &Item| items.iter().filter(|c| c.2 == i.0 || by.get(&c.2).is_some_and(|p| p.2 == i.0)).find(|c| !c.6.is_empty()).map(|c| c.6.clone()).unwrap_or_default();
+        let order = in_order(&items, &frame);
+        let up = |i: &Item| std::iter::successors(by.get(&i.2).copied(), |p| by.get(&p.2).copied().filter(|q| q.0 != p.0)).take(40);
+        // Chrome's own words for a picture without any.
+        let hint = |n: &str| n.starts_with("To get missing image descriptions");
+        let is_control = |q: &Item| !["", "text", "listitem", "cell", "progress"].contains(&role(q.7, bits(&q.9) >> EDITABLE & 1 == 1));
         let mut picked: Vec<(&Item, &'static str)> = items
             .iter()
             .filter_map(|i| {
@@ -598,16 +715,46 @@ impl Desktop {
                 if r.is_empty() && s >> EDITABLE & 1 == 1 && s >> FOCUSABLE & 1 == 1 {
                     r = "textbox";
                 }
-                (s >> SHOWING & 1 == 1 && !r.is_empty() && inside(&i.0) && !(r == "text" && (i.6.is_empty() || labelled_parent(i)))).then_some((i, r))
+                if PICTURES.contains(&i.7) && !up(i).take(5).any(&is_control) {
+                    r = "picture";
+                }
+                // The words of a heading are told once, and a mark only says something in a table.
+                let twice = || up(i).take(4).any(|q| role(q.7, false) == "text" && !q.6.is_empty() && q.6.contains(&i.6));
+                let words = || !i.6.is_empty() && !hint(&i.6) && !labelled_parent(i) && !twice() && (!crate::scene::mark(&i.6) || up(i).any(|q| q.7 == CELL));
+                (s >> SHOWING & 1 == 1 && !r.is_empty() && inside(&i.0) && (r != "text" || words()) && (r != "listitem" || !crate::scene::mark(&i.6))).then_some((i, r))
             })
             .collect();
-        let left = picked.len().saturating_sub(400);
-        picked.truncate(400);
-        let above = |i: &Item, what: u32| std::iter::successors(by.get(&i.2), |p| by.get(&p.2)).take(40).find(|p| p.7 == what).map(|p| p.0.clone());
-        // A cell with something to press in it is only that.
-        let filled: HashSet<Ref> = picked.iter().filter(|p| !matches!(p.1, "cell" | "text")).filter_map(|p| above(p.0, CELL)).collect();
-        let picked: Vec<_> = picked.into_iter().filter(|p| p.1 != "cell" || !filled.contains(&p.0.0)).collect();
-        let mute = items.iter().any(|i| i.7 == PAGE && bits(&i.9) >> SHOWING & 1 == 1) && picked.iter().filter(|p| above(p.0, PAGE).is_some()).count() < 4;
+        picked.sort_by_key(|p| order.get(&p.0.0).copied().unwrap_or(usize::MAX));
+        // A drop-down that is shut shows only what is chosen in it.
+        let shut = |i: &Item| up(i).take(8).find(|q| q.7 == COMBO).filter(|q| bits(&q.9) >> EXPANDED & 1 == 0).map(|q| q.0.clone());
+        picked.retain(|(i, r)| match shut(i).filter(|_| matches!(*r, "menuitem" | "listitem" | "text")) {
+            Some(c) => {
+                if bits(&i.9) >> SELECTED & 1 == 1 {
+                    chosen.insert(c, i.6.clone());
+                } else if *r == "text" && by.get(&c).is_some_and(|q| q.6 != i.6) {
+                    chosen.entry(c).or_insert_with(|| i.6.clone());
+                }
+                false
+            }
+            None => true,
+        });
+        let above = |i: &Item, what: u32| up(i).find(|p| p.7 == what).map(|p| p.0.clone());
+        // A cell or an entry of a list with something in it is only that.
+        let filled: HashSet<Ref> = picked.iter().filter(|p| p.1 != "picture").flat_map(|p| up(p.0).filter(|q| matches!(role(q.7, false), "cell" | "listitem")).map(|q| q.0.clone()).collect::<Vec<_>>()).collect();
+        picked.retain(|p| !matches!(p.1, "cell" | "listitem") || !filled.contains(&p.0.0) || p.0.7 == CELL && bits(&p.0.9) >> SELECTED & 1 == 1);
+        // A menu's button is a button with another in it, which is the one that says whether it is open.
+        let pressed: HashSet<Ref> = picked.iter().filter(|p| p.1 == "toggle" && !p.0.6.is_empty()).filter_map(|p| up(p.0).take(2).find(|q| q.7 == 43 && q.6 == p.0.6).map(|q| q.0.clone())).collect();
+        picked.retain(|p| !pressed.contains(&p.0.0));
+        // Empty cells are counted apart, or a sheet of them would leave no room for what is under it.
+        let (mut some, mut gaps) = (0, 0);
+        let all = picked.len();
+        picked.retain(|p| {
+            let n = if p.1 == "cell" && p.0.6.is_empty() { &mut gaps } else { &mut some };
+            *n += 1;
+            *n <= 400
+        });
+        let left = all - picked.len();
+        let mute = items.iter().any(|i| i.7 == PAGE && bits(&i.9) >> SHOWING & 1 == 1) && picked.iter().filter(|p| p.1 != "picture" && above(p.0, PAGE).is_some()).count() < 4;
         let mine = match which {
             Some(_) => windows.iter().find(|w| w["title"] == title.as_str()),
             None => windows.iter().find(|w| w["focused"] == true),
@@ -631,8 +778,14 @@ impl Desktop {
             // An app's page has an address of its own too, which is of no use to anyone.
             tokio::join!(async { if strip.is_some() { self.address(at.as_ref()).await } else { String::new() } }, self.tabs(strip.as_ref()), long)
         };
-        let (boxes, whole, (url, (tabs, tab), screens)) = tokio::join!(join_all(picked.iter().map(|(i, _)| self.extents(i.0.clone()))), self.extents(frame.clone()), about);
-        let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens };
+        // What there is to choose from in the drop-downs, which they only show once they are open.
+        let drops: Vec<&Item> = picked.iter().filter(|p| p.0.7 == COMBO && above(p.0, PAGE).is_some()).map(|p| p.0).take(8).collect();
+        let places: Vec<Ref> = picked.iter().map(|p| p.0.0.clone()).collect();
+        let options = join_all(drops.iter().map(|i| self.options(&i.0)));
+        let (boxes, whole, (url, (tabs, tab), screens), options) = tokio::join!(self.each(&places, |i| self.extents(i.clone())), self.extents(frame.clone()), about, options);
+        let options: HashMap<Ref, (String, Vec<String>)> = drops.iter().map(|i| i.0.clone()).zip(options).collect();
+        let busy = page.is_some_and(|p| bits(&p.9) >> BUSY & 1 == 1);
+        let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens, busy };
         let off = mine.map(|w| {
             let [x, y, wide, high] = ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0));
             // Some count from the edge of their shadow, which GNOME leaves out.
@@ -643,14 +796,21 @@ impl Desktop {
         // Chromium counts what is in a page in the screen's own pixels, so on a scaled screen the page ends below its window.
         let dense = f64::from_bits(self.dense.load(Ordering::Relaxed));
         let own = dense > 1.0 && matches!((whole, seen), (Some(f), Some(p)) if p.1 + p.3 > f.1 + f.3 + 4);
+        // Firefox gives nothing at all when asked for more than there is.
+        let most = if kit == "Gecko" { -1 } else { 2000i32 };
         let values = join_all(picked.iter().map(|(i, r)| async move {
             match *r {
                 "textbox" | "terminal" if i.7 != 40 && i.5.iter().any(|f| f.ends_with(".Text")) => {
-                    let t = self.call::<_, String>(&i.0, "org.a11y.atspi.Text", "GetText", &(0i32, 2000i32)).await.unwrap_or_default();
+                    let t = self.call::<_, String>(&i.0, "org.a11y.atspi.Text", "GetText", &(0i32, most)).await.unwrap_or_default();
                     let t = t.trim();
                     if *r == "terminal" { t.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n") } else { t.chars().take(200).collect() }
                 }
-                "slider" | "spinner" => {
+                // How many letters there are is all anyone learns of it.
+                "textbox" if i.7 == 40 => {
+                    let n: Option<i32> = self.property(&i.0, "org.a11y.atspi.Text", "CharacterCount").await;
+                    if n.unwrap_or(0) > 0 { "•••".into() } else { String::new() }
+                }
+                "slider" | "spinner" | "progress" => {
                     let (v, lo, hi) = tokio::join!(self.number(&i.0, "CurrentValue"), self.number(&i.0, "MinimumValue"), self.number(&i.0, "MaximumValue"));
                     match (v, lo, hi) {
                         (Some(v), Some(lo), Some(hi)) if hi > lo && hi < 1e9 => format!("{v} ({lo} to {hi})"),
@@ -662,9 +822,41 @@ impl Desktop {
             }
         }))
         .await;
-        let (mut nodes, mut text) = (vec![], vec![]);
+        let (mut nodes, mut text, mut flat) = (vec![], vec![], vec![]);
         let mut ids = self.ids.lock().unwrap();
-        let mut rows: Vec<(i32, i32, String)> = vec![];
+        let mut pieces: Vec<Piece> = vec![];
+        let place_of = |r: &Ref| order.get(r).copied().unwrap_or(usize::MAX);
+        let named = |i: &Item| match (clip(&i.6, 60), BOXES.contains(&i.7) || bits(&i.9) >> MODAL & 1 == 1) {
+            (n, true) if n.is_empty() => "a dialog, on top".into(),
+            (n, true) => format!("dialog: {n}, on top"),
+            (n, false) => n,
+        };
+        // The groups something is in, and whether that lies on top.
+        let around_it = |i: &Item| {
+            let mut all: Vec<&Item> = up(i).take_while(|q| q.0 != frame).collect();
+            // In a page, what is around the page is of no interest.
+            if let Some(n) = all.iter().rposition(|q| q.7 == PAGE) {
+                all.truncate(n);
+            }
+            let on_top = |q: &Item| BOXES.contains(&q.7) || bits(&q.9) >> MODAL & 1 == 1;
+            let top = all.iter().any(|q| on_top(q));
+            let mut groups: Vec<(usize, String)> = vec![];
+            for q in all.iter().rev().filter(|q| GROUPS.contains(&q.7) && (!q.6.trim().is_empty() || on_top(q)) || q.7 == PAGE && !q.6.trim().is_empty()) {
+                let name = named(q);
+                if groups.last().is_none_or(|g| g.1 != name) {
+                    groups.push((place_of(&q.0), name));
+                }
+            }
+            (groups, top)
+        };
+        let piece = |i: &Item, b: Extents, text: String, name: &str, what: What| {
+            let (groups, top) = around_it(i);
+            let row = up(i).find(|q| ROWS.contains(&q.7));
+            Piece { area: b, text, name: name.into(), what, row: row.map(|q| place_of(&q.0)), cells: row.is_some_and(|q| q.7 == ROW), flow: if i.7 == 73 { Some(place_of(&i.0)) } else { up(i).take(4).find(|q| q.7 == 73).map(|q| place_of(&q.0)) }, groups, top }
+        };
+        // Pictures without a word to them count for how much of the window has to be seen.
+        let room = seen.or(whole).map_or(0, |b| b.2 as i64 * b.3 as i64).max(1);
+        let mut drawn = 0i64;
         let mut words = vec![];
         let scale = |i: &Item| if own && above(i, PAGE).is_some() { dense } else { 1.0 };
         let place = |i: &Item, b: (i32, i32, i32, i32)| {
@@ -680,20 +872,73 @@ impl Desktop {
             above(i, PAGE).is_some() && matches!((view, a), (Some(v), Some(a)) if within(v, a))
         };
         // A browser's own buttons, the same in every look, take one line.
-        let (mut rim, mut nameless, browser) = (vec![], vec![], page_now.browser());
+        let (mut rim, mut nameless, mut empty, browser) = (vec![], vec![], vec![], page_now.browser());
         for (((i, r), b), v) in picked.into_iter().zip(boxes).zip(values) {
+            let unseen = b.is_some_and(|b| b.2 * b.3 <= 1);
             let b = b.unwrap_or((0, 0, 0, 0));
             let around = browser && above(i, PAGE).is_none();
+            if r == "picture" {
+                let (t, big) = (if hint(&i.6) { String::new() } else { clip(&i.6, 80) }, b.2 >= 90 && b.3 >= 60);
+                let canvas = matches!(i.7, 6 | 18);
+                if around || b.2 < 24 || b.3 < 24 || !canvas && t.is_empty() && !big {
+                    continue;
+                }
+                if i.7 != 27 || t.is_empty() {
+                    drawn += b.2 as i64 * b.3 as i64;
+                }
+                let a = place(i, b);
+                let at = a.filter(|_| big).map_or(String::new(), |a| format!(" [{:.0},{:.0},{:.0},{:.0}]", a[0], a[1], a[2], a[3]));
+                let kind = if canvas { "canvas" } else if i.7 == 107 { "video" } else { "picture" };
+                let line = format!("({kind}{at}{}{t})", if t.is_empty() { "" } else { " " });
+                flat.push(format!("- {line}"));
+                pieces.push(piece(i, b, line, &t, What::Words));
+                words.push(Node { id: 0, at: i.0.clone(), name: if t.is_empty() { kind.into() } else { t }, role: kind, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: a, password: false, behind, web: false, rim: around, raw: b, scale: scale(i) });
+                continue;
+            }
+            if r == "progress" {
+                let line = format!("{}{v}", if i.6.is_empty() { "progress: ".into() } else { format!("{}: ", clip(&i.6, 60)) });
+                if !around && !v.is_empty() {
+                    flat.push(format!("- {line}"));
+                    pieces.push(piece(i, b, line, "", What::Words));
+                }
+                continue;
+            }
+            // Said to show, but nobody can see it: a hint that waits for the pointer.
+            if r == "text" && unseen {
+                continue;
+            }
             if r == "text" {
-                let t = clip(&i.6, 140);
+                let t = clip(&i.6, if i.7 == 73 || i.7 == 116 { 300 } else { 140 });
                 if !t.is_empty() {
-                    rows.push((b.1, b.0, format!("- {t}")));
+                    let heading = i.7 == HEADING;
+                    flat.push(format!("{} {t}", if heading { "#" } else { "-" }));
+                    if !around {
+                        pieces.push(piece(i, b, t.clone(), &t, if heading { What::Heading } else { What::Words }));
+                    }
                     words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, raw: b, scale: scale(i) });
                 }
                 continue;
             }
             // A button with just a picture has its name in its tooltip.
-            let name = [i.6.clone(), label_below(i), i.8.clone()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty()).unwrap_or_default();
+            if r == "cell" && !around {
+                // Only a sheet's cells are worked one by one; those of a plain table are read.
+                let t = clip(&i.6, 90);
+                if t.is_empty() || bits(&i.9) & (1 << FOCUSABLE | 1 << SELECTABLE | 1 << SELECTED) == 0 {
+                    if !t.is_empty() {
+                        flat.push(format!("- {t}"));
+                        words.push(Node { id: 0, at: i.0.clone(), name: t.clone(), role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: false, raw: b, scale: scale(i) });
+                    } else if i.7 == CELL && above(i, ROW).is_some() {
+                        empty.push(place(i, b));
+                    }
+                    let what = if t.is_empty() { What::Gap } else { What::Words };
+                    pieces.push(piece(i, b, t.clone(), &t, what));
+                    continue;
+                }
+            }
+            let name = [i.6.clone(), label_below(i), i.8.clone()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty() && !hint(n)).unwrap_or_default();
+            if r == "listitem" && crate::scene::mark(&name) {
+                continue;
+            }
             // What can be pressed is told of also without one, and where it is.
             let bare = name.is_empty() && !["textbox", "terminal", "slider"].contains(&r);
             if bare && (around || b.2 < 3 || b.3 < 3 || !["button", "link", "checkbox", "radio", "toggle", "switch", "combobox", "menuitem", "tab"].contains(&r)) {
@@ -715,7 +960,17 @@ impl Desktop {
                 raw: b,
                 scale: scale(i),
             };
-            let (st, val) = (state(n.states), if n.password { "" } else { &n.value });
+            let (known, choice) = options.get(&i.0).cloned().unwrap_or_default();
+            let choice = if choice.is_empty() || n.states >> EXPANDED & 1 == 1 { String::new() } else { format!("options: {}", clip(&choice.join(" | "), 160)) };
+            let picked_in = chosen.get(&i.0).cloned().unwrap_or(known);
+            let val = if n.role == "combobox" && n.value.is_empty() { clip(&picked_in, 60) } else { n.value.clone() };
+            let mut st: Vec<&str> = state(n.states);
+            if n.role == "textbox" && n.has(READ_ONLY) && n.has(SENSITIVE) {
+                st.push("read only");
+            }
+            if !choice.is_empty() {
+                st.push(&choice);
+            }
             if around {
                 if n.role != "tab" {
                     rim.push(format!("{}{}", clip(&n.name, 40), if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) }));
@@ -732,21 +987,25 @@ impl Desktop {
                 nodes.push(n);
                 continue;
             }
-            rows.push((
-                b.1,
-                b.0,
-                format!(
-                    "d{id} {r} \"{}\"{}{}",
-                    clip(&n.name, 90),
-                    if val.is_empty() { String::new() } else { format!(" = \"{val}\"") },
-                    if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) }
-                ),
-            ));
+            let line = format!(
+                "d{id} {r} \"{}\"{}{}",
+                clip(&n.name, 90),
+                if val.is_empty() { String::new() } else { format!(" = \"{val}\"") },
+                if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) }
+            );
+            flat.push(line.clone());
+            pieces.push(piece(i, b, line, &n.name, What::Control));
             nodes.push(n);
         }
-        rows.sort_by_key(|r| (r.0 / 12, r.1));
-        text.extend(rows.into_iter().map(|r| r.2));
-        text.dedup();
+        text.extend(crate::scene::lines(pieces));
+        if page_now.at.is_some() && text.is_empty() && nameless.is_empty() {
+            text.push(format!("(Nothing of the page can be read{}.)", if busy { " yet: it is still loading" } else { ": it may be all picture" }));
+        }
+        flat.dedup();
+        let sheet: Vec<[f64; 4]> = empty.into_iter().flatten().collect();
+        if let (true, Some(a)) = (sheet.len() >= 6, sheet.first()) {
+            text.push(format!("(an empty cell is clicked by its place; the first is at {:.0},{:.0}, each {:.0}×{:.0})", a[0] + a[2] / 2.0, a[1] + a[3] / 2.0, a[2], a[3]));
+        }
         if !nameless.is_empty() {
             let more = nameless.len().saturating_sub(12);
             nameless.truncate(12);
@@ -755,8 +1014,9 @@ impl Desktop {
         if left > 0 {
             text.push(format!("(and {left} more things than can be told; `read` finds nothing of them, scroll to them or take a picture)"));
         }
+        rim.retain(|r| !USUAL.contains(&r.split(" (").next().unwrap_or(r).to_lowercase().as_str()));
         if !rim.is_empty() {
-            text.push(format!("(the browser's own: {})", clip(&rim.join(" | "), 300)));
+            text.push(format!("(the browser's own: {})", clip(&rim.join(" | "), 200)));
         }
         self.page.lock().unwrap().clone_from(&page_now);
         *self.stood.lock().unwrap() = (mine.cloned(), view);
@@ -764,8 +1024,9 @@ impl Desktop {
         let title = page_now.tabs.get(page_now.tab).map(|t| t.1.clone()).filter(|t| !t.is_empty()).unwrap_or(title);
         *self.last.lock().unwrap() = nodes;
         *self.words.lock().unwrap() = words;
+        *self.gaps.lock().unwrap() = sheet;
         self.text.lock().unwrap().clone_from(&text);
-        Ok(Window { app: app_name, title, text, mute, page: page_now })
+        Ok(Window { app: app_name, title, text, flat, mute, pictorial: drawn * 5 > room, page: page_now })
     }
 
     /// Finds a control by `d12` or by name in the last description.
@@ -872,6 +1133,20 @@ impl Desktop {
         let least = if count.contains(&words.len()) { words.len() } else { 1 };
         let found = l.iter().zip(count).filter(|(_, n)| *n >= least).map(|(t, _)| t);
         found.take(120).map(String::as_str).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What shows of the page in the window last looked at, or of the window; and where everything is that was told of it.
+    pub fn told(&self) -> (Option<[f64; 4]>, Vec<[f64; 4]>) {
+        let (window, view) = self.stood.lock().unwrap().clone();
+        let side = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0);
+        let view = view.or_else(|| window.map(|w| ["x", "y", "w", "h"].map(|k| side(&w, k))));
+        let of = |all: &Mutex<Vec<Node>>| all.lock().unwrap().iter().filter_map(|n| n.area).collect::<Vec<_>>();
+        (view, [of(&self.last), of(&self.words), self.gaps.lock().unwrap().clone()].concat())
+    }
+
+    /// The keyboard is in a field that doesn't say what is in it, as in editors that draw their text themselves.
+    pub fn silent(&self) -> bool {
+        self.last.lock().unwrap().iter().any(|n| n.role == "textbox" && n.has(FOCUSED) && n.value.is_empty())
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -1115,11 +1390,7 @@ impl Desktop {
 
     /// Inserts at the caret in one call, whatever the characters.
     pub async fn insert(&self, n: &Node, text: &str) -> bool {
-        let prop = self.bus.call_method(Some(n.at.0.as_str()), &n.at.1, Some("org.freedesktop.DBus.Properties"), "Get", &("org.a11y.atspi.Text", "CaretOffset"));
-        let caret = match tokio::time::timeout(Duration::from_millis(300), prop).await {
-            Ok(Ok(m)) => m.body().deserialize::<zbus::OwnedVariant>().ok().and_then(|v| i32::try_from(v).ok()).unwrap_or(-1),
-            _ => -1,
-        };
+        let caret: i32 = self.property(&n.at, "org.a11y.atspi.Text", "CaretOffset").await.unwrap_or(-1);
         caret >= 0 && self.call::<_, bool>(&n.at, "org.a11y.atspi.EditableText", "InsertText", &(caret, text, text.len() as i32)).await.unwrap_or(false)
     }
 
@@ -1156,11 +1427,44 @@ fn within(view: [f64; 4], a: [f64; 4]) -> bool {
 }
 
 fn state(states: u64) -> Vec<&'static str> {
-    let mut st: Vec<_> = [(CHECKED, "checked"), (SELECTED, "selected"), (EXPANDED, "open"), (PRESSED, "on"), (FOCUSED, "focused")].iter().filter(|s| states >> s.0 & 1 == 1).map(|s| s.1).collect();
-    if states >> SENSITIVE & 1 == 0 {
-        st.push("disabled")
+    let has = |s: u32| states >> s & 1 == 1;
+    let mut st: Vec<_> = [(CHECKED, "checked"), (PARTLY, "partly checked"), (SELECTED, "selected"), (EXPANDED, "open"), (PRESSED, "on"), (REQUIRED, "required"), (WRONG, "not valid"), (FOCUSED, "focused")].iter().filter(|s| has(s.0)).map(|s| s.1).collect();
+    if has(EXPANDABLE) && !has(EXPANDED) {
+        st.push("closed");
+    }
+    if !has(SENSITIVE) {
+        st.push(if has(READ_ONLY) { "read only" } else { "disabled" });
     }
     st
+}
+
+/// Where each thing comes in the window as it is written: what is in something right after it. What only was asked for later, because something
+/// in it was seen, comes where its first part does.
+fn in_order(items: &[Item], frame: &Ref) -> HashMap<Ref, usize> {
+    let at: HashMap<&Ref, usize> = items.iter().enumerate().map(|(n, i)| (&i.0, n)).collect();
+    let mut first: Vec<usize> = (0..items.len()).collect();
+    for n in 0..items.len() {
+        let (mut p, mut steps) = (at.get(&items[n].2).copied(), 0);
+        while let Some(q) = p.filter(|q| first[*q] > n && steps < 64) {
+            first[q] = n;
+            p = at.get(&items[q].2).copied();
+            steps += 1;
+        }
+    }
+    let mut below: HashMap<&Ref, Vec<usize>> = HashMap::new();
+    for (n, i) in items.iter().enumerate().filter(|(_, i)| i.0 != i.2) {
+        below.entry(&i.2).or_default().push(n);
+    }
+    below.values_mut().for_each(|k| k.sort_by_key(|n| first[*n]));
+    let mut out = HashMap::new();
+    let mut todo: Vec<usize> = at.get(frame).copied().into_iter().collect();
+    while let Some(n) = todo.pop() {
+        if out.insert(items[n].0.clone(), out.len()).is_some() {
+            continue;
+        }
+        todo.extend(below.get(&items[n].0).into_iter().flatten().rev());
+    }
+    out
 }
 
 /// A tab's title without what Chrome says after it about its memory.

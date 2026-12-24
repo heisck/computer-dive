@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>Settings of the workshop</title>
+<style>body{font:15px system-ui;margin:24px 40px;color:#222;display:grid;grid-template-columns:1fr 1fr;gap:18px 60px}h1{grid-column:1/-1;margin:0}fieldset{border:1px solid #ccc;border-radius:8px}label{display:block;margin:6px 0}
+.sw{display:inline-block;width:40px;height:22px;border-radius:11px;background:#bbb;vertical-align:middle;cursor:pointer}.sw[aria-checked=true]{background:#1a7f37}.bad{color:#c00}.card{border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0}
+[role=tab]{padding:6px 12px;border:0;background:none;font:inherit}[role=tab][aria-selected=true]{border-bottom:3px solid #06c}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px 10px;text-align:left}</style>
+<h1>Settings of the workshop</h1>
+<fieldset><legend>Delivery</legend><label><input type="radio" name="d"> By post</label><label><input type="radio" name="d" checked> Collect it</label><label><input type="radio" name="d" disabled> By drone</label></fieldset>
+<fieldset><legend>Billing</legend><label><input type="radio" name="b" checked> By post</label><label><input type="radio" name="b"> By mail</label><label><input type="checkbox" checked> Send a receipt</label><label><input type="checkbox" id="some"> All branches</label></fieldset>
+<fieldset><legend>Person</legend><label>Full name <input required value="Ama Boateng"></label><label>Email <input type="email" value="ama@" aria-invalid="true" aria-describedby="e"></label><div id="e" class="bad">That address is not complete</div>
+<label>Country <select><option>Ghana<option>Togo<option>Benin (north)</select></label><label>Password <input type="password" value="hunter2"></label><label>Note <textarea readonly>Fixed by the office</textarea></label></fieldset>
+<fieldset><legend>Machine</legend><label>Speed <input type="range" min="0" max="200" value="120"></label><label>Copies <input type="number" min="1" max="9" value="3"></label>
+<span id="q">Quiet mode</span> <span class="sw" role="switch" aria-checked="true" aria-labelledby="q" tabindex="0"></span><br><span id="t">Turbo</span> <span class="sw" role="switch" aria-checked="false" aria-labelledby="t" tabindex="0"></span>
+<p>Filling: <progress max="100" value="40" aria-label="Tank"></progress></p></fieldset>
+<div><div role="tablist"><button role="tab" aria-selected="false">Open jobs</button><button role="tab" aria-selected="true">Finished jobs</button></div>
+<table><tr><th aria-sort="descending">Job<th>Hours<th>Paid<tr><td>Table<td>12<td>yes<tr><td>Chair<td>5<td>no</table></div>
+<div><div class="card"><b>Oak plank</b> 24.00 <button>Add to cart</button></div><div class="card"><b>Pine plank</b> <s>15.00</s> 11.50 <button>Add to cart</button></div><div class="card"><b>Ash plank</b> 31.00 <button disabled>Add to cart</button> Sold out</div></div>
+<details><summary>More about delivery</summary><p>Hidden words.</p></details><details open><summary>Opening times</summary><p>Monday to Friday, 8 to 17</p></details>
+<div><img alt="A bench with two legs" width="60" height="40" style="background:#c96"> <button aria-haspopup="menu" aria-expanded="false">Actions</button> <button aria-pressed="true">Pin</button> <a href="#x" aria-current="page">Overview</a></div>
+<script>document.getElementById("some").indeterminate = true</script>

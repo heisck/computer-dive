@@ -96,8 +96,9 @@ impl Protocol for Claude {
         out.push(Do::Send(match c {
             Cmd::User(t) => user(&t),
             Cmd::Seen(t, j) => {
+                let kind = crate::app::mime(&j);
                 let data = base64::engine::general_purpose::STANDARD.encode(j);
-                json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": t}, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]}})
+                json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": t}, {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}]}})
             }
             // Done inside the CLI, without a model.
             Cmd::Clear => user("/clear"),

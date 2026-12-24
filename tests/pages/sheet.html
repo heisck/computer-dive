@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Budget - Sheet</title><style>body{font:14px system-ui;margin:0}#bar{padding:8px;border-bottom:1px solid #ccc}#fx{width:420px}[role=grid]{border-collapse:collapse}[role=grid] td,[role=grid] th{border:1px solid #ddd;height:24px;min-width:92px;padding:0 6px;text-align:left}th{background:#f3f3f3}td[aria-selected=true]{outline:2px solid #1a73e8}</style>
+<div id="bar"><button aria-label="Bold"><b>B</b></button> <button aria-label="Sum">Σ</button> <span id="at">B4</span> <input id="fx" aria-label="Formula" value="=SUM(B2:B3)"></div><table role="grid" aria-label="Sheet 1"></table>
+<div role="tablist"><button role="tab" aria-selected="true">Sheet 1</button><button role="tab" aria-selected="false">Sheet 2</button></div>
+<script>
+const rows = [["Item", "June", "July", "Paid"], ["Rent", "1200", "1200", "yes"], ["Food", "430", "395", ""], ["Total", "1630", "1595", ""]], t = document.querySelector("table"), L = "ABCDEFGH";
+t.innerHTML = "<tr><th></th>" + [...L].map((l) => `<th>${l}</th>`).join("") + "</tr>" + Array.from({ length: 26 }, (_, r) => `<tr><th>${r + 1}</th>` + [...L].map((l, c) => `<td role="gridcell" tabindex="-1" aria-selected="${r === 3 && c === 1}">${rows[r]?.[c] ?? ""}</td>`).join("") + "</tr>").join("");
+</script>
