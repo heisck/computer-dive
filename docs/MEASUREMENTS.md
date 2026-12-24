@@ -453,6 +453,7 @@ What is slow is the recogniser and the listener. The echo filter takes out nothi
 |---|---|---|
 | while Dive drags, same machine and moment, 14 rounds each | 4 rounds with clicks nobody made, 1 with one missing | none too many, 1 of 700 missing |
 | while Dive points, GNOME held up by 0 to 25 ms on purpose | one missing in 4 of 8 rounds | none in 22 rounds |
+| pressed exactly between Dive's getting there and its click, on purpose | 0 of 20 came to the user's place | 14 of 14 |
 
 Our own button was looked at 2 ms after letting go; on a busy computer it was still down and was taken for the user's. The one still missing fell
 between two clicks 36 ms apart. A press that begins and ends while our button is down is told to nobody and can't be given back.
