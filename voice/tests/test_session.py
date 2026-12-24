@@ -121,8 +121,9 @@ def test_a_quiet_voice_alone_is_not_behind_anybody():
 
 
 def test_ones_own_quiet_ending_is_kept():
-    out = run(OPEN, [(3.0, 3.95)], 6.0, behind=[(3.95, 4.3)])
-    assert said(out) == [(False, "Open the paint tab")]
+    ending = [("read", 4.4, 4.6), ("it", 4.65, 4.75), ("to", 4.8, 4.9), ("me.", 4.95, 5.15)]
+    out = run(OPEN + ending, [(3.0, 4.3)], 7.0, behind=[(4.3, 5.2)])
+    assert " ".join(t for _, t in said(out)) == "Open the paint tab read it to me" and not any(b for b, _ in said(out))
 
 
 def test_the_same_person_quieter_after_a_silence_is_not_behind():
