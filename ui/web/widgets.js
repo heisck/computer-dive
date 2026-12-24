@@ -8,7 +8,7 @@
     // Buttons and figures written one after another are set out in a row or a grid, so the model need not lay them out.
     const tidy = () => {
       for (const box of [document.body, ...document.body.querySelectorAll('div, section, article, form')]) {
-        if (box.matches('.row, .col, .grid, .seg, .flow, .bars, .cols, .legend') || getComputedStyle(box).display !== 'block') continue;
+        if (box.matches('.row, .col, .grid, .seg, .flow, .bars, .cols, .legend') || /flex|grid/.test(getComputedStyle(box).display)) continue;
         for (const [kind, name] of [['button', 'row actions'], ['.stat', 'grid']]) {
           let run = [];
           const end = () => {

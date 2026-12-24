@@ -100,7 +100,7 @@ class Lens {
         this._blurs = PASSES.map(() => shared.blur.copy());
         const content = new Content();
         content.lens = this;
-        this.actor = new Clutter.Actor({content, reactive: false});
+        this.actor = new Clutter.Actor({name: 'computer-dive-glass', content, reactive: false});
         this.actor.set_pivot_point(0.5, 0.5);
     }
 
@@ -239,6 +239,8 @@ class Lens {
             pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.CLAMP_TO_EDGE);
             pipeline.set_uniform_float(at, 2, 1, [far / w, far / h]);
             to.buffer.draw_textured_rectangle(pipeline, 0, 0, w, h, 0, 0, 1, 1);
+            // At once: the passes go to and fro between two, which Cogl may not have waiting on each other.
+            to.buffer.flush();
             source = to;
         });
         return source;
