@@ -4,17 +4,18 @@
   const { Courier, glide } = window.Motion;
   const Sprite = /** @type {any} */ (window).Sprite;
   const Pointer = /** @type {any} */ (window).Pointer;
-  const { outline } = Pointer;
+  const { outline, MIDDLE } = Pointer;
   const LEAN = Math.atan2(7.5, 18.6); // from straight down to the way its body lies
 
-  const BLUE = '#2f6bff', SIDE = 60, RING = 68, MIDDLE = [8, 17]; // how large the two sprites are, and the middle of the pointer from its tip
+  const INK = '#141519', RING = 68;
+  const side = () => 2 * Math.ceil(30 * Pointer.unit); // how large the cursor's sprite is, with room for it to turn and stretch
   const RIPPLES = [{ after: 0, lasts: 420, r: 21, wide: 2 }, { after: 70, lasts: 510, r: 30, wide: 1.25 }];
 
   class Drop {
     /** @param {HTMLElement} el @param {HTMLElement} ripple @param {(stop: any) => void} arrived */
     constructor(el, ripple, arrived) {
       this.el = el;
-      this.sprite = new Sprite('cursor', el, SIDE, SIDE);
+      this.sprite = new Sprite('cursor', el, side(), side());
       this.ripple = new Sprite('ring', ripple, RING, RING);
       this.act = '';        // what it is doing where it is: scroll
       this.touched = 0; this.at = [0, 0]; // when the click was whose rings still spread, and where
@@ -87,6 +88,7 @@
     }
     /** @param {number} density the screen's pixels for each of ours */
     scale(density) {
+      this.sprite.width = this.sprite.height = side();
       this.sprite.scale(density); this.ripple.scale(density);
       if (this.out && !this.raf) this.draw(); // standing still, nothing else would
     }
@@ -124,7 +126,7 @@
         if (u < 0) continue;
         const size = 0.15 + 0.85 * (1 - (1 - u) ** 4), ring = r * size;
         g.globalAlpha = 0.95 * (1 - (1 - (1 - u) ** 4));
-        for (const [colour, width] of [['#fff', (wide + 3) * size], [BLUE, wide * size]]) {
+        for (const [colour, width] of [['#fff', (wide + 3) * size], [INK, wide * size]]) {
           g.beginPath();
           g.arc(0, 0, ring - (wide * size) / 2, 0, Math.PI * 2);
           g.strokeStyle = /** @type {string} */ (colour); g.lineWidth = /** @type {number} */ (width);
@@ -139,10 +141,10 @@
       const c = this.courier;
       if (this.drawn !== c.round) { this.path = outline(c.round); this.drawn = c.round; }
       const long = 1 + c.stretch * 0.22 * (1 - c.round), wide = 1 / long, press = 1 - c.squash * 0.24, turn = c.angle - LEAN;
-      const sx = this.size * wide * press, sy = this.size * long * press;
+      const sx = this.size * Pointer.unit * wide * press, sy = this.size * Pointer.unit * long * press, half = this.sprite.width / 2;
       // The middle of its body goes to the middle of the canvas; the tip lands on the very spot, down to parts of a pixel.
       const [mx, my] = MIDDLE.map((v) => v * (1 - c.round)), a = (mx * Math.cos(LEAN) - my * Math.sin(LEAN)) * sx, b = (mx * Math.sin(LEAN) + my * Math.cos(LEAN)) * sy;
-      const left = Math.floor(c.x + a * Math.cos(turn) - b * Math.sin(turn) - SIDE / 2), top = Math.floor(c.y + a * Math.sin(turn) + b * Math.cos(turn) - SIDE / 2);
+      const left = Math.floor(c.x + a * Math.cos(turn) - b * Math.sin(turn) - half), top = Math.floor(c.y + a * Math.sin(turn) + b * Math.cos(turn) - half);
       const g = this.sprite.clean(c.x - left, c.y - top);
       g.save();
       g.rotate(turn); g.scale(sx, sy); g.rotate(LEAN); // it stretches along its own length, which leans
@@ -156,10 +158,11 @@
     /** Arrows while it scrolls. Nothing for typing: a line that blinks beside it looks like a text cursor gone astray. */
     sign(g) {
       if (this.act === 'scroll') {
+        g.scale(Pointer.unit, Pointer.unit);
         for (const [tip, base] of [[-4, 2.1], [12, 5.9]]) {
           g.beginPath(); g.moveTo(30.5, tip); g.lineTo(35, base); g.lineTo(26, base); g.closePath();
           g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.6; g.stroke();
-          g.fillStyle = BLUE; g.fill();
+          g.fillStyle = INK; g.fill();
         }
       }
     }

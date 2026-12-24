@@ -250,6 +250,7 @@ class App:
         self.typing, self.typing_since = False, 0.0
         self.glass = {}  # page -> (its width, the lenses it asked for)
         self.connected, self.passing, self.greeted = False, 0, False
+        self.settings = None  # GNOME's own, for its dark preference and how large the user has their pointer
 
         GLib.set_prgname("computer-dive")
         Gdk.set_program_class("computer-dive")
@@ -391,7 +392,8 @@ class App:
             GLib.idle_add(lambda: [p.view.set_zoom_level(self.scale) for p in self.pages.values()] and False)
 
     def measures(self):
-        return {"t": "host", "screen": self.desktop, "density": self.density, "grain": self.grain}
+        return {"t": "host", "screen": self.desktop, "density": self.density, "grain": self.grain,
+                "pointer": self.settings.get_int("cursor-size") if self.settings else 24}
 
     def place_answer(self, at):
         """Where the answer stands, with some room around it, in desktop coordinates."""
@@ -511,6 +513,7 @@ class App:
                 page.post([{"t": "host", "dark": self.dark}])
 
         self.settings.connect("changed::color-scheme", changed)
+        self.settings.connect("changed::cursor-size", lambda *_: [page.post([self.measures()]) for page in self.pages.values()])
         changed()
 
     def let_through(self, ms):

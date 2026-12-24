@@ -363,12 +363,40 @@ await test('bead and cursor: what the host gets is what the page would show', as
   const last = await page.evaluate(() => {
     const m = /** @type {any} */ (window).out.filter((m) => m.t === 'sprite' && m.name === 'cursor' && m.px).at(-1), px = /** @type {any} */ (Uint8Array).fromBase64(m.px);
     const at = (x, y) => [...px.slice(((y - m.y) * 2 * m.w + (x - m.x) * 2) * 4).slice(0, 4)];
-    return { w: m.w, h: m.h, n: px.length, body: at(505, 415), outside: at(m.x, m.y), rings: /** @type {any} */ (window).out.filter((m) => m.name === 'ring').map((m) => !!m.px) };
+    return { w: m.w, h: m.h, n: px.length, body: at(504, 410), outside: at(m.x, m.y), rings: /** @type {any} */ (window).out.filter((m) => m.name === 'ring').map((m) => !!m.px) };
   });
-  assert.deepEqual([last.w, last.h, last.n], [120, 120, 120 * 120 * 4]);
+  assert.deepEqual([last.w, last.h, last.n], [76, 76, 76 * 76 * 4]);
   assert.ok(last.body[3] === 255 && Math.max(...last.body.slice(0, 3)) < 100, `not its dark body: ${last.body}`);
   assert.deepEqual(last.outside, [0, 0, 0, 0]);
   assert.ok(last.rings.length > 5 && last.rings.at(-1) === false && last.rings[0], 'the rings of a click never came or never went');
+  await page.close();
+});
+
+await test('cursor: no larger than the pointer of the user, its tip on the very spot, black at work and at rest', async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  await page.goto(`${base}/answer.html`);
+  for (const density of [1, 1.25, 2]) {
+    await send(page, { t: 'host', density });
+    await send(page, { t: 'state', mode: 'acting' }); // it stays out
+    await send(page, { t: 'cursor', x: 500, y: 400, act: 'click' });
+    await page.waitForTimeout(900);
+    const seen = await page.evaluate((density) => {
+      const m = /** @type {any} */ (window).out.filter((m) => m.name === 'cursor' && m.px).at(-1), px = /** @type {any} */ (Uint8Array).fromBase64(m.px);
+      let [left, top, right, bottom] = [1e9, 1e9, -1e9, -1e9], blue = 0;
+      for (let i = 0; i < m.w * m.h; i++) {
+        if (px[i * 4 + 3] < 128) continue;
+        const x = m.x + (i % m.w) / density - 500, y = m.y + Math.floor(i / m.w) / density - 400;
+        left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1 / density); bottom = Math.max(bottom, y + 1 / density);
+        if (px[i * 4] > px[i * 4 + 2] + 40) blue++;
+      }
+      return { left, top, right, bottom, blue };
+    }, density);
+    // The rim lies around the tip, as thick as it is everywhere.
+    assert.ok(Math.abs(seen.left + 1.5) <= 1 && Math.abs(seen.top + 1.5) <= 1, `its tip is off at ${density}: ${JSON.stringify(seen)}`);
+    assert.ok(seen.right - seen.left <= 16 && seen.bottom - seen.top <= 22 && seen.bottom - seen.top >= 18, `not the size of a pointer at ${density}: ${JSON.stringify(seen)}`);
+    assert.equal(seen.blue, 0);
+  }
   await page.close();
 });
 
@@ -475,7 +503,11 @@ await test('cursor: standing still, it is drawn anew when the screen changes its
   await page.waitForTimeout(700);
   await send(page, { t: 'host', density: 1.25 });
   await page.waitForTimeout(100);
-  assert.equal(await page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.name === 'cursor' && m.px).at(-1).w), 75);
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.name === 'cursor' && m.px).at(-1).w), 48); // 38 of the page's
+  // For a user with a larger pointer it is as much larger.
+  await send(page, { t: 'host', density: 1.25, pointer: 48 });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.name === 'cursor' && m.px).at(-1).w), 95);
   await page.close();
 });
 
@@ -562,6 +594,22 @@ await test('bead: idle does nothing at all', async () => {
   await panel.waitForTimeout(400);
   assert.equal(await animating(), 0);
   assert.equal(await frames(), before, 'frames are being requested');
+});
+await test('bead: the cursor in it is centred by its weight, and never turns blue before it has melted', async () => {
+  const seen = await panel.evaluate(() => [1, 1.25, 2].map((ratio) => {
+    const o = new (/** @type {any} */ (window).Orb)(document.createElement('canvas'), 52), of = (/** @type {CanvasRenderingContext2D} */ g) => g.getImageData(0, 0, o.canvas.width, o.canvas.width).data;
+    o.scale(ratio);
+    const n = o.canvas.width, a = of(o.arrow.getContext('2d'));
+    let x = 0, y = 0, all = 0;
+    for (let i = 0; i < n * n; i++) if (a[i * 4 + 3] > 200) { x += i % n + 0.5; y += Math.floor(i / n) + 0.5; all++; }
+    // On its way into the liquid: how much of it is blue while it still looks like a cursor.
+    const melting = [0, 0.1, 0.2, 0.3, 0.4].map((much) => { o.mode = 'listening'; o.talk = much; o.paint(); const d = of(o.ctx); let blue = 0; for (let i = 0; i < n * n; i++) if (d[i * 4 + 3] > 200 && d[i * 4 + 2] > d[i * 4] + 40) blue++; return blue; });
+    return { x: x / all / n * 52 - 26, y: y / all / n * 52 - 26, melting };
+  }));
+  for (const { x, y, melting } of seen) {
+    assert.ok(Math.hypot(x, y) < 0.6, `${x}, ${y} from the middle`);
+    assert.deepEqual(melting, [0, 0, 0, 0, 0]);
+  }
 });
 await test('bead: at work a drop leaps out of a pool and dives back; with reduced motion the pool lies still', async () => {
   // Where the liquid is, `s` seconds into the work: how much of it in the upper half, the lower, and the whole picture.

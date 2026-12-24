@@ -169,7 +169,7 @@ def main():
                 if seen is lands:
                     core.send("cursor", x=at[0], y=at[1], act="move")
                     d.pump(0.5)
-                seen.append(latency(lambda: core.send("cursor", x=x, y=y, act="move"), px + 11, py + 14))
+                seen.append(latency(lambda: core.send("cursor", x=x, y=y, act="move"), px + 5, py + 10))
             at = (x, y)
         print("cursor message → it sets off:", quantiles(leaves))
         print("cursor message → it is there:", quantiles(lands))
