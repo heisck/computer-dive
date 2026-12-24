@@ -25,7 +25,7 @@ r = go("see('Country').map((x) => x.role + ' ' + x.value).join('~')"); ok = "com
 l = show("frames"); told("frames", l, "Trip planner", r'button "Start again"', r'button "Next step"', r"Book a table at The Lantern", r'"Your name"', r'checkbox "Remind me" \(checked\)', r'button "Deep button"')
 l = show("shadow"); told("shadow", l, r'- Tea (\| )?4.20 \| ' + N + 'button "Buy"', r'- Coffee (\| )?6.80 \| ' + N + 'button "Buy"', r'checkbox "Gift wrap" \(checked\)')
 l = show("sheet"); told("sheet", l, r'"Formula" = "=SUM\(B2:B3\)"', r'A \| B \| C \| D', r'3 \| .*"?Food"? \| .*"?430"? \| .*"?395"?', r'"1630" \(selected', r"5 to 2\d \(empty\)", r'tab "Sheet 1" \(selected\)', no=("something is drawn",))
-l = show("canvas"); told("canvas", l, r'button "New game"', "White to move", r"\(canvas ")
+l = show("canvas"); told("canvas", l, r'button "New game"', "White to move", r"\(canvas ", r"\(picture Draw an arrow\).*\(picture Rub out\)", no=(r"\(canvas.*\n- \(canvas",))
 # Where a program looks, each thing still has a line of its own.
 r = go("see().map((x) => x.name || x.text).join('~')"); ok = "New game" in r and "Undo" in r and " | " not in r.split("\n")[0]; fails += not ok; print("ok  " if ok else "FAIL", "programs see them one by one |", r[:120].replace("\n", " "))
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

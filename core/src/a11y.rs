@@ -643,6 +643,15 @@ impl Desktop {
         }
         let kit = self.kit(&app).await;
         let mut chosen = if kit == "Chromium" { HashMap::new() } else { self.spell(&mut items).await };
+        let full: HashSet<Ref> = items.iter().map(|i| i.2.clone()).collect();
+        if kit == "Chromium" {
+            // What a hint says of something that is only drawn, which Firefox gives as its name.
+            let bare: Vec<usize> = items.iter().enumerate().filter(|(_, i)| i.7 == SECTION && i.6.is_empty() && bits(&i.9) >> SHOWING & 1 == 1 && !full.contains(&i.0)).map(|(n, _)| n).take(100).collect();
+            let at: Vec<Ref> = bare.iter().map(|&n| items[n].0.clone()).collect();
+            for (n, t) in bare.into_iter().zip(self.each(&at, |i| self.property::<String>(i, ACC, "Description")).await) {
+                items[n].6 = t.unwrap_or_default();
+            }
+        }
         let parent: HashMap<&Ref, &Ref> = items.iter().map(|i| (&i.0, &i.2)).collect();
         let by: HashMap<&Ref, &Item> = items.iter().map(|i| (&i.0, i)).collect();
         let inside = |r: &Ref| {
@@ -686,7 +695,8 @@ impl Desktop {
                 if r.is_empty() && s >> EDITABLE & 1 == 1 && s >> FOCUSABLE & 1 == 1 {
                     r = "textbox";
                 }
-                if PICTURES.contains(&i.7) && !up(i).take(5).any(&is_control) {
+                let hinted = i.7 == SECTION && !i.6.is_empty() && !full.contains(&i.0);
+                if (PICTURES.contains(&i.7) || hinted) && !up(i).take(5).any(&is_control) {
                     r = "picture";
                 }
                 // The words of a heading are told once, and a mark only says something in a table.
@@ -702,8 +712,12 @@ impl Desktop {
             Some(c) => {
                 if bits(&i.9) >> SELECTED & 1 == 1 {
                     chosen.insert(c, i.6.clone());
-                } else if *r == "text" && by.get(&c).is_some_and(|q| q.6 != i.6) {
-                    chosen.entry(c).or_insert_with(|| i.6.clone());
+                } else {
+                    // GTK has it as an entry without a name, with the words inside.
+                    let name = if *r == "listitem" && i.6.is_empty() { label_below(i) } else if *r == "text" { i.6.clone() } else { String::new() };
+                    if !name.is_empty() && by.get(&c).is_some_and(|q| q.6 != name) {
+                        chosen.entry(c).or_insert(name);
+                    }
                 }
                 false
             }
@@ -844,6 +858,8 @@ impl Desktop {
         };
         // A browser's own buttons, the same in every look, take one line.
         let (mut rim, mut nameless, mut empty, browser) = (vec![], vec![], vec![], page_now.browser());
+        let mut sheets = vec![];
+        let close = |a: Extents, b: Extents| [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)].iter().all(|(a, b)| (a - b).abs() <= 6);
         for (((i, r), b), v) in picked.into_iter().zip(boxes).zip(values) {
             let unseen = b.is_some_and(|b| b.2 * b.3 <= 1);
             let b = b.unwrap_or((0, 0, 0, 0));
@@ -851,10 +867,15 @@ impl Desktop {
             if r == "picture" {
                 let (t, big) = (if hint(&i.6) { String::new() } else { clip(&i.6, 80) }, b.2 >= 90 && b.3 >= 60);
                 let canvas = matches!(i.7, 6 | 18);
-                if around || b.2 < 24 || b.3 < 24 || !canvas && t.is_empty() && !big {
+                let least = if i.7 == SECTION { 12 } else { 24 };
+                // Drawings often lie one upon another.
+                if around || b.2 < least || b.3 < least || !canvas && t.is_empty() && !big || canvas && sheets.iter().any(|s: &(Extents, String)| s.1 == t && close(s.0, b)) {
                     continue;
                 }
-                if i.7 != 27 || t.is_empty() {
+                if canvas {
+                    sheets.push((b, t.clone()));
+                }
+                if !matches!(i.7, 27 | SECTION) || t.is_empty() {
                     drawn += b.2 as i64 * b.3 as i64;
                 }
                 let a = place(i, b);
