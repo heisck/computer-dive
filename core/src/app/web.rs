@@ -137,7 +137,7 @@ impl App {
             for t in all_tabs {
                 if home.is_some_and(|h| shows(&t.1, h)) || been.contains(&t.0) {
                     sure.push(t);
-                } else if home.is_none() && front_page(url) && resembles(&t.1, &host) {
+                } else if home.is_none() && front_page(url) && resembles(&t.1, host) {
                     likely.push(t);
                 }
             }
@@ -147,7 +147,7 @@ impl App {
                 self.show_tab(a, &tab).await;
                 let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
                 self.in_front(w.filter(|w| Some(*w) != own(&all))).await?;
-                if self.until(1500, |now| now.front() == Some(&tab) && !now.url.is_empty()).await && (home.is_some() || self.shown_is(&host).await) {
+                if self.until(1500, |now| now.front() == Some(&tab) && !now.url.is_empty()).await && (home.is_some() || self.shown_is(host).await) {
                     *self.tab.lock().unwrap() = Some(tab);
                     let left = if home.is_some() { "" } else { " as it was left ({new: true} opens another)" };
                     return Ok(format!("{title} was open already, its tab is in front{left}"));

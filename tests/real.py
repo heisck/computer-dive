@@ -55,6 +55,7 @@ def job(name, clip, secs):
             if f["title"]: behind.append((T(), f["title"]))
             stop.wait(.25)
     threading.Thread(target=look, daemon=True).start()
+    others = {w["title"] for w in windows() if "Paint" not in w["title"]} | {"Notes to self"}   # Paint may ask for a file in a window of its own
     soon(lambda: "Paint" in front()["title"], 20); time.sleep(4); shot(f"{name}-1"); back = None
     if busy():
         by_hand("Notes to self"); away = T(); back = soon(lambda: "Paint" in front()["title"] and T(), 45)
@@ -62,7 +63,7 @@ def job(name, clip, secs):
         elif busy(): check(f"{name}: comes back to the front when the user has gone elsewhere", False, front()["title"])
     done = free(secs); stop.set(); shot(f"{name}-2"); inf = [m["text"] for a, m in ui if a > t and m["t"] == "goal"]
     check(f"{name}: comes to an end", bool(done), f"{T() - t:.0f} s", inf)
-    acts = [a for a, m in ui if a > t and m["t"] == "cursor" and m.get("act") not in (None, "idle")]; away = [(round(a - t, 1), w) for a in acts[1:] for w in [next((w for b, w in behind if b > a + .3), "Paint")] if "Paint" not in w]
+    acts = [a for a, m in ui if a > t and m["t"] == "cursor" and m.get("act") not in (None, "idle")]; away = [(round(a - t, 1), w) for a in acts[1:] for w in [next((w for b, w in behind if b > a + .3), "Paint")] if w in others]
     check(f"{name}: every step is taken in the paint window, in front", len(acts) > 0 and not away, len(acts), "steps", away[:4]); stages = [a - t for a, m in ui if a > t and m["t"] == "cursor"]; print("    seen at", [round(s, 1) for s in stages][:40])
     check(f"{name}: no other browser window", len(chromes()) == len(had), chromes()); by_hand("Paint"); time.sleep(.5); shot(f"{name}-3"); n = tabs(); check(f"{name}: in the tab there is", n == 2, n, c.look()["r"].split("\n")[0])
 if "draw" in parts:

@@ -4,7 +4,6 @@
 // what lies under a text frosted. Nothing runs while nothing behind it changes.
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
@@ -56,8 +55,7 @@ function canvas(context, width, height) {
 }
 
 const Content = GObject.registerClass({Implements: [Clutter.Content]}, class ComputerDiveGlass extends GObject.Object {
-    /** @type {Lens} */
-    lens;
+    lens = /** @type {Lens} */ (/** @type {any} */ (null));
 
     vfunc_get_preferred_size() {
         return [false, 0, 0];
@@ -314,7 +312,7 @@ class Pane {
             this.window = found;
             if (found) {
                 const meta = found.meta_window;
-                this._signals = [
+                this._signals = /** @type {[any, number][]} */ ([
                     ...['position-changed', 'size-changed'].map(what => [meta, meta.connect(what, () => this.place())]),
                     [found, found.connect('notify::visible', () => this.place())],
                     [found, found.connect('destroy', () => {
@@ -322,7 +320,7 @@ class Pane {
                         this._signals = [];
                         this._orphan();
                     })],
-                ];
+                ]);
             }
         }
         this.place();
