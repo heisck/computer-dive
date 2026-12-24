@@ -453,7 +453,7 @@ impl Desktop {
     }
 
     /// Asks the same about many things.
-    async fn each<'a, T, F: Future<Output = T>>(&self, all: &'a [Ref], ask: impl Fn(&'a Ref) -> F) -> Vec<T> {
+    async fn each<'a, A, T, F: Future<Output = T>>(&self, all: &'a [A], ask: impl Fn(&'a A) -> F) -> Vec<T> {
         let turns = tokio::sync::Semaphore::new(AT_ONCE);
         let turns = &turns;
         join_all(all.iter().map(|a| {
@@ -559,7 +559,7 @@ impl Desktop {
         let ((left, top), (right, end)) = (from?, to?);
         let (wide, high) = ((right - left + 1).clamp(0, 60), (end - top + 1).clamp(0, 100));
         let places: Vec<(i32, i32)> = (0..high).flat_map(|r| (0..wide).map(move |c| (top + r, left + c))).collect();
-        let cells: Vec<Option<Ref>> = join_all(places.iter().map(|p| async move { self.call(at, "org.a11y.atspi.Table", "GetAccessibleAt", p).await.ok() })).await;
+        let cells = self.each(&places, |p| async move { self.call::<_, Ref>(at, "org.a11y.atspi.Table", "GetAccessibleAt", p).await.ok() }).await;
         let cells: Vec<Ref> = cells.into_iter().collect::<Option<_>>()?;
         let texts = self.each(&cells, |c| async move { self.call::<_, String>(c, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.unwrap_or_default() }).await;
         let mut rows: Vec<(i32, Cells)> = vec![];

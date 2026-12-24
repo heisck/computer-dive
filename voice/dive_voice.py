@@ -376,8 +376,6 @@ class Engine:
         if t == "hotwords" and isinstance(msg.get("words"), list):
             self.stt.set_hotwords(msg["words"])
             self.names.set([str(w) for w in msg["words"]])
-        elif t == "doing":
-            session.doing = str(msg.get("text") or "")
         elif t == "cut":
             session.cut(msg.get("utt"))
         elif t == "sounds" and isinstance(msg.get("want"), list):

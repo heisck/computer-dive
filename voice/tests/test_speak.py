@@ -190,6 +190,48 @@ def test_a_reading_that_can_not_be_used_leaves_nothing(it):
     assert link[-1]["why"] == "Other words were heard." and not list(s.folder.iterdir())
 
 
+def test_a_new_reading_that_can_not_be_used_leaves_the_voice_they_had(it):
+    s, _ = it
+    read_aloud(s, talk(6))
+    s.command({"t": "clone", "do": "use"})
+    until(lambda: s.cloning == "done")
+    had, know = (s.folder / "mine.wav").read_bytes(), s.model.know
+
+    def only_the_old(name, folder, text):
+        if folder != s.folder:
+            raise ValueError("Other words were heard.")
+        know(name, folder, text)
+    s.model.know = only_the_old
+    read_aloud(s, talk(7))
+    s.command({"t": "clone", "do": "use"})
+    until(lambda: s.cloning == "ready")
+    assert s.voice == MINE and MINE in s.names() and (s.folder / "mine.wav").read_bytes() == had
+    assert sorted(k.name for k in s.folder.iterdir()) == ["mine.mtv", "mine.wav"]
+
+
+def test_an_answer_is_not_said_into_their_recording(it, heard):
+    s, link = it
+    s.recorder.start = lambda: None
+    s.command({"t": "clone", "do": "open"})
+    s.command({"t": "clone", "do": "record"})
+    s.command({"t": "speak", "text": "It is done.", "start": True, "end": True})
+    time.sleep(0.2)
+    assert not s.model.spoke and not s.busy and {"t": "quiet"} in link
+
+
+def test_a_panel_closed_while_a_voice_is_learnt_stays_closed(it):
+    s, link = it
+    go, know = threading.Event(), s.model.know
+    s.model.know = lambda *a: (go.wait(3), know(*a))
+    read_aloud(s, talk(6))
+    s.command({"t": "clone", "do": "use"})
+    s.command({"t": "clone", "do": "close"})
+    go.set()
+    until(lambda: s.voice == MINE)
+    time.sleep(0.1)
+    assert s.cloning == "" and link.of("clone")[-1]["state"] == ""
+
+
 def test_the_panel_must_be_open_to_record(it):
     s, link = it
     for do in ("record", "use", "play", "stop", "delete"):

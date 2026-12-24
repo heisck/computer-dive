@@ -89,6 +89,22 @@ def test_with_headphones_on_nothing_is_added_and_the_user_is_heard():
     assert e.settled is True and near[int(3.2 * 50):].mean() > 0.95
 
 
+def test_with_headphones_on_a_stop_is_heard_as_soon_as_a_sound_begins():
+    video, user = _voice(9, 12), _voice(9, 13) * 0.2
+    video[4 * SR:5 * SR] = user[:5 * SR] = 0            # quiet for a second; then both begin at once
+    _, near = _run(Echo(), user + np.random.default_rng(2).normal(size=len(user)) * 0.0008, video)
+    assert np.mean(near[int(5.15 * 50):int(6.2 * 50)] == True) > 0.8    # noqa: E712  (it can be None)
+
+
+def test_when_the_headphones_come_off_the_video_is_soon_known_again():
+    video = _voice(14, 14)
+    mic = np.random.default_rng(3).normal(size=len(video)) * 0.0008
+    video[4 * SR:5 * SR] = 0
+    mic[5 * SR:] += _room(video)[5 * SR:]
+    _, near = _run(Echo(), mic, video)
+    assert np.mean(near[8 * 50:] == True) < 0.1    # noqa: E712  (it can be None)
+
+
 def test_the_room_is_still_known_after_the_user_cut_in():
     """They speak on after the computer fell silent; when it speaks again, that is not them."""
     video, user = _voice(12, 10), _voice(12, 11) * 0.8

@@ -126,10 +126,8 @@ def demo(core, pause=1.0):
     step("state", 0.2, mode="listening")
     for i in range(20):
         step("level", 0.05, v=0.25 + 0.6 * abs((i % 7) - 3) / 3)
-    step("transcript", 0.3, text="open YouTube and find", final=False)
     step("predict", 0.4, box=[420, 300, 180, 42], label="YouTube")
     step("vad", 0.3, speaking=False)
-    step("transcript", 0.3, text="open YouTube and find the newest MKBHD video", final=True)
     step("state", 0.3, mode="thinking")
     step("state", 0.3, mode="acting")
     step("cursor", 0.5, x=200, y=600, ms=0, act="move")

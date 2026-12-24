@@ -302,6 +302,7 @@ class Streak(Sprite):
         if self.shown:
             self.shown = False
             self.lay([])
+            self.sheet = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
             # Nothing of it is left for GNOME to lay over the screen.
             self.at, self.size = None, (1, 1)
             self.window.set_size_request(1, 1)

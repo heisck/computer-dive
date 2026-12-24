@@ -467,8 +467,7 @@
     let prev = -2; return [...take].sort((a, b) => a - b).map((i) => { const gap = i !== prev + 1 && prev >= 0 ? "…\n" : ""; prev = i; return gap + clean(lines[i], 400); }).join("\n") + (take.size ? "\n(only the lines about that; there is more here, which read() gives)" : "");
   };
   const readSoon = (q, ms) => until(() => read(q), ms);
-  const names = () => { const o = []; for (const { el, b } of collect(false)) { const n = name(el); if (n && n.length < 40 && !o.includes(n) && hittable(el, b)) o.push(n); if (o.length >= 60) break; } return o; };
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, names, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();

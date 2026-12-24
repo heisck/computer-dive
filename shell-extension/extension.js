@@ -27,7 +27,6 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="KeepPicture"/>
   <method name="Glass"><arg type="s" name="name" direction="in"/><arg type="d" name="width" direction="in"/><arg type="s" name="lenses" direction="in"/><arg type="b" direction="out"/></method>
   <method name="GlassPose"><arg type="s" name="pose" direction="in"/><arg type="d" name="from" direction="in"/></method>
-  <signal name="WindowsChanged"/>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
 </interface></node>`;
 
@@ -51,7 +50,7 @@ export default class ComputerDive extends Extension {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
         const sharing = this._sharing = new Sharing();
-        const windows = this._windows = new Windows(() => this._signal('WindowsChanged', null));
+        const windows = this._windows = new Windows();
         const glass = this._glass = new Glass();
         /** @type {Record<string, (...args: any[]) => any>} */
         const methods = {

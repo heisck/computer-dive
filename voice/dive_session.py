@@ -158,6 +158,7 @@ class Session:
         p = self.vad(frame)                              # always: it follows the sound over time
         if p >= self.cfg.speech_off and self.over is not None:
             self._over.append((self.pos / SR, self.over))
+            del self._over[:-4000]                       # a film without a word of theirs
         # Nobody answers to the first half second of a sound, and by then it is known; who was speaking already goes on.
         if not self.near and (self.near is False or not self.active):
             p = 0.0

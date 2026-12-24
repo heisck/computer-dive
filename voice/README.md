@@ -35,8 +35,8 @@ machine compiles the runtime for about a minute), and again after each reconnect
 - Messages produced while the core is unreachable are dropped, not queued: a late clause must not act.
 - **Local gate: off**, because the model did not pass ([gate/README.md](gate/README.md), which also lists the public
   data used). With `DIVE_GATE=1`, every `partial` and `clause` carries `gate: {me, whole, halt, sure}` (said to the
-  assistant, already a whole instruction, means "halt"; `sure` stays null while `gate.json` clears no answers), the core
-  may say what it is doing with `{"t":"doing","text":…}` ("" = nothing), and a sentence the gate is sure is unfinished
+  assistant, already a whole instruction, means "halt"; `sure` stays null while `gate.json` clears no answers), a
+  sentence the gate is sure is unfinished
   waits 0.9 s of silence.
 - `sounds {want:[…]}` asks for finger snaps, claps, knocks or doorbells; each one heard goes out as `sound`. Only a sound
   that begins suddenly is judged, 0.27 s (snap) or 0.43 s (the rest) after it began, in about 2 ms. With none asked for,

@@ -6,7 +6,7 @@ args = [a for a in sys.argv[1:] if not a.startswith("--")]; every = "--all" in s
 home = pathlib.Path(os.environ.get("XDG_STATE_HOME") or pathlib.Path.home() / ".local/state") / "computer-dive/sessions"
 logs = [pathlib.Path(args[0])] if args else sorted(home.glob("*.jsonl"))[-1:]
 if not logs: sys.exit(f"no sessions in {home}")
-QUIET = {"level", "partial", "cursor", "transcript", "vad", "predict", "say_delta", "state", "note", "stats"}  # many a second, or told elsewhere
+QUIET = {"level", "partial", "cursor", "vad", "predict", "say_delta", "state", "note", "stats"}  # many a second, or told elsewhere
 
 def cut(t, n=1500): t = str(t).strip(); return t if every or len(t) <= n else t[:n] + " …"
 def put(ms, what, text): print(f"{ms / 1000:8.2f} {what:9} " + cut(text).replace("\n", "\n" + " " * 19))

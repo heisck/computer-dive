@@ -9,7 +9,7 @@ def watch():
     for l in c.ui:
         m = json.loads(l)
         if m["t"] in ("level",): continue
-        s = {"transcript": lambda: ("CLAUSE " if m.get("final") is not False else "…") + m["text"], "state": lambda: f'state {m["mode"]} {m.get("task") or ""}', "say": lambda: "SAY " + m["text"], "cursor": lambda: f'cursor {m.get("act")} {m.get("x")},{m.get("y")}', "vad": lambda: f'voice {"on" if m["speaking"] else "off"}', "predict": lambda: f'predict {m.get("label")}' if m.get("box") else None}.get(m["t"], lambda: m["t"] + " " + str(m)[:120])()
+        s = {"state": lambda: f'state {m["mode"]} {m.get("task") or ""}', "say": lambda: "SAY " + m["text"], "cursor": lambda: f'cursor {m.get("act")} {m.get("x")},{m.get("y")}', "vad": lambda: f'voice {"on" if m["speaking"] else "off"}', "predict": lambda: f'predict {m.get("label")}' if m.get("box") else None}.get(m["t"], lambda: m["t"] + " " + str(m)[:120])()
         if s and s != last and not (s.startswith("…") and "-v" not in sys.argv): print(f"   {T():6} {s[:150]}", flush=True)
         last = s
 threading.Thread(target=watch, daemon=True).start()

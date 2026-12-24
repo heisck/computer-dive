@@ -107,7 +107,9 @@ class Echo:
         self._now = 0.7 * self._now + 0.3 * now
         # After a pause the recordings may line up differently: then it takes a moment again, else it is seen at once.
         self._good = self._good * (self._since > 1) + (self._left < 0.2 * self._in)
-        known = self._heard >= KNOWN and (self._since >= KNOWN + SHORT or self._good >= 10)
+        # With headphones on there is nothing to line up. Should they come off, `_moved` sees it.
+        bare = self.settled and (self._usual < 1).sum() < 3
+        known = self._heard >= KNOWN and (self._since >= KNOWN + SHORT or self._good >= 10 or bare)
         if known and self._now > NEAR:
             if not self._hang:
                 self._due = min(self._due, SOON)

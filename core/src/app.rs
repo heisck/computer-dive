@@ -913,7 +913,7 @@ impl App {
                 }
                 let (Some(x), Some(y)) = (at[0].as_f64(), at[1].as_f64()) else { continue };
                 *spot.lock().unwrap() = Some((x, y));
-                let _ = ui.send(json!({"t": "cursor", "x": x.round(), "y": y.round(), "ms": 60, "act": if at[2] == "click" { "click" } else { "type" }}));
+                let _ = ui.send(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": if at[2] == "click" { "click" } else { "type" }}));
                 tokio::time::sleep(Duration::from_millis(45)).await;
             }
         });
@@ -1003,7 +1003,7 @@ impl App {
 
     fn cursor(&self, x: f64, y: f64, act: &str) {
         *self.spot.lock().unwrap() = Some((x, y));
-        self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "ms": 60, "act": act}));
+        self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": act}));
         if let Some(d) = self.desk.clone() {
             tokio::spawn(async move { d.keep_picture().await });
         }
@@ -1016,7 +1016,7 @@ impl App {
             let Some(b) = me.browser_ready() else { return };
             if let Ok(o) = b.eval("__dive.origin()").await {
                 let f = |i: usize| o[i].as_f64().unwrap_or(0.0);
-                me.show(json!({"t": "cursor", "x": f(0) + across, "y": (f(1) - up).max(12.0), "ms": 60, "act": "click"}));
+                me.show(json!({"t": "cursor", "x": f(0) + across, "y": (f(1) - up).max(12.0), "act": "click"}));
             }
         });
     }
@@ -1044,13 +1044,8 @@ impl App {
                 self.went.store(self.window_at(p).await, Ordering::SeqCst);
             }
             let r = self.act_inner(a).await;
-            // A window that was clicked on comes to the front a moment later on a busy desktop; until then it would seem that the user went there.
-            let went = self.went.load(Ordering::SeqCst);
-            if at.is_some() && r.is_ok() && went != 0 && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.id != went) {
-                let end = Instant::now() + Duration::from_millis(400);
-                while Instant::now() < end && !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
-                    tokio::time::sleep(Duration::from_millis(15)).await;
-                }
+            if at.is_some() && r.is_ok() {
+                self.arrived().await;
             }
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
@@ -1106,6 +1101,23 @@ impl App {
             };
             *b = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
+    }
+
+    /// A window that was clicked on comes to the front a moment later on a busy desktop; until then it would seem that the user went there, or what is
+    /// typed would go to the one before. False if it doesn't come.
+    async fn arrived(&self) -> bool {
+        let went = self.went.load(Ordering::SeqCst);
+        if went == 0 || self.bench.lock().unwrap().as_ref().is_none_or(|b| b.id == went) {
+            return true;
+        }
+        let end = Instant::now() + Duration::from_millis(400);
+        while !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
+            if Instant::now() > end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        true
     }
 
     fn went_to(&self, w: &Value) -> bool {
@@ -1441,6 +1453,9 @@ impl App {
                 }
                 let b = self.browser().await?;
                 b.ready(Duration::from_millis(wait)).await;
+                if let (Some((x, y)), Some(d)) = (self.point(&target), &self.desk) {
+                    d.apart(x, y).await;
+                }
                 if !target.is_empty() && !(self.point(&target).is_none() && b.eval(&format!("__dive.holds({})", json!(target))).await.is_ok_and(|v| v == true)) {
                     self.click(&target, "left", 1, wait, None).await?;
                 }
@@ -2038,6 +2053,9 @@ impl App {
                 d.apart(x, y).await;
             }
             self.click(on, "left", 1, wait, None).await?;
+            if !self.arrived().await {
+                bail!("the window at {on} was clicked but did not come to the front, so nothing was typed");
+            }
             ""
         } else {
             on
@@ -2096,8 +2114,10 @@ impl App {
             if let Some(n) = &n {
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
-                        // Browsers let only the keyboard in.
-                        a.focus(n).await;
+                        // Browsers let only the keyboard in. Without it, all of what has it would be replaced.
+                        if !a.focus(n).await && !n.has(a11y::FOCUSED) {
+                            bail!("\"{field}\" would not take the keyboard, so nothing was typed");
+                        }
                         if n.role == "spinner" {
                             d.key("ctrl+a").await?;
                         }
@@ -3020,7 +3040,8 @@ impl App {
     /// The whole screen, small: enough to see how it is laid out where its text says what is there. With it the model begins its program
     /// at once far more often than with the text alone, and it is soon sent.
     pub async fn sketch(&self) -> Result<(String, Vec<u8>)> {
-        let (v, p) = self.small(self.frames().await?).await?;
+        let Ok(f) = self.frames().await else { return self.grab(None, self.wide() / 2.0, Kind::Webp).await };
+        let (v, p) = self.small(f).await?;
         self.given(&v);
         Ok((v.told(), p.to_vec()))
     }

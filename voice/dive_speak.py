@@ -283,6 +283,10 @@ class Speaker:
             self.link.send({"t": "quiet"})
 
     def speak(self, text: str, start: bool, end: bool):
+        if self.cloning in ("recording", "playing"):   # it would be in their recording
+            if end:
+                self.link.send({"t": "quiet"})
+            return
         if start:
             self.pieces = Pieces()                     # an answer that is still being said is not cut off by the next one
         self.busy, self.last = True, time.monotonic()
@@ -365,26 +369,39 @@ class Speaker:
             self.keep(audio)
         except Exception as exc:                       # noqa: BLE001
             print(f"dive-speak: cloning: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-            self.forget()
-            self.sound = None
-            self._show("ready", str(exc) if isinstance(exc, ValueError) else "That didn't work. Read it once more, a little slower.")
+            if self.cloning == "making":               # else the panel was closed meanwhile
+                self.sound = None
+                self._show("ready", str(exc) if isinstance(exc, ValueError) else "That didn't work. Read it once more, a little slower.")
             return
         self.voice = MINE
         self.tell()
         self.link.send({"t": "voice", "name": MINE})
-        self._show("done")
+        if self.cloning == "making":
+            self._show("done")
 
     def keep(self, audio: np.ndarray):
-        self.forget()
-        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        """Makes it their voice. If it can't be used, the one they had stays."""
+        new = self.folder / "new"
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir(mode=0o700, parents=True)
         os.chmod(self.folder, 0o700)
-        at = self.folder / "mine.wav"
+        at = new / "mine.wav"
         with os.fdopen(os.open(at, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f, wave.open(f, "wb") as w:
             w.setparams((1, 2, self.model.rate, 0, "NONE", ""))
             w.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
-        self.model.know(MINE, self.folder, READ)
-        for made in self.folder.glob("mine.*"):
+        self.model.unknow(MINE)
+        try:
+            self.model.know(MINE, new, READ)
+        except Exception:
+            shutil.rmtree(new)
+            self._mine()
+            raise
+        for old in self.folder.glob("mine.*"):
+            old.unlink()
+        for made in new.glob("mine.*"):
             os.chmod(made, 0o600)
+            made.rename(self.folder / made.name)
+        new.rmdir()
 
     def forget(self):
         """The recording and the voice made from it, on disk and in the model."""
@@ -392,6 +409,7 @@ class Speaker:
         self.model.unknow(MINE)
         for made in self.folder.glob("mine.*"):
             made.unlink()
+        shutil.rmtree(self.folder / "new", ignore_errors=True)
         if had:
             self.voice = "" if self.voice == MINE else self.voice
             self.tell()

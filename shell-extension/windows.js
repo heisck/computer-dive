@@ -1,5 +1,4 @@
 // Window boxes for the agent, focusing by id, and keeping Computer Dive's own windows on top and out of the way.
-import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -21,14 +20,10 @@ function appName(window) {
 }
 
 export class Windows {
-    constructor(changed) {
-        this._changed = changed;
-        this._pending = 0;
+    constructor() {
         this._watched = new Map(); // window → signal ids
         this._signals = [
             [global.display, global.display.connect('window-created', (_d, window) => this._watch(window))],
-            [global.display, global.display.connect('notify::focus-window', () => this._notify())],
-            [global.display, global.display.connect('restacked', () => this._notify())],
         ];
         all().forEach(window => this._watch(window));
     }
@@ -87,17 +82,12 @@ export class Windows {
     _watch(window) {
         if (this._watched.has(window))
             return;
-        const ids = ['position-changed', 'size-changed', 'notify::title', 'notify::minimized', 'workspace-changed']
-            .map(name => window.connect(name, () => this._notify()));
-        // The class of a new window can arrive after the window itself.
-        ids.push(window.connect('notify::wm-class', () => this._keepAbove(window)));
-        ids.push(window.connect('unmanaged', () => {
-            this._unwatch(window);
-            this._notify();
-        }));
-        this._watched.set(window, ids);
+        this._watched.set(window, [
+            // The class of a new window can arrive after the window itself.
+            window.connect('notify::wm-class', () => this._keepAbove(window)),
+            window.connect('unmanaged', () => this._unwatch(window)),
+        ]);
         this._keepAbove(window);
-        this._notify();
     }
 
     _keepAbove(window) {
@@ -113,21 +103,8 @@ export class Windows {
         this._watched.delete(window);
     }
 
-    _notify() {
-        if (this._pending)
-            return;
-        this._pending = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
-            this._pending = 0;
-            this._changed();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
     destroy() {
         cancel();
-        if (this._pending)
-            GLib.source_remove(this._pending);
-        this._pending = 0;
         this._signals.forEach(([object, id]) => object.disconnect(id));
         [...this._watched.keys()].forEach(window => this._unwatch(window));
     }

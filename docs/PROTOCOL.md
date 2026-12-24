@@ -45,7 +45,7 @@ filter takes it out of the microphone like a video's.
 ## core → ui
 | `t` | Fields |
 |---|---|
-| `cursor` | `x`,`y`,`ms` (flight time, 0 = jump), `act`: `move`\|`click`\|`type`\|`scroll`\|`drag`\|`idle`, `label`? |
+| `cursor` | `x`,`y`, `act`: `move`\|`click`\|`type`\|`scroll`\|`drag`\|`idle` |
 | `predict` | `box`:[x,y,w,h] or `null`, `label` — what the agent expects to act on next, shown before the user finishes |
 | `draw` | `id`, `shapes`: [Shape], `ttl`? (ms) — replaces the drawing with the same `id` |
 | `erase` | `id`? (none = every drawing and the answer, `say` = the answer) |
@@ -98,7 +98,7 @@ false while they hold a button down. What they do with the mouse happens where t
 again. `Press(b down) → b` is the left button there, false if nothing is pointed at; `Rest()` ends it ·
 `KeepPicture()`: what is about to be done may change the pointer's picture, and the user goes on seeing the one they had until they move ·
 `Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · `ExpectSession()`: the screen and pointer
-session that starts next is ours, so GNOME's "Stop Screen Sharing" button isn't lit for it (others still light it) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
+session that starts next is ours, so GNOME's "Stop Screen Sharing" button isn't lit for it (others still light it) · signal `UserInput(s kind)` (`mouse`\|`esc`).
 
 ### The glass
 Only the compositor has what is behind our windows, so it draws the glass: `shell-extension/glass.js` puts a lens just below the window titled

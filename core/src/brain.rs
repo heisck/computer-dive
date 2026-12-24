@@ -1669,8 +1669,11 @@ with just the answer. A new program waits for this one to end, unless its first 
         }
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
         let Some(picture) = picture else { return Ok(Out::Text(text)) };
-        let (n, j) = picture?;
-        Ok(Out::Image(format!("{text}\n{n}"), j))
+        // Without it, what the program did still has to be told, or it would be done again.
+        Ok(match picture {
+            Ok((n, j)) => Out::Image(format!("{text}\n{n}"), j),
+            Err(e) => Out::Text(format!("{text}\n(no picture: {e:#})")),
+        })
     }
 }
 

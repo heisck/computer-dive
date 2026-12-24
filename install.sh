@@ -73,7 +73,7 @@ if [ -n "$uninstall" ]; then
   [ "$(readlink "$bin/dive")" != "$app/dive" ] || rm -f -- "${bin:?}/dive"
   rm -f -- "${share:?}/applications/${id:?}.desktop" "${share:?}/icons/hicolor/scalable/apps/${id:?}.svg"
   rm -rf -- "${share:?}/gnome-shell/extensions/${uuid:?}"
-  say "Computer Dive is gone. What it learned and your settings are still in $share/computer-dive and ~/.config/computer-dive."
+  say "Computer Dive is gone. What it learned and your settings are still in $share/computer-dive and ~/.config/computer-dive, its logs and any sound you had it keep in ${XDG_STATE_HOME:-$HOME/.local/state}/computer-dive."
   exit 0
 fi
 
