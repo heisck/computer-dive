@@ -53,8 +53,9 @@ pub struct App {
     pub ours: Mutex<Vec<[f64; 4]>>,
     /// Sounds a program waits for, which the voice part then listens for.
     pub sounds: watch::Sender<Vec<&'static str>>,
-    /// What the user said about when they are to be listened to, in the model's words; kept until they change it.
-    pub rule: Mutex<String>,
+    pub rule: Mutex<crate::called::Rule>,
+    /// What they call us.
+    pub called: crate::called::Names,
     seq: AtomicU64,
     /// Where the last picture given to the model was taken: left, top, and screen pixels to each of its own.
     shot: Mutex<(f64, f64, f64)>,
@@ -267,7 +268,8 @@ impl App {
             sounds: watch::channel(vec![]).0,
             talking: watch::channel(false).0,
             unheard: watch::channel(false).0,
-            rule: Mutex::new(std::fs::read_to_string(crate::paths::data().join("listen.txt")).unwrap_or_default()),
+            rule: Mutex::new(crate::called::Rule::load()),
+            called: crate::called::Names::load(),
             vague: Default::default(),
             unseen: Default::default(),
             launching: Default::default(),

@@ -1274,14 +1274,17 @@ impl Brain {
             "room" => self.app.rooms().await?,
             "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
             "listen" => {
-                let rule = a["rule"].as_str().unwrap_or_default().trim().to_string();
-                write_private(&crate::paths::data().join("listen.txt"), &rule)?;
-                if rule.is_empty() {
+                let rule = crate::called::Rule::new(a["rule"].as_str().unwrap_or_default().trim(), a["until"].as_str().unwrap_or_default())?;
+                if rule.text.is_empty() {
                     // Else the listener goes on expecting what they had to say first.
                     self.jobs.lock().unwrap().clear();
                     *self.goal.lock().unwrap() = None;
                 }
                 *self.app.rule.lock().unwrap() = rule;
+                Value::Null
+            }
+            "called" => {
+                self.app.called.add(a["name"].as_str().unwrap_or_default())?;
                 Value::Null
             }
             "sleep" => {

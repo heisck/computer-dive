@@ -167,6 +167,20 @@ impl Ear {
         self.judge(utt, &format!("{doing}{SURE}"), text, false).await
     }
 
+    /// They called us by name, so nobody needs to judge whom these words are for. `on`: there is something to begin with.
+    pub fn named(&self, utt: u64, text: &str, on: bool) -> Heard {
+        let v = if on { Heard::Go } else { Heard::You };
+        let mut n = self.now.lock().unwrap();
+        if n.id < utt {
+            *n = Utterance { id: utt, ..Default::default() };
+        }
+        n.ours |= n.id == utt;
+        if n.id == utt && text.len() >= n.judged.len() {
+            (n.judged, n.heard) = (text.into(), Some(v));
+        }
+        v
+    }
+
     /// The verdict on exactly these words, if they were judged while they were being said.
     pub fn judged(&self, utt: u64, text: &str) -> Option<Heard> {
         let n = self.now.lock().unwrap();

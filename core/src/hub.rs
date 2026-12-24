@@ -41,6 +41,10 @@ struct Hub {
     weighed: tokio::sync::Mutex<(u64, String, Option<Heard>)>,
     /// When the user was last told that nobody is listening for "stop".
     warned: Mutex<Option<Instant>>,
+    /// When they last called us by name, or went on talking to us after that.
+    called: Mutex<Option<Instant>>,
+    /// Sentences their rule kept from us that would have been for us, and when they were last told.
+    missing: Mutex<(Vec<Instant>, Option<Instant>)>,
     /// The request being carried out without the model.
     quick: Mutex<Option<String>>,
     /// Somebody is speaking right now, words or not.
@@ -79,12 +83,18 @@ struct Speech {
     sent: Option<Instant>,
     /// Pieces of it that didn't seem meant for us.
     left: Vec<String>,
+    /// They were left out for a rule of theirs, so only our name brings them back.
+    ruled: bool,
 }
 
 /// How far back the listener is told what was said and shown.
 const LATELY: Duration = Duration::from_secs(120);
 /// How long something that didn't seem meant for us can still turn out to belong to what is.
 const BELONGS: Duration = Duration::from_secs(30);
+/// For so long after they called us, or after words that were for us since then, we are in conversation and no rule of theirs is in the way.
+const TALKING_TO_US: Duration = Duration::from_secs(30);
+/// How long it has to be quiet before a rule for the time of a video ends.
+const VIDEO_OVER: Duration = Duration::from_secs(60);
 /// A sentence without a new word for so long isn't being said any more, whatever became of its end.
 const SILENT: Duration = Duration::from_secs(5);
 /// Unless a voice is still heard: on a busy computer its words can be many seconds late.
@@ -145,7 +155,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     }
     let brain = Brain::new(app.clone(), brain, token.clone());
     let (inbox, mut rx) = mpsc::unbounded_channel();
-    let hub = Arc::new(Hub { app: app.clone(), brain: brain.clone(), token: token.clone(), inbox, ear: Ear::new(ear), braked: AtomicU64::new(0), typed: AtomicU64::new(0), cut: Default::default(), from: AtomicU64::new(0), given: Default::default(), hushed: AtomicBool::new(false), speech: Default::default(), shown: Default::default(), weighed: Default::default(), warned: Default::default(), quick: Default::default(), voiced: AtomicBool::new(false), voice: broadcast::channel(64).0, guess: Default::default(), media: AtomicBool::new(false), aloud: AtomicBool::new(false), muted: AtomicBool::new(false), clear: AtomicBool::new(false) });
+    let hub = Arc::new(Hub { app: app.clone(), brain: brain.clone(), token: token.clone(), inbox, ear: Ear::new(ear), braked: AtomicU64::new(0), typed: AtomicU64::new(0), cut: Default::default(), from: AtomicU64::new(0), given: Default::default(), hushed: AtomicBool::new(false), speech: Default::default(), shown: Default::default(), weighed: Default::default(), warned: Default::default(), called: Default::default(), missing: Default::default(), quick: Default::default(), voiced: AtomicBool::new(false), voice: broadcast::channel(64).0, guess: Default::default(), media: AtomicBool::new(false), aloud: AtomicBool::new(false), muted: AtomicBool::new(false), clear: AtomicBool::new(false) });
 
     // What it decides, and what the user is shown.
     for (from, mut feed) in [("core", brain.log.subscribe()), ("shown", app.ui.subscribe())] {
@@ -248,6 +258,16 @@ pub async fn run(args: &[String]) -> Result<()> {
             let e = crate::sound::watch(|on| {
                 h.aloud.store(on, Ordering::Relaxed);
                 let _ = h.voice.send(json!({"t": "duck", "on": on}));
+                if !on && h.app.rule.lock().unwrap().quiet {
+                    let h = h.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(VIDEO_OVER).await;
+                        let mut rule = h.app.rule.lock().unwrap();
+                        if rule.quiet && !h.aloud.load(Ordering::Relaxed) {
+                            *rule = Default::default();
+                        }
+                    });
+                }
             });
             if let Err(e) = e.await {
                 eprintln!("sound: {e:#}; words from a playing video may be taken for yours");
@@ -516,7 +536,7 @@ impl Hub {
         let now = Instant::now();
         let mut s = match all.iter().position(|s| s.utt == utt) {
             Some(i) => all.remove(i),
-            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![] },
+            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![], ruled: false },
         };
         // A clause is only a part of its sentence; half-heard words come with all that was said before them.
         if !clause || text.len() > s.text.len() {
@@ -612,12 +632,12 @@ impl Hub {
     }
 
     /// Pieces that were left out and may belong to what is being taken now: those of the same sentence, and those from shortly before it.
-    fn missed(&self, utt: u64) -> (Vec<String>, Vec<String>) {
+    fn missed(&self, utt: u64, named: bool) -> (Vec<String>, Vec<String>) {
         let cut = self.cut.lock().unwrap().map(|c| c.0);
         let mut all = self.speech.lock().unwrap();
         let Some(from) = all.iter().find(|s| s.utt == utt).map(|s| s.began) else { return Default::default() };
         let (mut same, mut others) = (vec![], vec![]);
-        for s in all.iter_mut().filter(|s| s.utt <= utt) {
+        for s in all.iter_mut().filter(|s| s.utt <= utt && (named || !s.ruled)) {
             let left = std::mem::take(&mut s.left);
             if s.utt == utt {
                 same = left;
@@ -682,6 +702,29 @@ impl Hub {
         due
     }
 
+    /// Their rule about when to listen, unless they are talking to us already.
+    fn rule(&self) -> String {
+        if self.called.lock().unwrap().is_some_and(|t| t.elapsed() < TALKING_TO_US) { String::new() } else { self.app.rule.lock().unwrap().text.clone() }
+    }
+
+    /// A rule that keeps out words which would have been for us is easily forgotten, and then they talk to nobody. They are told what it waits for.
+    async fn kept_out(self: Arc<Self>, utt: u64, text: String) {
+        let doing = format!("{}\nLately:{}", self.brain.doing(), self.lately(utt));
+        if self.mixed() || !matches!(self.ear.judge(0, &doing, &text, false).await, Some(Heard::Go | Heard::Stop)) || self.rule().is_empty() {
+            return;
+        }
+        let mut m = self.missing.lock().unwrap();
+        m.0.retain(|t| t.elapsed() < Duration::from_secs(60));
+        m.0.push(Instant::now());
+        if m.0.len() < 2 || m.1.is_some_and(|t| t.elapsed() < Duration::from_secs(120)) {
+            return;
+        }
+        *m = (vec![], Some(Instant::now()));
+        let name = self.app.called.usual();
+        self.app.say(&format!("Talking to me? You asked me to wait for “{name}”. Say “{name}, listen to everything” to end that."), "info", &Value::Null);
+        let _ = self.brain.log.send(json!({"t": "kept_out", "text": text}));
+    }
+
     /// Whether a playing video may be what was heard.
     fn mixed(&self) -> bool {
         self.aloud.load(Ordering::Relaxed) && !self.clear.load(Ordering::Relaxed)
@@ -717,11 +760,25 @@ impl Hub {
                 doing += &format!("\nLately:{lately}");
             }
         }
-        let rule = self.app.rule.lock().unwrap().clone();
+        // Our name, wherever it stands and however it was misheard, settles whom the sentence is for.
+        let named = if utt > 0 { self.app.called.called(text) } else { None };
+        if named.is_some() {
+            *self.called.lock().unwrap() = Some(Instant::now());
+        }
+        let rule = self.rule();
         if utt > 0 && !rule.is_empty() {
             doing += &format!("\nTheir rule: {rule}");
         }
-        let v = self.ear.judge(utt, &doing, text, partial).await;
+        let mut v = match named {
+            // What is left to tell is whether it should halt, which only matters while there is something to halt.
+            Some(more) if !working => Some(self.ear.named(utt, text, more > 1)),
+            _ => self.ear.judge(utt, &doing, text, partial).await,
+        };
+        if let Some(more) = named
+            && !matches!(v, Some(Heard::Stop | Heard::Go | Heard::You))
+        {
+            v = Some(self.ear.named(utt, text, more > 1));
+        }
         if v.is_none() && self.ear.down.load(Ordering::Relaxed) && self.remind() {
             self.app.say("Saying stop doesn't work right now. Press Esc.", "warn", &Value::Null);
             let _ = self.brain.log.send(json!({"t": "listener", "error": "no listener is running"}));
@@ -744,6 +801,9 @@ impl Hub {
             let _ = self.brain.log.send(json!({"t": "halted", "text": text, "judge_ms": self.ear.last_ms.load(Ordering::Relaxed)}));
         }
         if utt > 0 && v.ours() {
+            if let Some(t) = self.called.lock().unwrap().as_mut().filter(|t| t.elapsed() < TALKING_TO_US) {
+                *t = Instant::now();
+            }
             self.ours(utt);
             if v == Heard::Go && partial {
                 self.begin(utt, text);
@@ -818,7 +878,7 @@ impl Hub {
             v = h.await.ok().flatten();
         }
         if s.utt > 0 && v.is_none() {
-            let sure = self.app.rule.lock().unwrap().is_empty() && known != Some(Heard::Room) && !self.mixed() && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
+            let sure = self.rule().is_empty() && known != Some(Heard::Room) && !self.mixed() && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
             if !sure {
                 v = self.listen(s.id, &all, false).await;
             }
@@ -842,9 +902,13 @@ impl Hub {
         }
         // Where nobody can tell what it is about yet, it waits for what comes next.
         if matches!(v, Some(Heard::Room | Heard::More)) && s.utt > 0 {
-            // What their own rule leaves out stays out.
-            if self.app.rule.lock().unwrap().is_empty() {
-                self.about(s.utt, |x| x.left.push(s.text.chars().take(400).collect()));
+            let ruled = !self.rule().is_empty();
+            self.about(s.utt, |x| {
+                x.ruled = ruled;
+                x.left.push(s.text.chars().take(400).collect());
+            });
+            if ruled {
+                tokio::spawn(self.clone().kept_out(s.utt, all));
             }
             let _ = self.brain.log.send(json!({"t": "ignored", "text": s.text}));
             self.app.show(json!({"t": "state", "mode": if self.working() { "acting" } else { "idle" }}));
@@ -879,7 +943,7 @@ impl Hub {
                 }
             }
         }
-        let (same, others) = if s.utt > 0 { self.missed(s.utt) } else { Default::default() };
+        let (same, others) = if s.utt > 0 { self.missed(s.utt, self.app.called.called(&all).is_some()) } else { Default::default() };
         for t in same.into_iter().rev() {
             s.text = format!("{t} {}", s.text);
         }

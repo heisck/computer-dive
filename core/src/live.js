@@ -60,7 +60,8 @@
     widget: (id, html, o) => { host("widget", { ...o, id, html }); },
     reflex: (fn, o) => host("reflex", { ...o, code: typeof fn === "function" ? `const mem = ${JSON.stringify(o?.mem ?? {})}, play = ${fn}; function frame(s, io) { return play(s, io, mem); }` : fn }),
     when: (sound, fn) => { heard[host("when", { sound, on: typeof fn === "function" })] = fn; },
-    listen: (rule) => { host("listen", { rule: rule ?? "" }); },
+    listen: (rule, o) => { host("listen", { rule: rule ?? "", until: o?.until }); },
+    called: (name) => { host("called", { name }); },
     remember: (text, instead) => { host("remember", { text: words(text ?? ""), instead }); },
     log: (...a) => { host("log", { text: a.map(words).join(" ") }); },
     wait: (what, ms) => {

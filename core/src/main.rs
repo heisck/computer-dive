@@ -4,6 +4,7 @@ mod a11y;
 mod app;
 mod brain;
 mod browser;
+mod called;
 mod cdp;
 mod change;
 mod coach;
