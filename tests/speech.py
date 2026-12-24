@@ -38,6 +38,7 @@ class Heard:
             if max(map(abs, v)) > 150: self.loud.append(time.time())
     def after(self, t): return next((x for x in list(self.loud) if x >= t), None)
     def quiet(self, s=.5): return not self.loud or time.time() - self.loud[-1] > s
+def goes_on(): t = time.time(); return until(lambda: h.after(t), 1.5)  # there are pauses in speech
 def go(c, code):
     r = c.ask({"t": "go", "code": code})[0]["r"]; assert "FAILED" not in r, r; return r
 speaking = lambda: subprocess.run(["pgrep", "-f", "python[0-9.]* .*_speak[.]py"], capture_output=True, text=True).stdout.split()
@@ -66,13 +67,14 @@ c.close(); check("it ends with the core", until(lambda: not alive(), 3) is not N
 c = Core("--no-model", "--no-ui", "--no-voice"); ear = c.connect("voice"); told = []
 threading.Thread(target=lambda: [told.append(json.loads(l)) for l in ear], daemon=True).start()
 def hear(**m): ear.write(json.dumps(m) + "\n"); ear.flush()
-hear(t="ready"); t = answer(c); first = until(lambda: h.after(t), 12); check("it still talks after a restart, starting with its first answer", first, f"{(first - t) * 1000:.0f} ms, with starting up" if first else "")
+hear(t="ready"); t = answer(c, LONG * 2); first = until(lambda: h.after(t), 12); check("it still talks after a restart, starting with its first answer", first, f"{(first - t) * 1000:.0f} ms, with starting up" if first else "")
 check("the microphone's filter was on before that", until(lambda: {"t": "duck", "on": True} in told, 1))
+time.sleep(2.5 if real else 0)  # what it hears must have been said
 hear(t="vad", speaking=True); hear(t="partial", utt=1, text="Here is the first sentence", stable="", audio_ms=900); hear(t="clause", utt=1, seq=0, text="the first sentence of it", final=True, end_ms=1500, lag_ms=200); hear(t="vad", speaking=False)
-time.sleep(.6); check("its own words coming back don't stop it", not h.quiet(.3))
-hear(t="partial", utt=2, text="what you are saying", stable="", audio_ms=600); time.sleep(.6); check("nor do words it can't be sure of yet", not h.quiet(.3))
-hear(t="vad", speaking=True); time.sleep(.5); check("a noise doesn't stop it either", not h.quiet(.3))
-hear(t="partial", utt=3, text="wait", stable="", audio_ms=200); time.sleep(.4); check("the first scrap of a word doesn't", not h.quiet(.2))
+time.sleep(.6); check("its own words coming back don't stop it", goes_on())
+hear(t="partial", utt=2, text="what you are saying", stable="", audio_ms=600); time.sleep(.6); check("nor do words it can't be sure of yet", goes_on())
+hear(t="vad", speaking=True); time.sleep(.5); check("a noise doesn't stop it either", goes_on())
+hear(t="partial", utt=3, text="wait", stable="", audio_ms=200); time.sleep(.4); check("the first scrap of a word doesn't", goes_on())
 hear(t="partial", utt=3, text="wait I meant the other one", stable="", audio_ms=700); time.sleep(.4); hear(t="vad", speaking=False); time.sleep(1.2)
 check("they say something else: it is silent and stays so", h.quiet(1))
 t = answer(c, "Next one. " + LONG); check("the next answer is heard", until(lambda: h.after(t), 5))
@@ -87,12 +89,12 @@ state = lambda s: until(lambda: next((m for m in reversed(shown) if m["t"] == "c
 def do(what): c.ui_send({"t": "clone", "do": what})
 go(c, "clone()"); check("clone() opens the panel", state("ready")); n = len(shown); do("record")
 check("what only plays on the computer isn't taken for a microphone", until(lambda: any("no microphone" in m.get("why", "").lower() for m in shown[n:]), 3))
-pactl("load-module", "module-null-sink", "sink_name=room"); pactl("load-module", "module-remap-source", "master=room.monitor", "source_name=mic"); pactl("set-default-source", "mic")
+pactl("load-module", "module-null-sink", "sink_name=room"); pactl("load-module", "module-remap-source", "master=room.monitor", "source_name=mic"); pactl("set-default-source", "mic"); until(lambda: pactl("get-default-source") == "mic")
 clip = os.environ.get("DIVE_READ"); assert clip or not real, "DIVE_READ: a recording of the sentence, to clone"
 if not clip:
     import math, wave; clip = os.path.join(run, "read.wav")
     with wave.open(clip, "wb") as w: w.setparams((1, 2, 24000, 0, "NONE", "")); w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * .05) * (math.sin(i / 2500) > -.6))) for i in range(24000 * 6)))
-do("record"); check("it records", state("recording")); time.sleep(.3); check("and the microphone hears no requests meanwhile", {"t": "mic", "on": False} in told)
+do("record"); check("it records", state("recording"), shown[n:][-3:]); time.sleep(.3); check("and the microphone hears no requests meanwhile", {"t": "mic", "on": False} in told)
 time.sleep(.5); do("close"); check("closing it while it records ends that", state("")); check("the microphone is back, and nothing is kept", until(lambda: told[-1] == {"t": "mic", "on": True}, 2) and not list((data / "voices").glob("*")))
 go(c, "clone()"); state("ready"); do("record"); state("recording"); time.sleep(1); do("stop"); check("a second of nothing is refused", until(lambda: [m for m in shown if m["t"] == "clone"][-1].get("why"), 5), [m for m in shown if m["t"] == "clone"][-1]); do("record"); state("recording"); time.sleep(.3)
 subprocess.run(["paplay", "--device=room", clip]); time.sleep(.3); do("stop"); check("the reading is good", state("recorded"), [m for m in shown if m["t"] == "clone"][-1].get("why")); check("with its loudness shown", max((m["v"] for m in shown if m["t"] == "clone_level"), default=0) > .2)

@@ -315,7 +315,7 @@ class Speaker:
             try:
                 self.recorder.start()
                 self._show("recording")
-            except OSError as exc:
+            except (OSError, subprocess.SubprocessError) as exc:
                 self._show("ready", str(exc).capitalize() + ".")
         elif do == "stop" and self.cloning == "recording":
             self._read()

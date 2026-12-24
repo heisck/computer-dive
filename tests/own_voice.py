@@ -14,7 +14,7 @@ def until(what, s=5):
         time.sleep(.01)
 sh = lambda *a: subprocess.run(a, check=True, capture_output=True, text=True).stdout
 user = {}
-for n, words in {"other": "No, not that one. Open the second page instead.", "stop": "Stop.", "wait": "Hold on, what was the last thing you said?"}.items():
+for n, words in {"other": "No, not that one. Open the second page instead.", "stop": "Stop.", "wait": "Hold on, what was the last thing you said?", "train": "Can I take a train there on Friday?"}.items():
     user[n] = f"{run}/{n}.wav"; sh(PY, str(REPO / "voice/dive_speak.py"), "--wav", user[n], "--voice", "oscar", words)
 sh("pactl", "load-module", "module-null-sink", "sink_name=room"); sh("pactl", "set-default-source", "room.monitor")
 sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true")
@@ -54,6 +54,6 @@ for i, text in enumerate(TEXTS):
 for i, n in enumerate(user):  # each time another text: the same one again would only count as another look at it
     t = answer(f"This is answer {i + 4}. " + TEXTS[1] + " " + TEXTS[0]); until(lambda: any(x > t for x in loud), 10); time.sleep(3); a = lines(); t = time.time()
     subprocess.Popen(["paplay", "--device=room", user[n]]); e = stopped(t); time.sleep(4); v = heard(a); began = next((m for m in v if m["t"] == "vad" and m["speaking"]), None)
-    check(f"the user says {n!r} over it: it stops, and what they said is heard", e - t < 4 and asked(a), f"load {load()}, silent {e - t:.2f} s after they began; asked: {asked(a)}"); time.sleep(1)
+    check(f"the user says {n!r} over it: it stops, and what they said is heard", e - t < 6 and asked(a), f"load {load()}, silent {e - t:.2f} s after they began; asked: {asked(a)}"); time.sleep(1)
 if os.environ.get("KEEP"): shutil.copy(log, os.environ["KEEP"])
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); os._exit(bool(fails))

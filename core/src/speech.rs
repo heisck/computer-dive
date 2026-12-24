@@ -143,6 +143,8 @@ fn others(heard: &str, said: &[String], share: f64) -> String {
         i += n.max(1);
     }
     if !sure.contains(&true) {
+        // Of a scrap of two words one is enough: "cheapest one" comes back as "this one".
+        let share = if w.len() < 3 && !ends(heard) { 0.5 } else { share };
         let ours = !w.is_empty() && ours.iter().filter(|o| **o).count() as f64 >= w.len() as f64 * share;
         return if ours { String::new() } else { heard.into() };
     }
@@ -554,6 +556,7 @@ mod tests {
         assert!(alike("flight", "flights") && alike("join", "joined") && !alike("stop", "shop") && !alike("one", "own") && !alike("page", "may"));
         assert_eq!(left("I found four flights the open the second page instead please leaves on Sunday morning"), "open the second page instead please");
         assert_eq!(left("open the second page"), "open the second page");
+        assert_eq!((left("this one"), left("no one")), ("".into(), "no one".into()), "a scrap of the cheapest one, and theirs");
         assert_eq!(left("Sunday leaves flights"), "Sunday leaves flights", "another order");
         assert_eq!(left("What you're saying"), "What you're saying");
         assert_eq!(words("It costs 3.50, at a quarter past seven"), words("it costs three fifty at a quarter past 7"));

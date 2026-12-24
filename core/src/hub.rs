@@ -771,8 +771,8 @@ impl Hub {
         }
         if utt > 0 && v.ours() {
             self.ours(utt);
-            // A word or two may be a scrap of our own voice; the whole sentence tells.
-            if !partial || text.split_whitespace().count() > 2 {
+            // It may have been our own voice, misheard; the whole sentence tells, and a "stop" was seen to already.
+            if !partial {
                 self.app.speech.hush();
             }
             if v == Heard::Go && partial {

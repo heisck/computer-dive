@@ -12,7 +12,7 @@ mkdir -p tests/logs
 big="SCALE=1.25 SIZE=1920x1080"
 quick=("tests/people.py stand" "tests/people.py stand2" "tests/people.py free" tests/{place,sharing,live,this,acts,reflex,desk_control,apps,instant,together,sound,frames,learn,paste,openai,snap,first_click,front,kept,coaching,holding,opening,early,speech,speech_broken}.py "tests/theirs.py "{chrome,firefox}
   "$big tests/chain.py "{firefox,chrome} "$big tests/browsers.py "{firefox,chrome-read} "$big tests/sight.py "{firefox,chrome-read,own} "$big tests/scale.py" "DIVE_SHOW_POINTER=1 tests/pointer.py" "DIVE_SHOW_POINTER=1 $big tests/pointer.py")
-ai=("$big tests/speed.py "{boards,threads,cards,moles}" firefox" "tests/noise.py "{family,video,scraps} "tests/noise.py "{family,video}" --audio" "tests/people.py hostile" "tests/people.py live"{1..11} "tests/learning.py "{form,game,wish} "tests/listen.py sonnet "{1,2,4} tests/play.py tests/over_video.py "tests/own_voice.py ai" "tests/hops.py "{studio,shops,desk}" $RANDOM")
+ai=("$big tests/speed.py "{boards,threads,cards,moles}" firefox" "tests/noise.py "{family,video,scraps} "tests/noise.py "{family,video}" --audio" "tests/people.py hostile" "tests/people.py live"{1..11} "tests/learning.py "{form,game,wish} "tests/listen.py sonnet "{1,2,4} tests/play.py tests/over_video.py "tests/own_voice.py ai" tests/talk_to_me.py "tests/hops.py "{studio,shops,desk}" $RANDOM")
 case "${1:-}" in "") set -- "${quick[@]}" ;; ai) set -- "${ai[@]}" ;; esac
 # A copy, so that a build meanwhile changes nothing for the tests.
 bin=$(mktemp "${TMPDIR:-/tmp}/dive-XXXXXX"); trap 'rm -f "$bin"' EXIT
