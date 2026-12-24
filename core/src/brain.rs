@@ -1284,6 +1284,17 @@ impl Brain {
                 *self.app.rule.lock().unwrap() = rule;
                 Value::Null
             }
+            "speech" => {
+                let how = self.app.speech.turn(a["on"] == true)?;
+                // A program that ends the turn itself is never looked at again.
+                how.as_str().into_iter().for_each(|h| self.note(h.into()));
+                how
+            }
+            "voice" => self.app.speech.voice(a["name"].as_str().unwrap_or_default()).await?,
+            "clone" => {
+                self.app.speech.panel("open");
+                Value::Null
+            }
             "sleep" => {
                 let stop = self.app.stopped.notified();
                 tokio::select! {

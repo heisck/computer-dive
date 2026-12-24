@@ -55,6 +55,8 @@ pub struct App {
     pub sounds: watch::Sender<Vec<&'static str>>,
     /// What the user said about when they are to be listened to, in the model's words; kept until they change it.
     pub rule: Mutex<String>,
+    /// Saying answers aloud, when the user wants that.
+    pub speech: crate::speech::Speech,
     seq: AtomicU64,
     /// Where the last picture given to the model was taken: left, top, and screen pixels to each of its own.
     shot: Mutex<(f64, f64, f64)>,
@@ -265,6 +267,7 @@ impl App {
             hosts: Default::default(),
             ours: Default::default(),
             sounds: watch::channel(vec![]).0,
+            speech: Default::default(),
             talking: watch::channel(false).0,
             unheard: watch::channel(false).0,
             rule: Mutex::new(std::fs::read_to_string(crate::paths::data().join("listen.txt")).unwrap_or_default()),

@@ -242,6 +242,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             let _ = h.voice.send(json!({"t": "sounds", "want": *want.borrow_and_update()}));
         }
     });
+    crate::speech::Speech::start(&hub.app, sock.clone(), token.clone(), hub.voice.clone());
     if !flag("--no-voice") {
         let h = hub.clone();
         tokio::spawn(async move {
@@ -302,6 +303,9 @@ impl Hub {
                 }
             })
         });
+        if role == "speak" {
+            self.app.speech.joined(tx.clone());
+        }
         if role == "voice" {
             self.clear.store(false, Ordering::Relaxed);
             let _ = tx.send(json!({"t": "duck", "on": self.aloud.load(Ordering::Relaxed)}));
@@ -318,6 +322,9 @@ impl Hub {
         if role == "voice" {
             self.fell_silent();
         }
+        if role == "speak" {
+            self.app.speech.left(&self.app, self.aloud.load(Ordering::Relaxed), self.muted.load(Ordering::Relaxed));
+        }
         if let Some(p) = pipe {
             p.abort();
         }
@@ -329,7 +336,12 @@ impl Hub {
         if matches!(role, "voice" | "ui") && !matches!(m["t"].as_str(), Some("level" | "ui_bounds" | "note")) {
             crate::record::add(role, m.clone());
         }
+        if role == "voice" && self.over_us(&m, &text) {
+            return;
+        }
         match (role, m["t"].as_str().unwrap_or_default()) {
+            ("speak", _) => self.app.speech.message(&self.app, &m, self.aloud.load(Ordering::Relaxed), self.muted.load(Ordering::Relaxed)),
+            ("ui", "clone") => self.app.speech.panel(m["do"].as_str().unwrap_or_default()),
             ("mcp", "call") => {
                 let (h, tx, who) = (self.clone(), tx.clone(), hello["worker"].as_str().unwrap_or("lead").to_string());
                 tokio::spawn(async move {
@@ -496,10 +508,28 @@ impl Hub {
         }
     }
 
+    /// What is heard while we speak: the user, who is let finish, or only ourselves (true), which is nothing to act on.
+    fn over_us(self: &Arc<Self>, m: &Value, text: &str) -> bool {
+        let clear = self.clear.load(Ordering::Relaxed);
+        match m["t"].as_str() {
+            Some("vad") => self.app.speech.hold(m["speaking"] == true && clear),
+            Some("partial" | "clause") if self.app.speech.own(text, clear) => {
+                if m["final"] == true {
+                    self.over(m["utt"].as_u64().unwrap_or(0) + 1);
+                }
+                return true;
+            }
+            Some("partial" | "clause") if !text.is_empty() && self.app.speech.talking() => self.app.speech.hush(),
+            _ => {}
+        }
+        false
+    }
+
     /// Ends whatever runs, and what is still waiting its turn. `by` is what asked for it; that itself is still heard out.
     async fn halt(&self, by: u64) {
         *self.cut.lock().unwrap() = Some((Instant::now(), by));
         self.pause(false);
+        self.app.speech.hush();
         self.hushed.store(true, Ordering::SeqCst);
         self.brain.interrupt().await;
     }
@@ -857,6 +887,9 @@ impl Hub {
         self.ours(s.utt);
         if !s.aside || s.utt > 0 {
             self.hushed.store(false, Ordering::SeqCst);
+        }
+        if s.text != THAT_WAS_IT {
+            self.app.speech.asked();
         }
         // While the model works, it gets everything that is for us: only it knows how a remark belongs to what it is doing.
         if !self.brain.working() {

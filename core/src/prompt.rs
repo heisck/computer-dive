@@ -46,6 +46,9 @@ pub fn system() -> String {
     if !wishes.is_empty() {
         p += &format!("\n\nWhat they have told you about how they want things, which holds unless they say otherwise:\n{}", wishes.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n"));
     }
+    if crate::speech::remembered() {
+        p += &format!("\n\n{}", crate::speech::HOW);
+    }
     p += "\n\nWhat `go` does: ";
     p += GO;
     let fonts = fonts();
@@ -91,6 +94,7 @@ draw(shape | [shapes], {id, clear, ms}) → id, over whatever is on the screen, 
 placed by `around` (a control), `cell` ([row, column] from 1, in the last grid; for any board or table) or pixels\n\
 when(sound, () => {…}) – does that at once every time it is heard from now on, whatever else goes on; null ends it. Sounds: finger snap, clap, knock, doorbell\n\
 listen(rule) – what the user asks about when you are to listen to them, kept until they change it: 'only what begins with number one'; '' for as usual\n\
+speech('on' | 'off') – your words are spoken as well, for when they ask you to talk or to stop talking; voice(name) – whose voice, 'mine' for their own; without a name, which there are. clone() – a panel where they record their own voice for it\n\
 widget(id, html, {title, x, y, w, h}) – a small interactive panel of your own on the screen, in free space unless you give x and y; html null closes it\n\
 reflex((s, io, mem) => {…}, {seconds, area, mem}) → report. Runs on every frame, for what moves faster than your turns, and only sees colours. Of your program it knows nothing but what you put in `mem`. Places are those of the screen, as everywhere: the play area (`area`, or the page's canvas) is s.x s.y s.w s.h; s.t (ms since it began), s.px(x, y) → '#rrggbb', s.find('#rrggbb', {tol, in: [x, y, w, h], min}) → biggest {x, y, w, h, cx, cy, n} or null, s.all(…), s.moved({…}); \
 io.down(key) up tap move(x, y) click(x, y) press() release() log(x) stop(why); `mem` is kept between frames (`tol` about 30, pictures shift colours a little)";

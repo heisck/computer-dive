@@ -26,6 +26,7 @@ mod reflex;
 mod settings;
 mod skills;
 mod sound;
+mod speech;
 mod system;
 
 /// With DIVE_DEBUG set, what happens and when, for finding out where the time goes.
