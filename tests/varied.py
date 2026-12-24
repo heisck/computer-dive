@@ -1,11 +1,11 @@
 """Work of many kinds in programs that are already open, with another window in front: a letter begun, a sheet, a form whose details are in the next tab, a
 terminal, a drawing, a page in Firefox, code in VS Code. For whether what helps in one place helps in others: when one fails, its wording doesn't go into the prompt.
 What counts is what is really there afterwards and that it was done in that window, where it can be seen.
-   varied.py [letter] [sheet] [form] [terminal] [drawing] [firefox] [code] [files] [flag] [shopping] [writer]   (all by default)   With dry: only that the checks fail beforehand.   Pictures: tests/shots/varied-*.png. Uses the AI subscription."""
+   varied.py [letter] [sheet] [form] [terminal] [drawing] [firefox] [code] [files] [flag] [shopping] [writer] [week] [mail] [slides] [typos] [seats]   (all by default)   With dry: only that the checks fail beforehand.   Pictures: tests/shots/varied-*.png. Uses the AI subscription."""
 import csv, re, threading
 from chain import *
 sys.path.insert(0, str(REPO / "ui/tests")); from desktop import Desktop
-KINDS = ["letter", "sheet", "form", "terminal", "drawing", "firefox", "code", "files", "flag", "shopping", "writer"]; parts = [a for a in sys.argv[1:] if a in KINDS] or KINDS
+KINDS = ["letter", "sheet", "form", "terminal", "drawing", "firefox", "code", "files", "flag", "shopping", "writer", "week", "mail", "slides", "typos", "seats"]; parts = [a for a in sys.argv[1:] if a in KINDS] or KINDS
 run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); home = run.parent / "home"; docs = home / "Documents"; docs.mkdir(parents=True, exist_ok=True); shots = REPO / "tests/shots"; bad = 0
 env = {**os.environ, "HOME": str(home)}; t0 = time.time(); T = lambda: time.time() - t0
 def check(name, ok, *said): global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "|", *(str(x)[:420].replace("\n", " / ") for x in said), flush=True)
@@ -107,6 +107,34 @@ if "writer" in parts:
         import zipfile; x = zipfile.ZipFile(f); body = x.read("content.xml").decode(); at = body.find("Rain in the north"); p = body.rfind("<text:", 0, body.rfind("<text:p", 0, at) + 1 if "<text:p" in body[:at] else at); used = re.findall(r'text:style-name="([^"]+)"', body[max(p, at - 300):at])[-2:]; style = " ".join(m for n in used for m in re.findall(rf'<style:style style:name="{n}".*?</style:style>', body, re.S))
         return "bold" in style and "center" in style and "rained on nine days" in body, used, style[:300]
     job("writer", "Make the first line of my report bold and put it in the middle, then save it.", [["libreoffice", lo, "--norestore", f]], "report", lambda: (lambda x: (x[0], x[1:]))(right()), 6)
+def page(name, title, body, script):   # what is really there is told in the window's name
+    (run / f"{name}.html").write_text(f"<title>{title}</title><body style='font:18px sans-serif;margin:30px'><h1>{title}</h1>{body}<script>{script}</script>"); return [run / "launch", (run / f"{name}.html").as_uri()]
+def named(part, want):
+    def right(): t = next((w["title"] for w in windows() if part in w["title"]), ""); return re.search(want, t) is not None, t
+    return right
+if "week" in parts:   # by dragging only
+    a = page("week", "My week", "<div id=w style='display:flex;gap:8px'></div>", """let c={Dentist:0,Choir:1,'Call Kofi':3,Market:4},D=['Monday','Tuesday','Wednesday','Thursday','Friday'],h=null;
+function show(){w.innerHTML='';D.forEach((d,i)=>{let b=document.createElement('div');b.style='width:170px;height:380px;background:#eee;padding:8px';b.innerHTML='<b>'+d+'</b>';for(let k in c)if(c[k]==i){let e=document.createElement('div');e.textContent=k;e.style='background:#8bd;padding:10px;margin:8px 0;cursor:grab;user-select:none';e.onpointerdown=()=>h=k;b.append(e)}b.onpointerup=()=>{if(h){c[h]=i;h=null;show()}};w.append(b)});document.title='My week '+Object.values(c).join('')}show()""")
+    job("week", "Move the dentist to Thursday and the choir to Friday in my week.", [a], "My week", named("My week", r"My week 3434"))
+if "mail" in parts:
+    a = page("mail", "Inbox", "<div id=l></div><div id=m></div>", """let M=[['Yaw Boadi','Lunch','Are you free for lunch on Saturday at one? The place by the harbour.'],['Water company','Bill for May','Your bill is 84 cedis, due on 3 June.'],['Adjoa','Photos','Here are the photos from the wedding.']],s='';
+function list(){m.innerHTML='';l.innerHTML='';M.forEach((x,i)=>{let b=document.createElement('p');b.innerHTML='<a href="#">'+x[0]+' – '+x[1]+'</a>';b.onclick=()=>open_(i);l.append(b)})}
+function open_(i){l.innerHTML='';m.innerHTML='<h2>'+M[i][1]+'</h2><p>'+M[i][2]+'</p><button id=r>Reply</button> <button id=b>Back</button><div id=e></div>';b.onclick=list;r.onclick=()=>{e.innerHTML='<p>To: '+M[i][0]+'</p><textarea id=t rows=6 cols=60 aria-label="Your answer"></textarea><p><button id=z>Send</button>';z.onclick=()=>{document.title='Inbox SENT to '+M[i][0]+': '+t.value.replace(/\\s+/g,' ');list()}}}list()""")
+    job("mail", "Answer Yaw that Saturday is fine, but at two instead of one, and send it.", [a], "Inbox", named("Inbox", r"(?i)SENT to Yaw Boadi: .*(two|2|14)"))
+if "slides" in parts:
+    lo = f"-env:UserInstallation=file://{run}/lo"; f = docs / "talk.odp"
+    (docs / "talk.fodp").write_text("""<?xml version="1.0" encoding="UTF-8"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation><draw:page draw:name="one"><draw:frame presentation:class="title" svg:x="2cm" svg:y="2cm" svg:width="22cm" svg:height="3cm"><draw:text-box><text:p>Bees of Ghana</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document>""")
+    subprocess.run(["libreoffice", lo, "--headless", "--convert-to", "odp", "talk.fodp"], cwd=docs, env=env, capture_output=True, timeout=120); (docs / "talk.fodp").unlink()
+    def right():
+        import zipfile; body = zipfile.ZipFile(f).read("content.xml").decode(); pages = [re.sub(r"<[^>]+>", " ", p) for p in body.split("<draw:page ")[1:]]; return len(pages) == 2 and "Bees of Ghana" in pages[0] and "Why they matter" in pages[1], [p[-120:] for p in pages]
+    job("slides", "Add a second slide to my talk with the title Why they matter, and save it.", [["libreoffice", lo, "--norestore", f]], "talk", right, 6)
+if "typos" in parts:
+    f = docs / "notice.txt"; f.write_text("The libary will be closed on Tuseday.\nPlease retrun your books befor then.\nIt opens agian on Wednesday at 9.\n")
+    job("typos", "Correct the spelling mistakes in the notice I have open, change nothing else, and save it.", [["gnome-text-editor", f]], "notice", lambda: (text(f).strip() == "The library will be closed on Tuesday.\nPlease return your books before then.\nIt opens again on Wednesday at 9.", text(f)))
+if "seats" in parts:   # drawn, with no text to go by
+    a = page("seats", "Seats", "<p>The stage is at the top. Grey seats are taken.</p><canvas id=k width=700 height=420></canvas>", """let T=new Set([2,3,10,12,13,21,26,30]),P=new Set,g=k.getContext('2d');function show(){g.fillStyle='#fff';g.fillRect(0,0,700,420);g.fillStyle='#333';g.fillRect(150,10,400,24);for(let i=0;i<32;i++){g.fillStyle=T.has(i)?'#aaa':P.has(i)?'#e33':'#3a5';g.fillRect(40+i%8*80,70+(i>>3)*80,56,56)}document.title='Seats '+[...P].sort((a,b)=>a-b).join('+')}
+k.onclick=e=>{let x=e.offsetX-40,y=e.offsetY-70,c=Math.floor(x/80),r=Math.floor(y/80);if(c<0||c>7||r<0||r>3||x%80>56||y%80>56)return;let i=r*8+c;if(T.has(i))return;P.has(i)?P.delete(i):P.add(i);show()};show()""")
+    job("seats", "Pick two free seats next to each other in the second row from the stage.", [a], "Seats", named("Seats", r"Seats (8\+9|14\+15)( |$)"))
 (REPO / "tests/logs").mkdir(exist_ok=True)
 for f in pathlib.Path(os.environ["XDG_STATE_HOME"]).rglob("*.jsonl"): shutil.copy(f, REPO / "tests/logs/varied.jsonl")
 notes.kill(); c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
