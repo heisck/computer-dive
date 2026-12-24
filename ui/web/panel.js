@@ -6,6 +6,7 @@
   const dock = $('dock'), orb = $('orb'), goal = $('goal'), ask = $('ask'), input = $('input'), mic = $('mic');
   const Dive = window.dive;
   const Sprite = /** @type {any} */ (window).Sprite;
+  const Lens = /** @type {any} */ (window).Lens;
   const s = { mode: 'idle', connected: true, mic: true, typing: false };
   // orb.js. The page shows it whenever the bead itself moves or changes size: as it comes and goes, under the pointer, while it is dragged.
   const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52, Sprite.native ? {
@@ -61,6 +62,7 @@
   $('quit').onclick = () => {
     closeInput();
     orb.classList.add('leave');
+    pose('leave');
     setTimeout(() => Dive.core({ t: 'quit' }), 260);
   };
 
@@ -109,6 +111,7 @@
       dragging = dragged = true;
       orb.setPointerCapture(press.id);
       orb.classList.add('dragging');
+      pose('drag');
       closeInput();
       Dive.host({ t: 'drag', phase: 'start', x: press.x, y: press.y });
     }
@@ -119,6 +122,7 @@
     if (!dragging) return;
     dragging = false;
     orb.classList.remove('dragging');
+    rest();
     Dive.host({ t: 'drag', phase: 'end' });
   };
   addEventListener('pointerup', release);
@@ -126,9 +130,18 @@
   orb.addEventListener('click', (e) => { if (dragged) { e.stopImmediatePropagation(); e.preventDefault(); dragged = false; } }, true);
 
   // -- the host ------------------------------------------------------------------------------------------------------
-  const arrive = () => { orb.classList.remove('arrive', 'leave'); void orb.offsetWidth; orb.classList.add('arrive'); };
+  // What the page does to the bead by its styles, the glass under it is told to do too.
+  const pose = (/** @type {string} */ what) => Dive.host({ t: 'pose', pose: what });
+  const rest = () => pose(dragging ? 'drag' : orb.matches(':hover') ? 'hover' : 'rest');
+  orb.addEventListener('pointerenter', rest);
+  orb.addEventListener('pointerleave', () => setTimeout(rest));
+  orb.addEventListener('pointerdown', (e) => { if (e.button === 0) pose('press'); });
+  addEventListener('pointerup', () => setTimeout(rest));
+  const arrive = () => { orb.classList.remove('arrive', 'leave'); void orb.offsetWidth; orb.classList.add('arrive'); pose('arrive'); };
   Dive.on('host', (m) => {
-    if ('dark' in m) { document.documentElement.dataset.theme = m.dark ? 'dark' : 'light'; bead.theme(!!m.dark); }
+    if ('dark' in m) document.documentElement.dataset.theme = m.dark ? 'dark' : 'light';
+    // The compositor draws the glass, or it doesn't and the bead draws its own.
+    if ('glass' in m) { Lens.lensed(!!m.glass); bead.lens(!!m.glass); }
     if (m.anchor) {
       const moved = dock.dataset.h !== m.anchor.h || dock.dataset.v !== m.anchor.v;
       dock.dataset.h = m.anchor.h;

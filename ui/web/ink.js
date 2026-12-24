@@ -193,6 +193,11 @@
       card.style.fontFamily = window.dive.font(s.font);
       card.style.left = `${x}px`;
       card.style.top = `${y}px`;
+      // A card stands on glass (lens.js). Its place is shifted with the whole layer, so it is asked where it is.
+      if (s.fill) {
+        card.dataset.glass = '';
+        /** @type {any} */ (card).lensBox = () => { const r = card.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
+      }
       if (s.color) { card.style.setProperty('--accent-ink', c); card.style.setProperty('--edge', halo(c)); }
       if (s.color && s.fill) card.style.color = c;
       layer.append(card);

@@ -38,4 +38,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #input { flex: 1; min-width: 0; height: 36px; border: 0; outline: none; background: none; padding: 0 6px; font-size: 14px; caret-color: var(--accent); -webkit-user-select: text; user-select: text; }
 #input::placeholder { color: var(--ink-3); }
 
+/* Real glass lies under them (lens.js): nothing of their own but what stands on it. */
+.lensed [data-glass], .lensed #orb { background: transparent; box-shadow: none; }
+.lensed #input::placeholder { color: var(--ink-2); }
+
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }

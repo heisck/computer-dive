@@ -117,6 +117,22 @@ class ShellLink:
             log(method, "failed:", error.message)
             return None
 
+    def ask(self, method, args, done=None, reply="(b)"):
+        """Without waiting for the answer; `done` gets it, or False."""
+        if not self.present:
+            return
+
+        def answered(bus, result):
+            try:
+                value = bus.call_finish(result).unpack()
+            except GLib.Error as error:
+                log(method, "failed:", error.message)
+                value = (False,)
+            if done:
+                done(value[0] if value else True)
+
+        self.bus.call(self.NAME, self.PATH, self.IFACE, method, args, GLib.VariantType(reply), Gio.DBusCallFlags.NO_AUTO_START, 1000, None, answered)
+
     def focused_window(self):
         result = self._call("GetWindows", None, GLib.VariantType("(s)")) if self.present else None
         if result is None:

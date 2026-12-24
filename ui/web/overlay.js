@@ -22,6 +22,7 @@
     if (m.keepout) keepOut(m.keepout);
     if (m.avoid) { keepout = m.avoid; widgets?.avoid(keepout); }
     if ('dark' in m) document.documentElement.dataset.theme = m.dark ? 'dark' : 'light';
+    if ('glass' in m) { /** @type {any} */ (window).Lens.lensed(!!m.glass); }
   });
   Dive.on('predict', (m) => {
     if (!Array.isArray(m.box)) { ghost.classList.add('off'); return; }

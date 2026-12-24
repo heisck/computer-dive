@@ -5,7 +5,27 @@
   // Runs before the model's markup. RTCPeerConnection is removed because CSP does not cover it everywhere.
   const PREAMBLE = `for (const k of ['RTCPeerConnection','webkitRTCPeerConnection']) { try { delete window[k]; window[k] = undefined; } catch {} }
     window.dive = { send(data) { parent.postMessage({ dive: 'event', data }, '*'); }, close() { parent.postMessage({ dive: 'close' }, '*'); } };
+    // Buttons and figures written one after another are set out in a row or a grid, so the model need not lay them out.
+    const tidy = () => {
+      for (const box of [document.body, ...document.body.querySelectorAll('div, section, article, form')]) {
+        if (box.matches('.row, .col, .grid, .seg, .flow, .bars, .cols, .legend') || getComputedStyle(box).display !== 'block') continue;
+        for (const [kind, name] of [['button', 'row actions'], ['.stat', 'grid']]) {
+          let run = [];
+          const end = () => {
+            if (run.length > 1) { const set = document.createElement('div'); set.className = name; run[0].before(set); set.append(...run); }
+            run = [];
+          };
+          for (const node of [...box.childNodes]) {
+            if (node.nodeType === 1 && node.matches(kind)) run.push(node);
+            else if (node.nodeType === 1 || node.textContent.trim()) end();
+          }
+          end();
+        }
+      }
+    };
     addEventListener('DOMContentLoaded', () => {
+      tidy();
+      new MutationObserver(tidy).observe(document.body, { childList: true, subtree: true });
       const report = () => parent.postMessage({ dive: 'height', h: Math.ceil(document.body.getBoundingClientRect().height) }, '*');
       new ResizeObserver(report).observe(document.body); report();
     });`;
@@ -32,6 +52,7 @@
       if (!item) {
         const card = document.createElement('section');
         card.className = 'widget';
+        card.dataset.glass = '';
         card.innerHTML = '<header><span></span><button type="button" aria-label="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button></header>';
         const head = /** @type {HTMLElement} */ (card.firstElementChild);
         item = { card, head, frame: null, fixed: false, index: this.items.size };
@@ -47,7 +68,8 @@
       frame.setAttribute('sandbox', 'allow-scripts');
       frame.setAttribute('referrerpolicy', 'no-referrer');
       frame.style.height = `${item.fixed ? Math.min(Number(h), innerHeight - 70) : item.frame?.offsetHeight || 120}px`;
-      frame.srcdoc = `<!doctype html><html data-theme="${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">` +
+      const { dataset, classList } = document.documentElement;
+      frame.srcdoc = `<!doctype html><html data-theme="${dataset.theme === 'dark' ? 'dark' : 'light'}"${classList.contains('lensed') ? ' data-glass' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">` +
         `<style>${this.kit}</style><script>${PREAMBLE}</script></head><body>${String(html ?? '')}</body></html>`;
       if (item.frame) item.frame.replaceWith(frame); else item.card.append(frame);
       item.frame = frame;

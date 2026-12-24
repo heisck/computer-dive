@@ -60,6 +60,9 @@ ROUTES = {"cursor": ("answer",), "predict": ("overlay",), "draw": ("overlay",), 
 MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event"}, "answer": {"note"}}
 # Which sprites each page may show, for the same reason: the overlay none.
 SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring"}}
+# The names the Shell extension knows our windows by, to lay glass under them.
+PANES = {"panel": "bead", "answer": "answer", "overlay": "overlay"}
+TONES = {"clear", "light", "dark"}
 # Runs in its own script world, top frame only: widget frames can't reach the native message handler.
 RELAY = "document.addEventListener('dive-out', (e) => window.webkit.messageHandlers.dive.postMessage(String(e.detail)));"
 # Tells bridge.js to speak through that relay.
@@ -244,6 +247,7 @@ class App:
         self.holes, self.panel_rects = [], []
         self.prefs, self.grab, self.dark = load_prefs(), None, False
         self.typing, self.typing_since = False, 0.0
+        self.glass = {}  # page -> (its width, the lenses it asked for)
         self.connected, self.passing, self.greeted = False, 0, False
 
         GLib.set_prgname("computer-dive")
@@ -293,6 +297,8 @@ class App:
         screen = Gdk.Screen.get_default()
         screen.connect("size-changed", lambda *_: self.place(update=True))
         screen.connect("monitors-changed", lambda *_: self.place(update=True))
+        for name, pane in PANES.items():
+            self.pages[name].window.set_title(f"Computer Dive {pane}")
         self.core = CoreLink(self.from_core, self.core_state)
         self.shell = ShellLink(self.shell_state, self.user_input)
 
@@ -599,6 +605,12 @@ class App:
             self.show_sprite(page, message)
         elif kind == "place" and page.name == "answer":
             self.place_answer(message["at"])
+        elif kind == "glass":
+            lenses = [[str(row[0])[:40], *(round(float(v), 1) for v in row[1:6]), row[6]] for row in message["lenses"][:24] if len(row) == 7 and row[6] in TONES]
+            self.glass[page.name] = (float(message["width"]), lenses)
+            self.lay_glass(page.name)
+        elif kind == "pose" and page.name == "panel" and self.shell and message.get("pose") in ("rest", "hover", "press", "drag", "arrive", "leave"):
+            self.shell.ask("GlassPose", GLib.Variant("(sd)", (message["pose"], 34.0 if self.prefs["v"] == "bottom" else -34.0)), reply="()")
         elif kind == "pen" and page.name == "overlay":
             self.pages["answer"].post([{"t": "pen", **{k: float(message[k]) for k in ("x", "y") if k in message}}])
         elif kind == "bounds":
@@ -656,6 +668,29 @@ class App:
     # -- extension -----------------------------------------------------------------------------------------------------
     def shell_state(self, present):
         log("shell extension", "present" if present else "absent")
+        if not present:
+            for page in self.pages.values():
+                page.post([{"t": "host", "glass": False}])
+        for name in list(self.glass):
+            self.lay_glass(name)
+
+    def lay_glass(self, name, tries=10):
+        """Has the compositor put glass under a page's window, and tells the page whether it did."""
+        if not (self.shell and self.shell.present) or name not in self.glass:
+            return False
+        asked = self.glass[name]
+
+        def done(there):
+            if asked is not self.glass.get(name):
+                return  # it has asked for something else since
+            if there:
+                self.pages[name].post([{"t": "host", "glass": True}])
+            elif tries:  # its window may not have reached the compositor yet
+                GLib.timeout_add(150, self.lay_glass, name, tries - 1)
+
+        width, lenses = asked
+        self.shell.ask("Glass", GLib.Variant("(sds)", (PANES[name], width, json.dumps(lenses))), done)
+        return False
 
     def user_input(self, kind):
         # The core knows whether it holds the pointer, so it hears of every hand on the mouse; Esc only counts while it works.
