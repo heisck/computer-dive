@@ -159,8 +159,6 @@ pub struct Window {
     pub app: String,
     pub title: String,
     pub text: Vec<String>,
-    /// Of that only what can be pressed or typed in.
-    pub controls: Vec<String>,
     /// The same with every control and every piece of text on a line of its own, for programs.
     pub flat: Vec<String>,
     /// There is a page in it that says next to nothing: pictures, a game, a drawing.
@@ -1020,9 +1018,7 @@ impl Desktop {
             pieces.push(piece(i, b, line, &n.name, What::Control));
             nodes.push(n);
         }
-        let mut controls = crate::scene::lines(crate::scene::controls(pieces.clone()));
         text.extend(crate::scene::lines(pieces));
-        let notes = text.len();
         if page_now.at.is_some() && text.is_empty() && nameless.is_empty() {
             text.push(format!("(Nothing of the page can be read{}.)", if busy { " yet: it is still loading" } else { ": it may be all picture" }));
         }
@@ -1051,8 +1047,7 @@ impl Desktop {
         *self.words.lock().unwrap() = words;
         *self.gaps.lock().unwrap() = sheet;
         self.text.lock().unwrap().clone_from(&text);
-        controls.extend_from_slice(&text[notes..]);
-        Ok(Window { app: app_name, title, text, controls, flat, mute, pictorial: drawn * 5 > room, page: page_now })
+        Ok(Window { app: app_name, title, text, flat, mute, pictorial: drawn * 5 > room, page: page_now })
     }
 
     /// Finds a control by `d12` or by name in the last description.

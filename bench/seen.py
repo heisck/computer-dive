@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""What the model has to be shown of the screen: whole jobs of tests/varied.py with DIVE_SEE a, b, c or d (see `See` in core/src/app.rs), one after the other in a desktop of its own, by turns.
+"""What the model has to be shown of the screen: whole jobs of tests/varied.py with DIVE_SEE a, b, c or d, which only the core of commit 861091d knows (`See` in its app.rs; DIVE_BIN says where that one is), one after the other in a desktop of its own, by turns.
    seen.py run ARMS ROUND JOB [JOB ...]   as: seen.py run abcd 1 sheet form      Uses the AI subscription. A run already there is not made again.
    seen.py table [ARMS]                   medians of all runs in tests/logs/seen-*"""
 import json, os, pathlib, re, statistics, subprocess, sys, time
 repo = pathlib.Path(__file__).resolve().parent.parent; logs = repo / "tests/logs"
-CALM, COVERED = 10, {"shopping"}   # another window is in front of the one they ask about
+CALM, COVERED = float(os.environ.get("CALM", 10)), {"shopping"}   # another window is in front of the one they ask about
 def run(job, arm, n):
     tag = f"seen-{job}-{arm}-{n}"; load = os.getloadavg()[0]
     p = subprocess.Popen(["nice", repo / "scripts/headless.sh", "/usr/bin/python3", repo / "tests/varied.py", "calm", *["front"] * (job not in COVERED), job], env={**os.environ, "SIZE": "1920x1080", "SCALE": "1.25", "DIVE_SEE": arm, "TAG": tag, "DIVE_LOG": "full"}, stdout=open(logs / f"{tag}.txt", "w"), stderr=subprocess.STDOUT)

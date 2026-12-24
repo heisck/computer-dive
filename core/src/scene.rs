@@ -88,11 +88,6 @@ pub fn sift(all: Vec<Piece>) -> Vec<Piece> {
     all
 }
 
-/// Only what can be pressed or typed in; of a sheet's cells the one that is chosen.
-pub fn controls(all: Vec<Piece>) -> Vec<Piece> {
-    all.into_iter().filter(|p| p.what == What::Control && !(p.text.contains(" cell \"") && !p.text.contains("selected") && !p.text.contains("focused"))).collect()
-}
-
 /// The lines, a deeper group one space further in.
 pub fn lines(all: Vec<Piece>) -> Vec<String> {
     let (mut top, under): (Vec<Piece>, Vec<Piece>) = sift(all).into_iter().partition(|p| p.top);
