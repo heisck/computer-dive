@@ -12,13 +12,14 @@
   const step = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
   const Pointer = /** @type {any} */ (window).Pointer;
   // The liquid from its shadowed side to its lit side: the colour of the cursor, and the blue of work in progress.
-  const SMOKE = { deep: [16, 17, 22], body: [38, 40, 48], lit: [96, 102, 116] };
+  const SMOKE = { deep: [6, 7, 9], body: [20, 21, 25], lit: [70, 74, 84] };
   const BLUE = { deep: [10, 26, 150], body: [34, 78, 255], lit: [128, 190, 255] };
-  const MIDDLE = [8, 14.5]; // of the cursor, from its tip, in CSS pixels: what lies in the middle of the bead
-  // The cursor's outline for the liquid that starts as it, in CSS pixels from its tip, drawn in by as much as its corners are
+  const { MIDDLE } = Pointer; // of the cursor, from its tip: what lies in the middle of the bead
+  const LARGEST = 1; // of the cursor's units, for a user with a huge pointer: it still has to fit
+  // The cursor's outline for the liquid that starts as it, in its own units from its tip, drawn in by as much as its corners are
   // then rounded.
   const EDGE = [[2.1, 5.2], [15.6, 19.6], [10.6, 25.4], [2.4, 25]], SOFT = 2;
-  /** How far (x, y) is from the cursor, negative inside; all in CSS pixels from the bead's middle. */
+  /** How far (x, y) is from the cursor, negative inside; all in the cursor's units from the bead's middle. */
   const pointer = (x, y) => {
     let near = Infinity, inside = true;
     for (let i = 0; i < 4; i++) {
@@ -30,6 +31,8 @@
     }
     return (inside ? -near : near) - SOFT;
   };
+  // The liquid has let go of the cursor's shape by then, and only from there on takes its own colour: a blue cursor is never seen.
+  const ROUNDED = 0.45;
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const LIGHT = [-0.42, -0.68, 0.6]; // from the upper left
   const SEAM = 0.2; // two liquids meeting: the seam between them rounds off over this distance
@@ -76,6 +79,7 @@
       this.image = this.ctx.createImageData(1, 1); this.raw = new Uint8ClampedArray(4); // scale() makes them the right size
       this.arrow = document.createElement('canvas'); // the resting cursor, drawn once for each scale
       this.mode = 'idle';
+      this.unit = 0; // pixels for one of the cursor's units
       this.under = false; // the compositor draws the glass under this page
       // How much of each state shows now; they glide, so one shape turns into the next.
       this.talk = 0; this.work = 0; this.dim = 0;
@@ -90,16 +94,17 @@
 
     /** @param {number} ratio pixels for each of ours @param {number} [grain] how many of them the screen shows as one */
     scale(ratio, grain = this.grain) {
-      const n = Math.round(this.size * Math.max(1, Math.min(3, ratio)));
-      if (this.canvas.width === n && this.grain === grain) return;
+      const n = Math.round(this.size * Math.max(1, Math.min(3, ratio))), unit = Math.min(LARGEST, Pointer.unit);
+      if (this.canvas.width === n && this.grain === grain && this.unit === unit) return;
       this.grain = grain;
+      this.unit = unit;
       this.canvas.width = this.canvas.height = n;
       this.canvas.style.width = this.canvas.style.height = `${this.size}px`;
       this.image = this.ctx.createImageData(n, n);
       this.raw = new Uint8ClampedArray(n * n * 4);
       this.arrow.width = this.arrow.height = n;
-      const g = /** @type {CanvasRenderingContext2D} */ (this.arrow.getContext('2d')), k = n / this.size;
-      g.setTransform(k, 0, 0, k, k * (this.size / 2 - MIDDLE[0]), k * (this.size / 2 - MIDDLE[1]));
+      const g = /** @type {CanvasRenderingContext2D} */ (this.arrow.getContext('2d')), k = (n / this.size) * unit;
+      g.setTransform(k, 0, 0, k, n / 2 - k * MIDDLE[0], n / 2 - k * MIDDLE[1]);
       Pointer.paint(g, Pointer.outline(0), 0);
       this.glass();
       this.paint();
@@ -151,7 +156,7 @@
         const [gx, gy] = bent(c, j), rho = Math.hypot(gx, gy), a = Math.atan2(gy, gx);
         where[j * n + c] = all.length;
         all.push({
-          i: (j * n + c) * 4, gx, gy, rho, point: pointer(gx * half, gy * half) / half, waves: [2, 3, 5].flatMap((k) => [Math.sin(a * k), Math.cos(a * k)]),
+          i: (j * n + c) * 4, gx, gy, rho, point: pointer((gx * half) / this.unit, (gy * half) / this.unit) * (this.unit / half), waves: [2, 3, 5].flatMap((k) => [Math.sin(a * k), Math.cos(a * k)]),
           dx: 1 / (bent(c + 1, j)[0] - gx), dy: 1 / (bent(c, j + 1)[1] - gy),
           // Deep inside the liquid, away from any surface, only its height changes its colour.
           light: clamp(0.66 - gy * 0.22), cover, glass: this.under ? [0, 0, 0, 0] : clear(x, y, r, half, lx, ly),
@@ -235,7 +240,7 @@
     // How far each point is from the liquid's surface, negative inside.
     liquid(still) {
       const { talk, work, loud, phase: t } = this, { rho, point, waves, far } = still, n = far.length;
-      const pointed = 1 - Math.max(talk, work), body = mix(0.375, 0.42 + loud * 0.2, talk);
+      const pointed = 1 - step(0, ROUNDED, Math.max(talk, work)), body = mix(0.375, 0.42 + loud * 0.2, talk);
       for (let k = 0; k < n; k++) far[k] = rho[k] - body;
       if (pointed > 0) for (let k = 0; k < n; k++) far[k] += (point[k] - far[k]) * pointed;
       if (talk > 0.01) {
@@ -321,7 +326,7 @@
       const [lx, ly, lz] = LIGHT, px = 2 / this.canvas.width, edge = 1 / (px * 1.1 * 1.6), half = this.size / 2;
       // The cursor's white rim and the dark line around it stay with the liquid, so it shows on anything.
       const rim = 1.7 / half, line = rim + 0.9 / half;
-      const blueness = step(0.08, 0.6, much), [mR, mG, mB] = SMOKE.body.map((v, k) => mix(v, BLUE.body[k], blueness));
+      const blueness = step(ROUNDED, 0.85, much), [mR, mG, mB] = SMOKE.body.map((v, k) => mix(v, BLUE.body[k], blueness));
       const [lR, lG, lB] = SMOKE.lit.map((v, k) => mix(v, BLUE.lit[k], blueness)), [dR, dG, dB] = SMOKE.deep.map((v, k) => mix(v, BLUE.deep[k], blueness));
       const [sR, sG, sB, sA] = glass, sunken = Math.pow(lz, 9) * 0.55;
       for (let k = 0; k < n; k++) {

@@ -4,6 +4,7 @@
   scripts/headless.sh python3 ui/tests/gallery.py bead       # every state of the bead, light and dark, over three backgrounds
   scripts/headless.sh python3 ui/tests/gallery.py glass [NAME]   # the glass up close over six backgrounds; also with SCALE=1.25 SIZE=1920x1080
   scripts/headless.sh python3 ui/tests/gallery.py ink        # drawings, a widget and the cursor over three backgrounds
+  scripts/headless.sh python3 ui/tests/gallery.py cursor     # the cursor at rest in the bead, at work and on its way; also with SCALE=1.25 or 2
   scripts/headless.sh python3 ui/tests/gallery.py real [NAME]    # text box, answer, card, drag, lock screen, fullscreen film
   SIZE=800x600 scripts/headless.sh python3 ui/tests/gallery.py small   # a small screen with far too much text
 """
@@ -327,6 +328,37 @@ def real(stage):
     shot("leaving")
 
 
+def cursor(stage):
+    d, core, scale = stage.d, stage.core, float(os.environ.get("SCALE", 1))
+    bead = [int(v) for v in json.loads(next(line for line in reversed(stage.lines) if line.startswith("layout"))[7:])["orb"]]
+
+    def shot(name, x, y, w, h):
+        d.shot(os.path.join(SHOTS, f"cursor-{scale:g}-{name}.png"), crop=[round(v * scale) for v in (x, y, w, h)])
+
+    for ground in ("light", "dark"):
+        stage.backdrop(f"--{ground}", "--bare")
+        core.send("state", mode="idle")
+        d.pump(1.5)
+        shot(f"{ground}-bead", bead[0] / scale - 40, bead[1] / scale - 34, 80, 80)
+        core.send("state", mode="acting")
+        core.send("cursor", x=200, y=500, act="move")
+        d.pump(1.2)
+        shot(f"{ground}-out", 160, 470, 80, 80)
+        for name, to in (("far", (1000, 300)), ("near", (1060, 330)), ("back", (240, 420))):
+            frames = []
+            d.watchers.append(frames.append)
+            core.send("cursor", x=to[0], y=to[1], act="move")
+            d.pump(0.9)
+            d.watchers.clear()
+            for i, frame in enumerate(frames[:40]):
+                d.frame = frame
+                shot(f"{ground}-{name}-{i:02}", 180, 240, 920, 320)
+        core.send("cursor", x=600, y=400, act="click")
+        d.pump(0.45)
+        shot(f"{ground}-click", 540, 340, 120, 120)
+        d.pump(1)
+
+
 def small(stage):
     d, core = stage.d, stage.core
     long = "Open the settings, then find every place where notifications can be turned off and list them for me. " * 9
@@ -343,7 +375,7 @@ def main():
     time.sleep(1.0)
     stage = Stage()
     try:
-        {"bead": bead, "glass": glass, "ink": ink, "real": real, "small": small}[WHAT](stage)
+        {"bead": bead, "glass": glass, "cursor": cursor, "ink": ink, "real": real, "small": small}[WHAT](stage)
     finally:
         stage.close()
 

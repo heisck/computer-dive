@@ -7,6 +7,7 @@
   const Dive = window.dive;
   const Sprite = /** @type {any} */ (window).Sprite;
   const Lens = /** @type {any} */ (window).Lens;
+  const Pointer = /** @type {any} */ (window).Pointer;
   const s = { mode: 'idle', connected: true, mic: true, typing: false };
   // orb.js. The page shows it whenever the bead itself moves or changes size: as it comes and goes, under the pointer, while it is dragged.
   const bead = new (/** @type {any} */ (window).Orb)($('bead'), 52, Sprite.native ? {
@@ -148,6 +149,7 @@
       dock.dataset.v = m.anchor.v;
       if (m.anchor.settle || moved) arrive();
     }
+    if (m.pointer) Pointer.like(m.pointer);
     if (m.density) { density = m.density; bead.scale(density, m.grain); }
     if ('measure' in m) { measure = !!m.measure; if (measure) report(); }
     // The window was just swapped for one that can (or can no longer) take keys.

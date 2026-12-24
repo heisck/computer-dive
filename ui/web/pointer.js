@@ -1,9 +1,21 @@
 // What the agent's cursor looks like, in the one place both of those that show it take it from: on the screen (drop.js)
-// and resting inside the bead (orb.js). A dark glass pointer with softened corners and a white rim, so it shows on anything.
+// and resting inside the bead (orb.js). A black pointer with softened corners and a white rim, so it shows on anything.
 (() => {
   // The pointer's corners from its tip on, clockwise, and how much each is rounded.
   const CORNERS = [[0, 0, 1.6], [18.4, 19.8, 3.2], [11.2, 27.6, 3], [0.4, 27, 3.2]];
   const DOT = 6.4;
+  // All of it is drawn in its own units; this many of them, rim and all, are as large as the user's own pointer (Adwaita's is
+  // 12 by 20 of the 24 pixels it is named for).
+  const UNIT = 0.62 / 24;
+  /** The middle of its body: where it would balance. What stands there looks centred, which the middle of its box does not. */
+  const MIDDLE = (() => {
+    let x = 0, y = 0, all = 0;
+    CORNERS.forEach(([ax, ay], i) => {
+      const [bx, by] = CORNERS[(i + 1) % 4], part = ax * by - bx * ay;
+      x += (ax + bx) * part; y += (ay + by) * part; all += part * 3;
+    });
+    return [x / all, y / all];
+  })();
   const mix = (a, b, t) => a + (b - a) * t;
 
   // Four corners, each a curve between two points; in the dot they are four arcs of a circle.
@@ -45,9 +57,16 @@
     g.strokeStyle = 'rgba(14,16,22,.42)'; g.lineWidth = 5.6; g.stroke(path);
     g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke(path); g.fill(path);
     const smoke = g.createLinearGradient(-DOT * round, -DOT * round, mix(11, 1.3, round), mix(27.6, DOT, round));
-    smoke.addColorStop(0, '#4a4e59'); smoke.addColorStop(0.55, '#24262d'); smoke.addColorStop(1, '#15161a');
+    smoke.addColorStop(0, '#34363d'); smoke.addColorStop(0.55, '#141519'); smoke.addColorStop(1, '#08090b');
     g.fillStyle = smoke; g.fill(path);
   };
 
-  /** @type {any} */ (window).Pointer = { CORNERS, DOT, outline, paint };
+  const Pointer = {
+    MIDDLE, outline, paint,
+    /** Pixels of the page for one of its units. */
+    unit: 24 * UNIT,
+    /** As large as the user's own pointer. @param {number} px as GNOME counts it: 24 unless they chose another */
+    like(px) { Pointer.unit = Math.max(16, Math.min(96, px)) * UNIT; },
+  };
+  /** @type {any} */ (window).Pointer = Pointer;
 })();

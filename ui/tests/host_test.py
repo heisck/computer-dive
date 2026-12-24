@@ -108,16 +108,16 @@ def main():
         check("clicks pass through the overlay", backdrop.count("click") == clicks + 1)
 
         core.send("state", mode="listening")
-        before = d.pixel(506, 516)
+        before = d.pixel(504, 510)
         core.send("state", mode="acting", task="Finding the newest MKBHD video")
         core.send("cursor", x=500, y=500, ms=0, act="move", label="Videos")
-        d.wait(lambda: d.pixel(506, 516) != before, 2, "cursor never drawn")
+        d.wait(lambda: d.pixel(504, 510) != before, 2, "cursor never drawn")
         d.pump(0.4)
         d.shot(os.path.join(SHOTS, f"desktop-cursor{SUFFIX}.png"), crop=(440, 450, 220, 130))
-        check("cursor is drawn", max(d.pixel(506, 516)) < 110)  # its dark body
+        check("cursor is drawn", max(d.pixel(504, 510)) < 110)  # its dark body
         core.send("cursor", x=800, y=600, ms=0, act="move")
         d.pump(0.7)
-        check("cursor moves, and leaves nothing behind", d.pixel(506, 516) == before and max(d.pixel(806, 616)) < 110)
+        check("cursor moves, and leaves nothing behind", d.pixel(504, 510) == before and max(d.pixel(804, 610)) < 110)
         core.send("state", mode="listening")
         for _ in range(20):
             core.send("level", v=0.8)
@@ -356,15 +356,15 @@ def main():
         d.pump(0.5)
 
         # the pages' process dies: the pages come back, and no picture of the cursor is left hanging on the screen
-        bare = d.pixel(506, 516)
+        bare = d.pixel(504, 510)
         core.send("state", mode="acting")
         core.send("cursor", x=500, y=500, ms=0, act="move")
-        d.wait(lambda: max(d.pixel(506, 516)) < 110, 4, "the cursor never came out")
+        d.wait(lambda: max(d.pixel(504, 510)) < 110, 4, "the cursor never came out")
         pages = [pid for pid in tree(host.pid) if "WebKitWebProces" in open(f"/proc/{pid}/comm").read()]
         for pid in pages:
             os.kill(pid, signal.SIGKILL)
         d.pump(1.5)
-        check("a dead web process leaves no cursor behind", pages and d.pixel(506, 516) == bare)
+        check("a dead web process leaves no cursor behind", pages and d.pixel(504, 510) == bare)
         d.wait(lambda: bead() > 15, 6, "the bead never came back")
         check("and its pages come back", True)
         core.send("state", mode="idle")
