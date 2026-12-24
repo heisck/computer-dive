@@ -89,6 +89,8 @@ export class Hand {
     _late = [];
     /** The time that the motion bears which `_pose` last put there. */
     _stood = 0;
+    /** When we last pressed one. @type {number[]} */
+    _pressed = [];
     /** When we last let go of a button. */
     _upAt = 0;
     /** What waits for a motion of ours to have come. @type {{at: number, done: () => void} | null} */
@@ -321,15 +323,22 @@ export class Hand {
             if (type === SCROLL)
                 return;
             if (button === this._ours) {
-                // Ours come first; one too many is the user's.
-                if (type === BUTTON_PRESS && this._due > 0)
+                // Ours bear the time that we gave them.
+                if (type === BUTTON_PRESS && this._pressed.includes(event.get_time_us())) {
                     this._due--;
-                else if (type === BUTTON_PRESS)
-                    this._caught = true;
-                if (!this._caught)
-                    return;
-                if (type === BUTTON_RELEASE)
                     this._caught = false;
+                    return;
+                }
+                if (type === BUTTON_PRESS) {
+                    this._caught = true;
+                    // Theirs came between our getting there and our press, which GNOME then leaves out.
+                    if (this._down && this._due > 0)
+                        this._spoilt = true;
+                } else if (!this._caught) {
+                    return;
+                } else {
+                    this._caught = false;
+                }
             }
             if (type === BUTTON_PRESS)
                 this._stray.push(button);
@@ -444,6 +453,8 @@ export class Hand {
         const at = now();
         if (state === RELEASED)
             this._upAt = at;
+        else
+            this._pressed = [...this._pressed.slice(-7), at];
         this._device.notify_button(at, button, state);
     }
 
