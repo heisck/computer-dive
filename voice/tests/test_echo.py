@@ -53,6 +53,14 @@ def test_learns_quickly_and_starts_over_when_the_recording_does():
     assert e.settled and _db(shifted[3 * SR:]) - _db(out[3 * SR:]) > 15
 
 
+def test_the_first_second_of_a_video_is_not_made_louder():
+    video = _voice(1, 6)
+    e, echo = Echo(), _room(video)
+    e.restart()                                  # as the voice process does when the recording of the speakers begins
+    out, _ = _run(e, echo, video)
+    assert _db(out[:SR // 2]) < _db(echo[:SR // 2]) and _db(echo[SR // 2:]) - _db(out[SR // 2:]) > 8
+
+
 def test_silence_from_the_computer_changes_nothing():
     user = _voice(2, 4).astype(np.float32)
     out, near = _run(Echo(), user, np.zeros_like(user))

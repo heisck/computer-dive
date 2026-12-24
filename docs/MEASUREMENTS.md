@@ -145,7 +145,7 @@ Every row is printed by the named test. Model rows are single runs unless a perc
 - The `claude` program streams a plain answer piece by piece (first words at 1.1 s of a 2.5 s answer), but hands over an answer that
   follows a tool call all at once, when it is complete; the answer spreads the words out either way.
 - Speech recognition misses its own target: a finished clause arrives p50 541 ms, p95 2279 ms after it was said
-  (`voice/bench.py`, real time, target 350/600 ms).
+  (`voice/bench.py`, real time, target 350/600 ms; section 20 has it since).
 
 ## 9. One live program instead of lists of actions (2026-12-22)
 
@@ -404,6 +404,71 @@ fermion's other CPU paths take more (tried on Colab, two cores: 985 to 2,700 MB 
 The core grows from 10 to about 50 MB once the screen has been looked at: freed screen copies that glibc keeps. Holding its mmap threshold
 gives back 32 MB but makes a fresh 1920×1080 copy 4.5 to 6 ms instead of 0.5, so it is not done.
 PSS leaves out swapped memory, so on a full machine these figures can look smaller than they are.
+
+## 20. Hearing an accent, quietly, with others talking (2026-12-24, i5-1335U shared with other work; Colab CPU for the model comparison)
+
+"Before" is 5e6f9f9: Phonon-2.5 on the processor. Clips: Ghanaian broadcast speech (`ghanaopenai/ghana-english-speech-600hrs`, CC BY-NC 4.0, for testing
+only, not in this repository; some of its transcripts are cut or damaged, which every engine pays for), commands spoken by synthetic voices, our own test
+clips. Nobody's real recordings, no real headset, no real whisper.
+
+**The real voice process** (`tests/ears.py` in `scripts/headless.sh`, a simulated room as its microphone): 15 clips the settings were not tuned on, 3 rounds, before and now
+strictly in turn. Middle of the 3 runs (lowest to highest). "Last words" is from the last sound of a clip to its last text at the core, middle and 90th percentile.
+
+| | WER before | WER now | last words before | now | load before | now |
+|---|--:|--:|--:|--:|--:|--:|
+| near | 16.3 % (15.3-16.8) | 6.8 (6.8-8.4) | 515 / 1582 ms | 516 / 1593 | 6-8 | 5-10 |
+| quiet | 16.3 (15.3-19.5) | 10.0 (9.5-10.5) | 526 / 1577 | 558 / 909 | 10-12 | 4-10 |
+| faint | 20.0 (18.4-20.5) | 10.0 (9.5-11.1) | 443 / 622 | 541 / 611 | 5-9 | 3-9 |
+| Bluetooth headset, narrow band | 18.4 (15.8-18.9) | 8.9 (7.4-11.6) | 514 / 1590 | 555 / 1614 | 4-9 | 3-7 |
+| music behind | 16.8 (14.7-22.6) | 8.9 (8.4-8.9) | 1049 / 5918 | 630 / 1010 | 11-15 | 4-11 |
+| somebody talking behind | 71.6 (67.9-100.5) | 25.3 (22.6-27.9) | 1768 / 3098 | 1377 / 1737 | 6-12 | 4-6 |
+| a video from the own speakers | 20.5 (18.4-24.2) | 8.4 (6.8-9.5) | 806 / 1826 | 821 / 1388 | 5-9 | 4-8 |
+| three sentences without a stop | 17.9 (13.2-21.1) | 7.4 (7.4-8.9) | 1384 / 2064 | 789 / 1657 | 9-17 | 7-13 |
+| near, 8 busy loops beside it | 14.7 (14.7-20.5) | 10.0 (8.4-11.1) | 4313 / 6527 | 984 / 1685 | 15-17 | 13-18 |
+
+- In every condition the worst run now has fewer wrong words than the best run before. The delay is another matter: with a quiet or faint voice or a headset the middle one is 30 to 100 ms
+  **longer** than before, close by and with a video it is the same; it is shorter with music or a talker behind, without a stop, and on a busy computer. "Low hundreds of ms" is not reached.
+- "Before" does its work on the processor and so raises the load it is measured under; its rounds of quiet, music and talk were busier than those of now.
+- First words wrong, near: 5, 6, 5 of 15 before, 3, 3, 3 now. A sentence of which nothing was heard: one in each talk run and one in a busy run before; now none in these
+  27 runs, one in 8 more with a video (below).
+- Memory of its own: 684 to 969 MB before, 127 to 227 MB now, with the model on the graphics chip, whose share is not in that. Free memory of the whole computer: 1015 MB less before, 769 MB less now.
+- An earlier set of 14 clips, 5 rounds, before the last corrections: near 8.2 -> 5.7, faint 8.2 -> 5.0, talk 48.4 -> 8.2, video 9.4 -> 5.0, but headset 5.7 -> **6.3**: the end of the speaker's own
+  sentence was cut off. That is corrected, and the settings were tuned on that set, so its low numbers say little.
+- Nano instead of unified, 3 rounds in turn: near 7.4 and 7.4 %, faint 11.1 and 11.1, headset 12.6 and 10.0, talk 30.0 (up to 69.5) and 26.3, video 10.0 and 10.5; ready after 15 to 23 s
+  instead of 3 to 13, 334 to 402 MB instead of 155 to 226. What it gains on whole clips does not arrive here, so **unified stays**. Ultra was not run in the voice process.
+
+**The first second of a video.** Until the echo filter knew the room, a scrap of the video ("In April you ask") passed for the user in 5 of 15 starts, and in one of 11 video runs a scrap and
+the first sentence probably ran together, which counts as nothing heard. All figures with a video here are with the adaptive filter of that day, which is being replaced; they have to be measured again.
+
+**Still wrong.** With somebody talking behind, the speaker's own very quiet endings ("read it to me", "be late") are marked `behind`. Of names: "Takarati" for Takoradi, "Kamasi" for Kumasi.
+Broadcast speech over broadcast speech at like loudness runs together.
+
+**The model, whole clips, Colab.** 199 clips of broadcast speech, 3302 words; difference with its 95 % range from resampling the clips:
+
+| | WER | against Phonon |
+|---|--:|--:|
+| Phonon-2.5 (before) | 18.2 % | |
+| parakeet-unified-en-0.6b Q8, 731 MB | 16.4 % | -1.9 (-3.9 to -0.2) |
+| parakeet-ultra Q8, 740 MB | 15.7 % | -2.5 (-4.5 to -0.9) |
+| Cohere Transcribe 2.0 nano Q8, 528 MB, set to English | 14.2 % | -4.1 (-6.0 to -2.4) |
+
+On the first 46 clips only: Qwen3-ASR 1.7B 7.5 % (2.2 GB; 480 s of sound took 1375 s on two cores), nano 7.4, ultra 9.1, unified 11.2, granite-speech 5.0 470M 12.5, Phonon 14.9.
+On 32 commands by synthetic Ghanaian voices, often garbled, they can't be told apart (36 to 42 %); giving them the names hardly helps.
+Left to find the language itself, nano writes Japanese over music; set to English, "Thank you." over 4 of 16 pieces. Unified writes "Okay." or "Yeah." over 10 of 40 noises.
+On a processor alone (two cores) nano takes 1.6 times as long as Phonon, so Phonon stays for computers without a graphics chip.
+
+**Streamed, virtual clock, 47 of those clips, 765 words:** before 19.2 %, now with unified 16.5, now with nano 14.9 (against before: -4.3, from -7.0 to -1.6;
+the other differences could be chance). On 16 of them Phonon went from 11.3 to 7.7 with the new scheme alone, and wrong first words from 9 to 5: they had been fixed on about a second
+of sound ("wiki page", "pink tab"). Silence in front of a clip changes nothing (48 commands), so no onset was lost.
+
+**What didn't work.** Leaving out quiet words at either end of a decode also cut off "read it to me", the speaker's own falling voice, in 4 of 5 runs over the headset. Comparing with anybody
+heard in the last 30 s took the first five faint clips after normal ones for somebody else; now it has to follow within 2 s, at the price of 39.4 instead of 34.8 % on 11 clips with a talker.
+
+**Quiet.** 14 clips from -26 down to -60 dB, room noise up to 3 dB below the voice: WER 5.0 to 5.7, none missed, and the VAD catches 96 to 99.6 % of the
+loud frames. Eight times the gain changed nothing beyond the spread, so there is no automatic gain and the VAD's threshold stays.
+
+**The echo filter (the same one) helps.** 14 clips once, a video from the computer's own speaker 3 dB below the voice: 23.9 % without, 5.0 with; 12 dB below 5.7 and 4.4; nothing playing
+or music 5.0 either way. No other noise suppression was tried.
 
 ## Not measured yet
 
