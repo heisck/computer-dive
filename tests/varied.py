@@ -1,12 +1,13 @@
 """Work of many kinds in programs that are already open, with another window in front: a letter begun, a sheet, a form whose details are in the next tab, a
 terminal, a drawing, a page in Firefox, code in VS Code. For whether what helps in one place helps in others: when one fails, its wording doesn't go into the prompt.
 What counts is what is really there afterwards and that it was done in that window, where it can be seen.
-   varied.py [letter] [sheet] [form] [terminal] [drawing] [firefox] [code] [files] [flag] [shopping] [writer] [week] [mail] [slides] [typos] [seats]   (all by default)   With dry: only that the checks fail beforehand.   Pictures: tests/shots/varied-*.png. Uses the AI subscription."""
+   varied.py [letter] [sheet] [form] [terminal] [drawing] [firefox] [code] [files] [flag] [shopping] [writer] [week] [mail] [slides] [typos] [seats] [hall]   (all by default)   With dry: only that the checks fail beforehand.   Pictures: tests/shots/varied-*.png. Uses the AI subscription.
+   DIVE_OUT: another folder for pictures and logs than tests/, for two runs side by side. DIVE_AS (bench/as): another model."""
 import csv, re, threading
 from chain import *
 sys.path.insert(0, str(REPO / "ui/tests")); from desktop import Desktop
-KINDS = ["letter", "sheet", "form", "terminal", "drawing", "firefox", "code", "files", "flag", "shopping", "writer", "week", "mail", "slides", "typos", "seats"]; parts = [a for a in sys.argv[1:] if a in KINDS] or KINDS
-run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); home = run.parent / "home"; docs = home / "Documents"; docs.mkdir(parents=True, exist_ok=True); shots = REPO / "tests/shots"; bad = 0
+KINDS = ["letter", "sheet", "form", "terminal", "drawing", "firefox", "code", "files", "flag", "shopping", "writer", "week", "mail", "slides", "typos", "seats", "hall"]; parts = [a for a in sys.argv[1:] if a in KINDS] or KINDS
+run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); home = run.parent / "home"; docs = home / "Documents"; docs.mkdir(parents=True, exist_ok=True); out_ = pathlib.Path(os.environ.get("DIVE_OUT", REPO / "tests")); shots = out_ / "shots"; shots.mkdir(parents=True, exist_ok=True); bad = 0
 env = {**os.environ, "HOME": str(home)}; t0 = time.time(); T = lambda: time.time() - t0
 def check(name, ok, *said): global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "|", *(str(x)[:420].replace("\n", " / ") for x in said), flush=True)
 def start(*a): return subprocess.Popen([str(x) for x in a], env=env, cwd=docs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -136,6 +137,13 @@ if "seats" in parts:   # drawn, with no text to go by
     a = page("seats", "Seats", "<p>The stage is at the top. Grey seats are taken.</p><canvas id=k width=700 height=420></canvas>", """let T=new Set([2,3,10,12,13,21,26,30]),P=new Set,g=k.getContext('2d');function show(){g.fillStyle='#fff';g.fillRect(0,0,700,420);g.fillStyle='#333';g.fillRect(150,10,400,24);for(let i=0;i<32;i++){g.fillStyle=T.has(i)?'#aaa':P.has(i)?'#e33':'#3a5';g.fillRect(40+i%8*80,70+(i>>3)*80,56,56)}document.title='Seats '+[...P].sort((a,b)=>a-b).join('+')}
 k.onclick=e=>{let x=e.offsetX-40,y=e.offsetY-70,c=Math.floor(x/80),r=Math.floor(y/80);if(c<0||c>7||r<0||r>3||x%80>56||y%80>56)return;let i=r*8+c;if(T.has(i))return;P.has(i)?P.delete(i):P.add(i);show()};show()""")
     job("seats", "Pick two free seats next to each other in the second row from the stage.", [a], "Seats", named("Seats", r"Seats (8\+9|14\+15)( |$)"))
-(REPO / "tests/logs").mkdir(exist_ok=True)
-for f in pathlib.Path(os.environ["XDG_STATE_HOME"]).rglob("*.jsonl"): shutil.copy(f, REPO / "tests/logs/varied.jsonl")
+if "hall" in parts:   # has to be worked out from a long page first; boxes that are ticked already, two addresses alike, and the wrong button beside the right one.
+    # Hours may be 44: Dive itself makes that of a 4 in Chrome (seen 2026-12-24, 3 of 4 times), which is not what is asked here
+    (run / "rules.html").write_text("<title>Hall rules</title><body style='font:18px sans-serif;margin:40px;max-width:700px'><h1>Community hall</h1><p>Bookings are by the hour, from eight in the morning.</p>" + "".join(f"<h2>{h}</h2><p style='margin-bottom:260px'>{t}</p>" for h, t in (("Rooms", "The garden room holds 30 people, the long room 60, the great hall 200. Take the smallest one that everybody fits in."), ("Kitchen", "The kitchen may only be used with the long room or the great hall."), ("Prices", "An hour costs 40 cedis in the garden room, 70 in the long room and 150 in the great hall. The kitchen is 55 cedis for the whole day."), ("Members", "Members pay a tenth less on the room, but not on the kitchen."))))
+    a = page("hall", "Hall booking", """<p><label>Contact e-mail <input id=c></label><p><label>Invoice e-mail <input id=i></label><p><label>Room <select id=o><option>Garden room<option>Long room<option>Great hall</select></label><p><label>Hours <input id=h type=number value=1></label>
+<p><label><input id=k type=checkbox> Kitchen</label><p><label><input id=s type=checkbox checked> Insurance, 25 cedis</label><p><label><input id=n type=checkbox checked> Send me the newsletter</label><p><label>Total in cedis <input id=t></label><p><button id=z>Send request</button> <button id=d>Save draft</button>""",
+        """let g=x=>document.getElementById(x),told=w=>document.title='Hall booking '+[w,g('c').value||'-',g('i').value||'-',g('o').value.split(' ')[0],g('h').value,...['k','s','n'].map(x=>g(x).checked?'yes':'no'),g('t').value].join(' ');g('z').onclick=()=>told('SENT');g('d').onclick=()=>told('DRAFT')""")
+    job("hall", "Fill in the hall booking for my sister's party: 45 people, four hours, with the kitchen, no insurance and no newsletter. The invoice goes to esi@example.com, I'm the contact, ama@example.com. I'm a member. The rules and prices are in the other tab, so work out the total too. Only save it as a draft.", [[*a, (run / "rules.html").as_uri()]], "Hall booking", named("Hall booking", r"DRAFT ama@example.com esi@example.com Long 44? yes no no 307(\.0+)?( |$)"))
+(out_ / "logs").mkdir(exist_ok=True)
+for f in pathlib.Path(os.environ["XDG_STATE_HOME"]).rglob("*.jsonl"): shutil.copy(f, out_ / "logs/varied.jsonl")
 notes.kill(); c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

@@ -616,6 +616,53 @@ loud frames. Eight times the gain changed nothing beyond the spread, so there is
 **The echo filter (the same one) helps.** 14 clips once, a video from the computer's own speaker 3 dB below the voice: 23.9 % without, 5.0 with; 12 dB below 5.7 and 4.4; nothing playing
 or music 5.0 either way. No other noise suppression was tried.
 
+## 25. Another model as the brain (2026-12-24, `bench/as`, `bench/models.py`, `tests/varied.py`, `tests/speed.py boards`, 1920×1080 at 125%)
+
+**Sonnet 5.6 low stays.** Nothing tried was quicker over whole jobs, and every Haiku got some wrong.
+
+The same build and instructions; only the model was changed. Two brains worked at the same moment, by turns. The laptop was busy with other work (load 13 to 28), so whole-job times are longer than usual for all.
+Seven jobs: `mail`, `seats` (drawn, no text), `hall` (a long page of rules first, then a form with traps), `form` (details in another tab), `shopping` (two windows), `sheet` (formulas), `boards`.
+Right or wrong is what is in the file or page afterwards. Per turn: median (quartiles), ms.
+
+| Brain | Turns | First sign | Program begins | Whole answer | Thought in, for | Jobs right | Turns a job | Jobs with a failed program | A job costs |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Sonnet 5.6 low (now) | 41 | 1320 (1151–1486) | 2296 (1846–2632) | 2296 (1851–2650) | 27 of 41, 1143 | **12 of 12** | 3.4 | 3 | 3.9 c |
+| Sonnet 5.5 low, no thinking | 23 | 2423 (2150–2561) | 2879 (2487–3367) | 2895 (2519–3436) | 0 | 6 of 6 | 3.8 | 3 of 6 | 4.3 c |
+| Haiku 5.5 low | 43 | 1041 (946–1273) | 2506 (1757–2975) | 2552 (1846–3025) | 36 of 43, 1310 | 11 of 12 | 3.6 | 6 | 0.25 c |
+| Haiku 5.5 low, no thinking | 33 | 1162 (970–1312) | 1616 (1456–1929) | 1649 (1387–1982) | 0 | **2 of 6** | 5.5 | 1 of 6 | 0.3 c |
+| Haiku 5.5 high, no thinking | 26 | 1138 (1020–1220) | 1830 (1591–2029) | 1886 (1625–2097) | 0 | 5 of 6 | 4.3 | 3 of 6 | 0.25 c |
+| Haiku 5.5 medium | 4 | 1115 | 3296 | 3346 | 4 of 4, 2130 | 1 of 2 | 2.0 | 0 of 2 | 0.15 c |
+
+Prices are what the CLI reckons at API rates; under the subscription they only count towards the limit.
+
+Seconds for the whole job, each run (✗ wrong):
+
+| | mail | seats | hall | form | shopping | sheet | boards |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Sonnet 5.6 low | 5, 7 | 8, 10 | 11, 17 | 11, 9 | 9, 10 | 45 | 15 |
+| Sonnet 5.5 low, no thinking | 10 | 10 | 22 | 11 | 10 | 56 | – |
+| Haiku low | 10, 11 | 7, 7 | 17, 12 | 7 ✗, 12 | 32, 20 | 44 | 21 |
+| Haiku low, no thinking | 5 | 1 ✗ | 5 ✗ | 7 | 1 ✗ | 97 ✗ | – |
+| Haiku high, no thinking | 9 | 10 | 9 | 5 ✗ | 7 | 66 | – |
+| Haiku medium | – | – | 10 | 7 ✗ | – | – | – |
+
+- **Haiku low** gives its first sign 0.3 s sooner (the quartiles overlap), then thinks longer and more often. The program begins no sooner than Sonnet's.
+- **Haiku high without thinking** is the only one worth a second look: it begins 0.5 s sooner a turn (the quartiles overlap). But it took more turns, and the six jobs came to 106 s against 94 s for Sonnet (medians added up);
+  12 turns and 7 failed programs in the sheet made that difference. The four short jobs it got right took 35 against 39 s. One run each, so neither is more than chance.
+- **Haiku low without thinking** is the quickest a turn (0.7 s). Twice it did nothing at all and only repeated the request or wrote "-", once it left out the kitchen that was asked for, and in the sheet it gave up after 24 turns, with nothing in the file.
+- **Sonnet 5.5** is slower from the first sign on. The spreads of the two Sonnets do not overlap there.
+- `form` went wrong in 3 of 5 Haiku runs in the same way: `type('Arrival', '03/14/2027')`. Dive said "typed into Day Arrival" while the date stayed empty, and Haiku ended without checking. Sonnet 5.6 wrote `2027-03-14`, which the field takes.
+- `boards`: 24 clicks, none wrong, for both. In the other jobs wrong clicks were not counted.
+- Quick Haiku handing hard jobs to Sonnet was not tried: without thinking it fails on short jobs too, and with thinking it is no quicker, so there is nothing to gain at the front.
+
+**Turning thinking off.** CLI 2.1.357 ignores `--thinking disabled` and `MAX_THINKING_TOKENS=0` for these models; it still sends `adaptive` (seen with a local server in place of the API). `CLAUDE_CODE_EXTRA_BODY='{"thinking":{"type":"disabled"}}'` does work
+for Haiku 5.5 and `between_tools` for Sonnet 5.5; the service then counted 0 thinking tokens in all of these turns. Sonnet 5.6 refuses `disabled` with an error.
+
+**A bug of ours seen on the way:** `type('Hours', '4')` in a number field in Chrome made 44 of it in 3 of the first 4 runs, whatever the model, and Dive reported "Hours is at 4". Probably Chrome takes the value but tells so late, so it is typed a second time
+(`set_number` in `a11y.rs`, then `write` in `app.rs`). `hall` accepts 44 until that is mended.
+
+Not run: drawing, flag, files, terminal, code, slides and the real sites. Two sessions did not come up on the busy laptop ("no frame captured") and were run again.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
