@@ -3,6 +3,8 @@
 
   SCALE=1.25 SIZE=1920x1080 scripts/headless.sh python3 ui/tests/smooth.py [rest working listening flying clicking writing] [--json FILE]
 
+--video puts a moving picture behind everything: what it costs while something moves under the bead, whose frames then count too.
+
 Counts the pictures the compositor really puts out in which the cursor or the bead has changed, so a frame the page drew but nobody
 saw doesn't count. The private screen runs at 60 Hz, so 60 is the most there can be.
 """
@@ -55,6 +57,18 @@ def compositor():
     return found
 
 
+def memory(pids):
+    """MB that are these processes' own, shared pages counted by their share."""
+    kb = 0
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/smaps_rollup") as f:
+                kb += sum(int(line.split()[1]) for line in f if line.startswith("Pss:"))
+        except OSError:
+            pass
+    return round(kb / 1024, 1)
+
+
 class Watch:
     """Notes when a part of the picture changed. Only the green of every other pixel is looked at, which keeps up with 60 a second."""
     def __init__(self, desktop, box):
@@ -89,7 +103,11 @@ def main():
     d.pump(0.5)
     _, width, height, _ = d.frame
     dense = width / 1536 if width == 1920 else 1  # 125%
-    core, host, out = FakeCore(), None, {}
+    core, host, out, behind = FakeCore(), None, {}, None
+    wrong = []  # said at the end, so that what was measured is kept
+    if "--video" in sys.argv:
+        behind = subprocess.Popen([sys.executable, os.path.join(HERE, "backdrop.py"), "--video", "--bare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d.pump(2.0)
     try:
         host = core.start_host("--exit-with-core", "--measure", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         assert host.stdout.readline().startswith("ready")
@@ -108,8 +126,10 @@ def main():
             took = time.monotonic() - began
             after = cpu(tree(host.pid) + shell)
             used = {k: round((v - before.get(k, 0)) / took * 100) for k, v in after.items() if v - before.get(k, 0) > 0.005 * took}
-            got = out[name] = {**rate(watch.end()), "cpu": used, "cpu_all": sum(used.values())}
-            print(f"{name:10} {got['fps']:5} fps   95% of gaps under {got.get('p95_ms', '-')} ms, worst {got.get('worst_ms', '-')} ms   CPU {got['cpu_all']}% {used}", flush=True)
+            got = out[name] = {**rate(watch.end()), "frames": watch.all, "cpu": used, "cpu_all": sum(used.values()),
+                               "host_mb": memory(tree(host.pid)), "shell_mb": memory(shell), "load": os.getloadavg()[0]}
+            print(f"{name:10} {got['fps']:5} fps   95% of gaps under {got.get('p95_ms', '-')} ms, worst {got.get('worst_ms', '-')} ms   CPU {got['cpu_all']}% {used}"
+                  f"   memory {got['host_mb']} + {got['shell_mb']} MB   load {got['load']:.1f}", flush=True)
 
         def every(gap, send):
             """Calls `send(n)` every `gap` seconds."""
@@ -135,7 +155,7 @@ def main():
 
         def rest():
             mode("idle", 1.0)
-            during("rest", bead, 2)
+            during("rest", bead, 8)
 
         def working():
             mode("acting", 0.8)
@@ -179,7 +199,8 @@ def main():
             print(f"           the largest part of the text to come in one picture: {max(steps):.0%}; from a tenth to nine tenths of it in {out['writing']['from_10_to_90_percent_ms']} ms", flush=True)
             if max(steps) >= 0.2:
                 print("           ", [(round((at - ink[0][0]) * 1000), n) for at, n in ink], flush=True)
-            assert max(steps) < 0.2, "the text pops up instead of being written"
+            if max(steps) >= 0.2:
+                wrong.append("the text pops up instead of being written")
 
         parts = [rest, working, listening, flying, clicking, writing]
         wanted = [a for a in sys.argv[1:] if a in {p.__name__ for p in parts}]
@@ -187,6 +208,8 @@ def main():
             if not wanted or part.__name__ in wanted:
                 part()
     finally:
+        if behind:
+            behind.terminate()
         core.close()
         if host:
             try:
@@ -196,6 +219,7 @@ def main():
     if "--json" in sys.argv:
         with open(sys.argv[sys.argv.index("--json") + 1], "w") as f:
             json.dump(out, f, indent=1)
+    assert not wrong, wrong[0]
 
 
 if __name__ == "__main__":

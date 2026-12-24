@@ -33,6 +33,7 @@
     if (m.density) drop.scale(m.density);
     if (m.bead) { bead = m.bead; drop.home = [bead[0] + bead[2] / 2, bead[1] + bead[3] / 2]; }
     if ('dark' in m) document.documentElement.dataset.theme = m.dark ? 'dark' : 'light';
+    if ('glass' in m) /** @type {any} */ (window).Lens.lensed(!!m.glass);
     if ('measure' in m) { measure = !!m.measure; drop.frames = measure ? [] : null; }
   });
 

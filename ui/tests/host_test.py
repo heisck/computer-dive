@@ -88,13 +88,16 @@ def main():
             d.click(*layout(key))
 
         def bead():
-            """The liquid inside the bead is there: the bead is painted, all of it."""
+            """What is in the bead is there: its blue liquid, or the resting cursor, dark with a white rim."""
             x, y = (int(v) for v in layout("orb"))
-            blue = [d.pixel(x + i, y + j) for i in range(-10, 14, 3) for j in range(-10, 14, 3)]
-            return sum(p[2] > 150 and p[2] > p[0] + 60 for p in blue)
+            seen = [d.pixel(x + i, y + j) for i in range(-10, 14, 2) for j in range(-10, 14, 2)]
+            blue = sum(p[2] > 150 and p[2] > p[0] + 60 for p in seen)
+            body, rim = sum(max(p) < 80 for p in seen), sum(min(p) > 225 for p in seen)
+            return blue or (body if rim > 3 else 0)
 
         def dark(x, y):
-            return max(d.pixel(x, y)) < 75
+            """Something dark enough for white words: our glass behind text, which lets a little of a white page through."""
+            return max(d.pixel(x, y)) < 100
 
         def focused():
             return backdrop.last("focus") == "focus 1"
@@ -211,7 +214,8 @@ def main():
                 d.move(x + (to_x - x) * step / 24, y + (to_y - y) * step / 24)
                 d.pump(0.016)
             d.pump(0.3)
-            followed = d.pixel(to_x + 4, to_y + 6)[2] > 120
+            d.shot(os.path.join(SHOTS, f"desktop-dragged{SUFFIX}.png"), crop=(int(to_x) - 60, int(to_y) - 60, 120, 120))
+            followed = max(d.pixel(to_x - 2, to_y + 4)) < 90  # the dark cursor in it, over a light page
             d._input("NotifyPointerButton", "(ib)", 0x110, False)
             d.pump(0.8)
             return followed
@@ -225,8 +229,9 @@ def main():
         check("and it snaps there", x < 200 and y > 700 and bead() > 15)
         core.send("say", text="Down here now.", tone="done")
         d.pump(1.0)
-        check("without a place, an answer goes above the bead there", dark(int(x) - 14, int(y) - 100) or dark(30, int(y) - 100))
         d.shot(os.path.join(SHOTS, f"desktop-bottom{SUFFIX}.png"), crop=(0, 560, 420, 240))
+        check("without a place, an answer goes above the bead there", dark(int(x) - 14, int(y) - 100) or dark(30, int(y) - 100))
+
         core.send("dock", v="top", h="right")
         d.pump(0.9)
         x, y = layout("orb")
@@ -237,17 +242,17 @@ def main():
         core.send("state", mode="idle")
         d.pump(0.3)
 
-        # the dark twin follows the desktop's setting
+        # the glass is clear: it shows what is behind it, in either theme
         def glass():
-            x, y = layout("orb")
-            return max(d.pixel(int(x) + 17, int(y) - 8))
-        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark"], check=True)
-        d.wait(lambda: glass() < 130, 4, "the bead never turned dark")
-        d.shot(os.path.join(SHOTS, f"desktop-dark{SUFFIX}.png"), crop=(540, 30, 200, 80))
-        check("dark when the desktop is dark", True)
-        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "default"], check=True)
-        d.wait(lambda: glass() > 190, 4, "the bead never turned light again")
-        check("and light again", True)
+            x, y = (int(v) for v in layout("orb"))
+            inside, outside = d.pixel(x + 17, y - 8), d.pixel(x - 120, y - 8)
+            return max(abs(a - b) for a, b in zip(inside, outside))
+        for scheme, name in (("prefer-dark", "dark"), ("default", "light")):
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme], check=True)
+            d.pump(0.6)
+            d.wait(lambda: glass() < 40, 4, f"the bead hides what is behind it on a {name} desktop")
+            d.shot(os.path.join(SHOTS, f"desktop-{name}{SUFFIX}.png"), crop=(540, 30, 200, 80))
+            check(f"the bead is clear on a {name} desktop", True)
 
         # widgets take the pointer, and only inside their card
         core.send("widget", id="w", x=100, y=380, w=320, title="Test",
@@ -322,10 +327,13 @@ def main():
         core.send("draw", id="cover", shapes=[{"k": "rect", "x": 560, "y": 34, "w": 160, "h": 200, "fill": "red", "color": "red", "width": 40},
                                              {"k": "text", "x": 600, "y": 50, "text": "Not Computer Dive", "fill": True, "size": 24}])
         core.send("widget", id="cover", x=500, y=40, w=500, h=200, html="<style>body{background:#000}</style><p>cover</p>")
+        d.pump(2.0)
+        d.shot(os.path.join(SHOTS, f"desktop-clear{SUFFIX}.png"), crop=(420, 30, 440, 300))
+        # The bead is glass, so what goes under it is seen through it; what is in it stays on top.
+        check("ink and widgets never paint over what is in the bead", d.pixel(*spots[0]) == before[0] and bead() > 15)
         core.send("say", text="Still here. " * 12, tone="ask", at=[600, 40, 420])
         d.pump(2.0)
-        d.shot(os.path.join(SHOTS, f"desktop-clear{SUFFIX}.png"), crop=(420, 30, 560, 420))
-        check("ink, widgets and answers never paint over the bead", [d.pixel(*p) for p in spots] == before)
+        check("an answer never paints over what is in the bead", d.pixel(*spots[0]) == before[0] and bead() > 15)
         core.drain()
         d.click(x, y, button=0x111)
         check("and never take its clicks", core.expect("mic")["on"] is False)

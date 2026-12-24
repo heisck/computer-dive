@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {Glass} from './glass.js';
 import {Hand} from './hand.js';
 import {Sharing} from './sharing.js';
 import {Takeover} from './takeover.js';
@@ -24,6 +25,8 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="Press"><arg type="b" name="down" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Rest"/>
   <method name="KeepPicture"/>
+  <method name="Glass"><arg type="s" name="name" direction="in"/><arg type="d" name="width" direction="in"/><arg type="s" name="lenses" direction="in"/><arg type="b" direction="out"/></method>
+  <method name="GlassPose"><arg type="s" name="pose" direction="in"/><arg type="d" name="from" direction="in"/></method>
   <signal name="WindowsChanged"/>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
 </interface></node>`;
@@ -39,6 +42,8 @@ export default class ComputerDive extends Extension {
     _hand = null;
     /** @type {Sharing | null} */
     _sharing = null;
+    /** @type {Glass | null} */
+    _glass = null;
     _object = 0;
     _owner = 0;
 
@@ -47,6 +52,7 @@ export default class ComputerDive extends Extension {
         const hand = this._hand = new Hand(takeover);
         const sharing = this._sharing = new Sharing();
         const windows = this._windows = new Windows(() => this._signal('WindowsChanged', null));
+        const glass = this._glass = new Glass();
         /** @type {Record<string, (...args: any[]) => any>} */
         const methods = {
             GetWindows: () => new GLib.Variant('(s)', [JSON.stringify(windows.list())]),
@@ -62,13 +68,16 @@ export default class ComputerDive extends Extension {
             Press: async down => new GLib.Variant('(b)', [await hand.press(down)]),
             Rest: () => hand.rest(),
             KeepPicture: () => hand.keep(),
+            Glass: (name, width, lenses, sender) => new GLib.Variant('(b)', [glass.set(sender, name, width, lenses)]),
+            GlassPose: (pose, from) => glass.pose(pose, from),
         };
         const info = Gio.DBusNodeInfo.new_for_xml(INTERFACE).interfaces[0];
         this._object = Gio.DBus.session.register_object(PATH, info,
             async (_bus, sender, _path, _iface, method, params, invocation) => {
                 try {
                     this._remember(sender);
-                    invocation.return_value(await methods[method](...params.deepUnpack()) ?? null);
+                    // Glass also wants to know who asks: what it draws goes when they do.
+                    invocation.return_value(await methods[method](...params.deepUnpack(), sender) ?? null);
                 } catch (/** @type {any} */ error) {
                     logError(error);
                     invocation.return_dbus_error(`${NAME}.Error`, error.message);
@@ -99,6 +108,7 @@ export default class ComputerDive extends Extension {
         if (!this._clients.size)
             this._takeover?.watchKeys(false);
         this._hand?.rest();
+        this._glass?.drop(sender);
     }
 
     disable() {
@@ -110,6 +120,8 @@ export default class ComputerDive extends Extension {
         this._takeover?.destroy();
         this._windows?.destroy();
         this._sharing?.destroy();
+        this._glass?.destroy();
+        this._glass = null;
         this._takeover = this._windows = this._sharing = this._hand = null;
         this._owner = this._object = 0;
     }

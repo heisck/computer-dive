@@ -1,24 +1,29 @@
-// The bead: a glass ball with liquid in it. At rest the liquid has the shape of the agent's own cursor; it rounds off and
-// ripples with the voice while the user talks, and while there is work it pours into a pool that a drop keeps leaping out
-// of and diving back into. Lit pixel by pixel on a small canvas (about 4,000 points), so it looks like glass on any
-// machine, with or without a GPU, and costs nothing at rest.
+// The bead: a ball of clear liquid glass. At rest the agent's own cursor (pointer.js) lies in it; when the user talks the
+// cursor melts into liquid that rounds off and ripples with the voice, and while there is work it pours into a pool that a
+// drop keeps leaping out of and diving back into.
+// With the GNOME extension loaded the glass itself is drawn by the compositor, which has what is behind it to bend
+// (shell-extension/glass.js), and this draws only what lies inside. Without it the glass is drawn here, clear, with its
+// bright rim but nothing bent: a page can't see the desktop behind its window.
 // The glass never changes, so all of it is worked out once; a frame is only the liquid, with nothing slower than a square root
 // per point: the pages share one thread, and what the bead takes, the cursor and the answers have to wait for.
 (() => {
   const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
   const mix = (a, b, t) => a + (b - a) * t;
   const step = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
-  // The liquid from its shadowed side to its lit side, and the glass around it.
-  const LOOK = {
-    light: { deep: [10, 26, 150], body: [34, 78, 255], lit: [128, 190, 255], glass: [247, 249, 252], low: [214, 221, 232], edge: [120, 130, 150], alpha: 0.94 },
-    dark: { deep: [16, 36, 176], body: [52, 100, 255], lit: [150, 206, 255], glass: [52, 56, 66], low: [20, 22, 28], edge: [196, 206, 226], alpha: 0.95 },
-  };
-  // The cursor's outline (drop.js), drawn in by as much as its corners are rounded.
-  const EDGE = [[-0.3, -0.5], [0.34, 0.2], [0.11, 0.45], [-0.28, 0.43]], SOFT = 0.085;
+  const Pointer = /** @type {any} */ (window).Pointer;
+  // The liquid from its shadowed side to its lit side: the colour of the cursor, and the blue of work in progress.
+  const SMOKE = { deep: [16, 17, 22], body: [38, 40, 48], lit: [96, 102, 116] };
+  const BLUE = { deep: [10, 26, 150], body: [34, 78, 255], lit: [128, 190, 255] };
+  const MIDDLE = [8, 14.5]; // of the cursor, from its tip, in CSS pixels: what lies in the middle of the bead
+  // The cursor's outline for the liquid that starts as it, in CSS pixels from its tip, drawn in by as much as its corners are
+  // then rounded.
+  const EDGE = [[2.1, 5.2], [15.6, 19.6], [10.6, 25.4], [2.4, 25]], SOFT = 2;
+  /** How far (x, y) is from the cursor, negative inside; all in CSS pixels from the bead's middle. */
   const pointer = (x, y) => {
     let near = Infinity, inside = true;
     for (let i = 0; i < 4; i++) {
-      const [ax, ay] = EDGE[i], [bx, by] = EDGE[(i + 1) % 4], ex = bx - ax, ey = by - ay, px = x - ax, py = y - ay;
+      const ax = EDGE[i][0] - MIDDLE[0], ay = EDGE[i][1] - MIDDLE[1], bx = EDGE[(i + 1) % 4][0] - MIDDLE[0], by = EDGE[(i + 1) % 4][1] - MIDDLE[1];
+      const ex = bx - ax, ey = by - ay, px = x - ax, py = y - ay;
       const t = clamp((px * ex + py * ey) / (ex * ex + ey * ey));
       near = Math.min(near, Math.hypot(px - ex * t, py - ey * t));
       if (ex * py - ey * px < 0) inside = false;
@@ -27,8 +32,6 @@
   };
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const LIGHT = [-0.42, -0.68, 0.6]; // from the upper left
-  // How much light still gets through the glass at a distance of i / 256 from the liquid.
-  const FADE = Float32Array.from({ length: 257 }, (_, i) => Math.exp((-i / 256) * 5.2) * 0.34);
   const SEAM = 0.2; // two liquids meeting: the seam between them rounds off over this distance
   // The pool and the dive, in radii of the bead and in seconds; y grows downwards.
   const POOL = 0.18, WALL = 1.0; // its surface, and the inside of the glass (as bent)
@@ -45,6 +48,20 @@
   /** Two liquids joining, rounded off over `seam`. */
   const join = (a, b, seam) => { const m = 0.5 + (0.5 * (b - a)) / seam; return m <= 0 ? b : m >= 1 ? a : b + (a - b) * m - seam * m * (1 - m); };
 
+  /** The glass as this page draws it itself, at (x, y) of a bead of radius 1: clear in the middle, a soft glow and a thin
+   * bright line along the rim, brightest towards the light and away from it, and a fine dark edge so it shows on white.
+   * As red, green, blue and how much of it, the colours as faint as that. shell-extension/glass.js draws the same rim. */
+  const clear = (x, y, r, half, lx, ly) => {
+    const lit = r > 0 ? (x * lx + y * ly) / r / Math.hypot(lx, ly) : 0, to = Math.max(lit, 0), from = Math.max(-lit, 0), bevel = step(0.62, 1, r);
+    let R = 0, A = 0, B = 0;
+    const put = (/** @type {number} */ value, /** @type {number} */ blue, /** @type {number} */ a) => { R = value * a + R * (1 - a); B = blue * a + B * (1 - a); A = a + A * (1 - a); };
+    put(12, 24, bevel * 0.1 * (1 - Math.abs(lit)));
+    put(255, 255, bevel * bevel * (0.34 * to + 0.24 * from));
+    put(12, 24, step(1 - 1.2 / half, 1 - 0.1 / half, r) * 0.34);
+    put(255, 255, clamp(gauss((r - 1 + 1.1 / half) / (0.6 / half)) * (0.3 + 0.7 * to * to + 0.55 * from * from)));
+    return [R, R, B, A];
+  };
+
   class Orb {
     /** @param {HTMLCanvasElement} canvas @param {number} size in CSS pixels
      * @param {{can: () => boolean, show: (px: Uint32Array | null, side: number) => void}} [apart] a window of its own for the bead (sprite.js),
@@ -57,8 +74,9 @@
       this.grain = 1;
       this.ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
       this.image = this.ctx.createImageData(1, 1); this.raw = new Uint8ClampedArray(4); // scale() makes them the right size
+      this.arrow = document.createElement('canvas'); // the resting cursor, drawn once for each scale
       this.mode = 'idle';
-      this.dark = false;
+      this.under = false; // the compositor draws the glass under this page
       // How much of each state shows now; they glide, so one shape turns into the next.
       this.talk = 0; this.work = 0; this.dim = 0;
       this.loud = 0; this.goal = 0; this.heard = 0;
@@ -79,13 +97,18 @@
       this.canvas.style.width = this.canvas.style.height = `${this.size}px`;
       this.image = this.ctx.createImageData(n, n);
       this.raw = new Uint8ClampedArray(n * n * 4);
+      this.arrow.width = this.arrow.height = n;
+      const g = /** @type {CanvasRenderingContext2D} */ (this.arrow.getContext('2d')), k = n / this.size;
+      g.setTransform(k, 0, 0, k, k * (this.size / 2 - MIDDLE[0]), k * (this.size / 2 - MIDDLE[1]));
+      Pointer.paint(g, Pointer.outline(0), 0);
       this.glass();
       this.paint();
     }
 
     /** @param {'idle' | 'listening' | 'working' | 'muted' | 'offline'} mode */
     set(mode) { if (mode !== this.mode) { this.mode = mode; this.wake(); } }
-    theme(dark) { if (dark !== this.dark) { this.dark = dark; this.glass(); this.paint(); } }
+    /** @param {boolean} under the compositor draws the glass under this page */
+    lens(under) { if (under !== this.under) { this.under = under; this.glass(); this.paint(); } }
     level(v) { this.goal = v < 0.02 ? 0 : Math.pow(clamp(v), 0.7); this.heard = performance.now(); }
 
     wake() {
@@ -114,45 +137,34 @@
 
     // Everything about a point of the bead (radius 1) that is the same in every frame.
     glass() {
-      const n = this.canvas.width, px = 2 / n, look = this.dark ? LOOK.dark : LOOK.light, out = this.image.data;
+      const n = this.canvas.width, px = 2 / n, half = this.size / 2;
       const [lx, ly] = LIGHT, all = [], where = new Int32Array(n * n).fill(-1);
+      const out = this.image.data;
       const bent = (c, j) => {
-        // Glass bends what is behind it, most of all near its edge.
+        // Glass bends what is inside it, most of all near its edge.
         const x = (c + 0.5) * px - 1, y = (j + 0.5) * px - 1, r = Math.hypot(x, y), bend = 1 + 0.2 * r * r * r * r;
         return [x * bend, y * bend];
       };
       for (let j = 0; j < n; j++) for (let c = 0; c < n; c++) {
         const x = (c + 0.5) * px - 1, y = (j + 0.5) * px - 1, r = Math.hypot(x, y), cover = clamp((1 - r) / px / this.grain);
         if (cover <= 0) { out[(j * n + c) * 4 + 3] = 0; continue; }
-        const [gx, gy] = bent(c, j), rho = Math.hypot(gx, gy), z = Math.sqrt(Math.max(0, 1 - r * r)), down = (y + 1) / 2, a = Math.atan2(gy, gx);
-        // The glass itself: a bright inner rim, a soft window of light above, a fine dark edge so it reads on white.
-        const rim = step(0.8, 0.95, r) * (1 - step(0.95, 1, r)), facing = clamp(0.5 - (x * lx + y * ly) * -0.72);
-        const pane = step(0.62, 0.0, Math.hypot(x * 0.82 + 0.2, (y + 0.6) * 1.75)) * 0.62;
-        const white = clamp(rim * (0.25 + 0.75 * facing) * 0.9 + pane * (this.dark ? 0.5 : 0.85) + Math.pow(clamp(x * 0.42 + y * 0.68 + z * 0.1), 7) * 0.5);
-        const line = step(0.93, 1, r) * (this.dark ? 0.5 : 0.42);
+        const [gx, gy] = bent(c, j), rho = Math.hypot(gx, gy), a = Math.atan2(gy, gx);
         where[j * n + c] = all.length;
-        // Deep inside the liquid, away from any surface, a point is the same in every frame too: its colour there (see paint).
-        const light = clamp(0.66 - gy * 0.22), shine = Math.pow(LIGHT[2], 9) * 0.55;
-        const sunk = look.body.map((v, k) => mix(light < 0.5 ? mix(v, look.deep[k], 1 - light * 2) : mix(v, look.lit[k], light * 2 - 1), 255, shine));
         all.push({
-          sunk, i: (j * n + c) * 4, gx, gy, rho, point: pointer(gx, gy), waves: [2, 3, 5].flatMap((k) => [Math.sin(a * k), Math.cos(a * k)]),
+          i: (j * n + c) * 4, gx, gy, rho, point: pointer(gx * half, gy * half) / half, waves: [2, 3, 5].flatMap((k) => [Math.sin(a * k), Math.cos(a * k)]),
           dx: 1 / (bent(c + 1, j)[0] - gx), dy: 1 / (bent(c, j + 1)[1] - gy),
-          // Light that has come through the liquid gathers at the bottom.
-          low: step(0.5, 1, down) * step(0.55, 0.96, r) * 0.2,
-          base: look.glass.map((v, k) => mix(v, look.low[k], down * 0.85)),
-          // What lies over the liquid only dims it and adds to it.
-          keep: (1 - white) * (1 - line), over: look.edge.map((v) => 255 * white * (1 - line) + v * line), alpha: Math.round(255 * cover * look.alpha),
+          // Deep inside the liquid, away from any surface, only its height changes its colour.
+          light: clamp(0.66 - gy * 0.22), cover, glass: this.under ? [0, 0, 0, 0] : clear(x, y, r, half, lx, ly),
         });
       }
-      const row = (/** @type {(p: any) => number} */ f) => Float32Array.from(all, f), three = (/** @type {(p: any, k: number) => number} */ f) => [0, 1, 2].map((k) => row((p) => f(p, k)));
+      const row = (/** @type {(p: any) => number} */ f) => Float32Array.from(all, f), four = (/** @type {(p: any, k: number) => number} */ f) => [0, 1, 2, 3].map((k) => row((p) => f(p, k)));
       this.still = {
         i: Int32Array.from(all, (p) => p.i), gx: row((p) => p.gx), gy: row((p) => p.gy), rho: row((p) => p.rho), point: row((p) => p.point),
-        waves: [0, 1, 2, 3, 4, 5].map((k) => row((p) => p.waves[k])), dx: row((p) => p.dx), dy: row((p) => p.dy), low: row((p) => p.low), dim: row((p) => p.alpha / 255),
-        base: three((p, k) => p.base[k]), over: three((p, k) => p.over[k]), keep: row((p) => p.keep), alpha: row((p) => p.alpha),
+        waves: [0, 1, 2, 3, 4, 5].map((k) => row((p) => p.waves[k])), dx: row((p) => p.dx), dy: row((p) => p.dy), light: row((p) => p.light),
+        cover: row((p) => p.cover), glass: four((p, k) => p.glass[k]),
         // The point to the right and the one below; at the rim, where there is no liquid, the point itself.
         right: Int32Array.from(all, (p, k) => { const m = where[p.i / 4 + 1] ?? -1; return m < 0 ? k : m; }),
         below: Int32Array.from(all, (p, k) => { const m = where[p.i / 4 + n] ?? -1; return m < 0 ? k : m; }),
-        sunk: Float32Array.from(all.flatMap((p) => p.sunk)),
         // For the pool: which part of its surface a point is under, and how far it is from the inside of the glass.
         column: Uint8Array.from(all, (p) => (p.gx + 1.25) * PER), along: row((p) => ((p.gx + 1.25) * PER) % 1), wall: row((p) => p.rho - WALL),
         far: new Float32Array(all.length),
@@ -299,49 +311,68 @@
     paint() {
       const still = this.still;
       if (!still || !this.image) return;
-      const { i: at, gy, dx, dy, low, base, over, keep, alpha, dim, right, below, sunk } = still, far = this.liquid(still), n = far.length;
+      // The resting cursor gives way to liquid of its own shape, which turns blue as it takes the next one.
+      const much = Math.max(this.talk, this.work), liquid = step(0, 0.16, much), arrow = (1 - step(0.02, 0.2, much)) * (1 - 0.55 * this.dim);
+      const { i: at, gy, dx, dy, light: tone, cover, glass, right, below } = still, far = liquid > 0 ? this.liquid(still) : still.far, n = far.length;
       // For its own window the colours come blue first, and as faint as they are see-through.
       // With reduced motion the loop stops, so nothing would bring a window of its own along when the bead moves.
-      const apart = !calm.matches && !!this.apart?.can(), red = apart ? 2 : 0, blue = 2 - red;
-      const out = apart ? this.raw : this.image.data, look = this.dark ? LOOK.dark : LOOK.light, grey = this.dim, clear = 1 - grey;
-      const [lx, ly, lz] = LIGHT, edge = 1 / ((2 / this.canvas.width) * 1.1 * 1.6);
-      const [bR, bG, bB] = base, [oR, oG, oB] = over, [lR, lG, lB] = look.lit, [mR, mG, mB] = look.body, [dR, dG, dB] = look.deep;
+      const apart = !calm.matches && !arrow && !!this.apart?.can(), red = apart ? 2 : 0, blue = 2 - red;
+      const out = apart ? this.raw : this.image.data;
+      const [lx, ly, lz] = LIGHT, px = 2 / this.canvas.width, edge = 1 / (px * 1.1 * 1.6), half = this.size / 2;
+      // The cursor's white rim and the dark line around it stay with the liquid, so it shows on anything.
+      const rim = 1.7 / half, line = rim + 0.9 / half;
+      const blueness = step(0.08, 0.6, much), [mR, mG, mB] = SMOKE.body.map((v, k) => mix(v, BLUE.body[k], blueness));
+      const [lR, lG, lB] = SMOKE.lit.map((v, k) => mix(v, BLUE.lit[k], blueness)), [dR, dG, dB] = SMOKE.deep.map((v, k) => mix(v, BLUE.deep[k], blueness));
+      const [sR, sG, sB, sA] = glass, sunken = Math.pow(lz, 9) * 0.55;
       for (let k = 0; k < n; k++) {
-        const d = far[k], i = at[k];
-        let wet = 0.5 - d * edge, R = 0, G = 0, B = 0;
-        // The glass shows where the liquid doesn't cover it whole, coloured by the light that has come through the liquid.
-        if (wet < 1) {
-          const glow = ((d <= 0 ? FADE[0] : d >= 1 ? FADE[256] : FADE[(d * 256) | 0]) + low[k]) * clear;
-          R = bR[k] + (lR - bR[k]) * glow; G = bG[k] + (lG - bG[k]) * glow; B = bB[k] + (lB - bB[k]) * glow;
-        }
-        if (wet > 0) {
-          if (wet > 1) wet = 1;
-          let r, g, b;
-          if (d <= -0.3) { r = sunk[3 * k]; g = sunk[3 * k + 1]; b = sunk[3 * k + 2]; } else {
-            const lit = (far[right[k]] - d) * dx[k] * lx + (far[below[k]] - d) * dy[k] * ly;
-            let dry = 1 + d / 0.3;
-            if (dry > 1) dry = 1;
-            const lift = Math.sqrt(1 - dry * dry), flat = 1 - lift;
-            let light = 0.5 + 0.75 * lit * flat + 0.16 * lift - gy[k] * 0.22;
-            light = light < 0 ? 0 : light > 1 ? 1 : light;
+        const i = at[k];
+        // What is there so far, as faint as it is see-through: the glass, if it is drawn here.
+        let R = sR[k], G = sG[k], B = sB[k], A = sA[k];
+        const d = far[k];
+        if (liquid > 0 && d < line + 0.06) {
+          let over = clamp(0.5 - (d - line) * edge) * liquid * 0.36;
+          R = 14 * over + R * (1 - over); G = 16 * over + G * (1 - over); B = 22 * over + B * (1 - over); A = over + A * (1 - over);
+          over = clamp(0.5 - (d - rim) * edge) * liquid * 0.94;
+          R = 255 * over + R * (1 - over); G = 255 * over + G * (1 - over); B = 255 * over + B * (1 - over); A = over + A * (1 - over);
+          let wet = 0.5 - d * edge;
+          if (wet > 0) {
+            wet = (wet > 1 ? 1 : wet) * liquid;
+            let r, g, b;
+            let light = tone[k], shine = sunken;
+            if (d > -0.3) {
+              const lit = (far[right[k]] - d) * dx[k] * lx + (far[below[k]] - d) * dy[k] * ly;
+              let dry = 1 + d / 0.3;
+              if (dry > 1) dry = 1;
+              const lift = Math.sqrt(1 - dry * dry), flat = 1 - lift;
+              light = 0.5 + 0.75 * lit * flat + 0.16 * lift - gy[k] * 0.22;
+              light = light < 0 ? 0 : light > 1 ? 1 : light;
+              shine = lit * flat + lz * lift;
+              if (shine > 0) {
+                if (shine > 1) shine = 1;
+                const two = shine * shine, four = two * two;
+                shine = four * four * shine * 0.55;
+              } else shine = 0;
+            }
             if (light < 0.5) { const v = 1 - light * 2; r = mR + (dR - mR) * v; g = mG + (dG - mG) * v; b = mB + (dB - mB) * v; }
             else { const v = light * 2 - 1; r = mR + (lR - mR) * v; g = mG + (lG - mG) * v; b = mB + (lB - mB) * v; }
-            let shine = lit * flat + lz * lift;
-            if (shine > 0) {
-              if (shine > 1) shine = 1;
-              const two = shine * shine, four = two * two;
-              shine = four * four * shine * 0.55;
-              r += (255 - r) * shine; g += (255 - g) * shine; b += (255 - b) * shine;
-            }
+            r += (255 - r) * shine; g += (255 - g) * shine; b += (255 - b) * shine;
+            R = r * wet + R * (1 - wet); G = g * wet + G * (1 - wet); B = b * wet + B * (1 - wet); A = wet + A * (1 - wet);
           }
-          if (grey) { const v = 0.3 * r + 0.59 * g + 0.11 * b; r += (v - r) * grey; g += (v - g) * grey; b += (v - b) * grey; }
-          R += (r - R) * wet; G += (g - G) * wet; B += (b - B) * wet;
         }
-        const f = apart ? dim[k] : 1;
-        out[i + red] = (R * keep[k] + oR[k]) * f; out[i + 1] = (G * keep[k] + oG[k]) * f; out[i + blue] = (B * keep[k] + oB[k]) * f; out[i + 3] = alpha[k];
+        const c = cover[k];
+        // The canvas wants the colours whole, and apart how faint they are.
+        const whole = apart ? c : A > 0 ? 1 / A : 0;
+        out[i + red] = R * whole; out[i + 1] = G * whole; out[i + blue] = B * whole; out[i + 3] = A * c * 255;
       }
       if (apart) this.apart?.show(new Uint32Array(this.raw.buffer), this.canvas.width);
-      else this.ctx.putImageData(this.image, 0, 0);
+      else {
+        this.ctx.putImageData(this.image, 0, 0);
+        if (arrow > 0) {
+          this.ctx.globalAlpha = arrow;
+          this.ctx.drawImage(this.arrow, 0, 0);
+          this.ctx.globalAlpha = 1;
+        }
+      }
       if (apart === this.away) return;
       this.away = apart;
       this.canvas.style.visibility = apart ? 'hidden' : '';
@@ -350,6 +381,5 @@
       if (!apart) this.back = setTimeout(() => this.apart?.show(null, 0), 150);
     }
   }
-  Orb.LOOK = LOOK;
   /** @type {any} */ (window).Orb = Orb;
 })();

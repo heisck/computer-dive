@@ -113,10 +113,14 @@
       this.stage = stage;
       this.el = document.createElement('section');
       this.el.className = 'note';
-      this.el.innerHTML = '<i class="bubble"><i><b></b></i><i><b></b></i><i><b></b></i></i><div class="text" aria-live="polite"><div class="lines"></div></div><i class="marks"></i>';
+      this.el.innerHTML = '<i class="bubble" data-glass="dark"><i><b></b></i><i><b></b></i><i><b></b></i></i><div class="text" aria-live="polite"><div class="lines"></div></div><i class="marks"></i>';
       this.bubble = /** @type {HTMLElement} */ (this.el.children[0]);
       this.body = /** @type {HTMLElement} */ (this.el.children[1]);
       this.lines = /** @type {HTMLElement} */ (this.body.children[0]);
+      // Where real glass goes under it (lens.js): as wide as the bubble, but while it grows a step ahead of it, so that the glass
+      // is not laid anew for every letter.
+      /** @type {any} */ (this.bubble).lensBox = () => [this.el.offsetLeft, this.el.offsetTop,
+        Math.round(this.writing ? Math.min(Math.ceil(this.vw / 48) * 48, Math.max(this.vw, this.wide)) : this.vw), Math.round(this.h)];
       this.el.hidden = true;
       root.append(this.el);
       this.el.onpointerenter = () => { this.over = true; clearTimeout(this.leaving); };
@@ -224,10 +228,12 @@
     /** What it stands on: nothing at all, so it needs no bubble, light or dark. If it is to have none whatever is there, its letters get an outline. */
     ground(m) {
       if (m.bare !== undefined) this.bare = !!m.bare;
-      const plain = !!m.plain || this.bare, dark = m.plain ? !!m.dark : !this.bare || !this.color || light(rgb(this.color)) > 0.3;
+      // With real glass to stand on, words go on it even where the screen is calm enough to do without.
+      const calmGround = !!m.plain && !document.documentElement.classList.contains('lensed');
+      const plain = calmGround || this.bare, dark = calmGround ? !!m.dark : !this.bare || !this.color || light(rgb(this.color)) > 0.3;
       this.el.classList.toggle('plain', plain);
       this.el.classList.toggle('on-dark', plain && dark);
-      this.el.classList.toggle('outlined', this.bare && !m.plain);
+      this.el.classList.toggle('outlined', this.bare && !calmGround);
       this.dark = dark;
       this.paint();
     }

@@ -2,7 +2,9 @@
 """Screenshots of the real host for looking at, into ui/tests/shots/:
 
   scripts/headless.sh python3 ui/tests/gallery.py bead       # every state of the bead, light and dark, over three backgrounds
+  scripts/headless.sh python3 ui/tests/gallery.py glass [NAME]   # the glass up close over six backgrounds; also with SCALE=1.25 SIZE=1920x1080
   scripts/headless.sh python3 ui/tests/gallery.py ink        # drawings, a widget and the cursor over three backgrounds
+  scripts/headless.sh python3 ui/tests/gallery.py real [NAME]    # text box, answer, card, drag, lock screen, fullscreen film
   SIZE=800x600 scripts/headless.sh python3 ui/tests/gallery.py small   # a small screen with far too much text
 """
 import json
@@ -128,6 +130,65 @@ def bead(stage):
     stage.theme("default")
 
 
+BEHIND = ("--light", "--dark", "--page", "--busy", "--photo", "--video")
+
+
+def close_up(stage, at=66):
+    """The bead and a little around it, as sharp as the screen shows it. `at`: its middle, below the screen's top."""
+    _, width, _, _ = stage.d.frame
+    dense = width / (1536 if width == 1920 else width)
+    half = round(46 * dense)
+    return (width // 2 - half, round(at * dense) - half, 2 * half, 2 * half)
+
+
+def glass(stage):
+    """One picture a background and state (idle, listening, working twice), and all of them on one sheet."""
+    d, core = stage.d, stage.core
+    out = os.path.join(SHOTS, "glass", sys.argv[2] if len(sys.argv) > 2 else "now")
+    os.makedirs(out, exist_ok=True)
+    photo = os.environ.get("PHOTO")
+    cells = []
+    for background in BEHIND:
+        name = background[2:]
+        stage.backdrop(f"{background}={photo}" if photo and name in ("photo", "video") else background, "--bare")
+        core.send("state", mode="idle")
+        d.pump(1.2)
+
+        def take(label):
+            cells.append(os.path.join(out, f"{name}-{label}.png"))
+            d.shot(cells[-1], crop=close_up(stage))
+
+        take("idle")
+        voice(stage)
+        take("listening")
+        core.send("state", mode="acting")
+        d.pump(1.0)
+        take("working")
+        d.pump(0.62)
+        take("diving")
+        core.send("state", mode="idle")
+        d.pump(0.8)
+        d.shot(os.path.join(out, f"{name}-screen.png"), crop=(d.frame[1] // 2 - 240, 0, 480, 200))
+    # Four times as large, so that single pixels can be judged.
+    images = [cairo.ImageSurface.create_from_png(cell) for cell in cells]
+    side, zoom = images[0].get_width(), 3
+    sheet_ = cairo.ImageSurface(cairo.FORMAT_RGB24, 4 * (side * zoom + 6), len(BEHIND) * (side * zoom + 6))
+    cr = cairo.Context(sheet_)
+    cr.set_source_rgb(1, 0, 1)
+    cr.paint()
+    for i, image in enumerate(images):
+        cr.save()
+        cr.translate((i % 4) * (side * zoom + 6), (i // 4) * (side * zoom + 6))
+        cr.scale(zoom, zoom)
+        cr.rectangle(0, 0, side, side)
+        cr.clip()
+        cr.set_source_surface(image, 0, 0)
+        cr.get_source().set_filter(cairo.FILTER_NEAREST)
+        cr.paint()
+        cr.restore()
+    sheet_.write_to_png(os.path.join(out, "sheet.png"))
+
+
 BOARD = [{"k": "path", "d": "M560 250V520"}, {"k": "path", "d": "M650 250V520"}, {"k": "path", "d": "M475 340H735"}, {"k": "path", "d": "M475 430H735"}]
 
 
@@ -165,6 +226,107 @@ def ink(stage):
     d.shot(os.path.join(SHOTS, "widget-dark.png"))
 
 
+PANEL = """<div class="big">3 old downloads</div><p class="muted">Nothing has opened them since May.</p>
+<div class="stat"><span class="value">4.2 GB</span><span class="label">Space</span></div><div class="stat"><span class="value">87 days</span><span class="label">Untouched</span></div>
+<button class="primary">Delete them</button><button>Keep</button>"""
+
+
+def real(stage):
+    """The glass where it is met: the text box, the words under the bead, an answer, a card with buttons written one after
+    another, the bead dragged, a locked screen and back, and a film filling the screen."""
+    d, core = stage.d, stage.core
+    out = os.path.join(SHOTS, "real", sys.argv[2] if len(sys.argv) > 2 else "")
+    os.makedirs(out, exist_ok=True)
+    photo = ["--photo=" + os.environ["PHOTO"]] if os.environ.get("PHOTO") else ["--photo"]
+    video = ["--video=" + os.environ["PHOTO"]] if os.environ.get("PHOTO") else ["--video"]
+
+    def shot(name):
+        d.shot(os.path.join(out, name + ".png"))
+
+    scale = float(os.environ.get("SCALE") or 1)
+
+    def at(key):
+        """Where the host says a control is, in the pixels the pointer moves by (the host counts in the desktop's own)."""
+        d.pump(0.4)
+        return [v * scale for v in json.loads(next(line for line in reversed(stage.lines) if line.startswith("layout"))[7:])[key]]
+
+    for name, args in (("light", ["--light"]), ("dark", ["--dark"]), ("page", ["--page"]), ("busy", ["--busy"]), ("photo", photo)):
+        stage.backdrop(*args, "--bare")
+        core.send("state", mode="acting", task="x")
+        core.send("goal", text="Finding old downloads")
+        core.send("widget", id="w", title="Downloads", x=int(WIDTH / float(os.environ.get("SCALE") or 1)) - 420, y=170, w=360, html=PANEL)
+        core.send("say", text="I found three downloads nothing has opened since May. Shall I delete them?", tone="ask", at=[60, 220, 420])
+        core.send("draw", id="d", shapes=[{"k": "text", "x": 80, "y": 420, "text": "This card sits on glass too.", "fill": True}])
+        d.pump(2.6)
+        shot(name + "-all")
+        core.send("erase")
+        core.send("widget_close", id="w")
+        core.send("goal", text="")
+        core.send("state", mode="idle")
+        d.pump(0.9)
+        d.click(*at("orb"))
+        d.pump(0.9)
+        shot(name + "-typing")
+        d.key(0xff1b)
+        d.pump(0.6)
+
+    stage.backdrop("--busy", "--bare")
+    d.pump(0.5)
+    x, y = at("orb")
+    d.move(x, y)
+    d.pump(0.4)
+    shot("hover")
+    d._input("NotifyPointerButton", "(ib)", 0x110, True)
+    for step in range(1, 13):
+        d.move(x - 300 * step / 12, y + 250 * step / 12)
+        d.pump(0.02)
+    d.pump(0.3)
+    shot("dragging")
+    d._input("NotifyPointerButton", "(ib)", 0x110, False)
+    d.pump(1.0)
+    shot("dropped")
+    core.send("dock", v="top", h="center")
+    d.pump(0.12)
+    shot("arriving")
+    d.pump(1.0)
+
+    def lock(on):
+        subprocess.run(["gdbus", "call", "--session", "-d", "org.gnome.ScreenSaver", "-o", "/org/gnome/ScreenSaver",
+                        "-m", "org.gnome.ScreenSaver.SetActive", "true" if on else "false"], check=False, stdout=subprocess.DEVNULL)
+        d.pump(2.5)
+
+    lock(True)
+    shot("locked")
+    lock(False)
+    d.hide_overview()
+    d.pump(1.5)
+    shot("unlocked")
+
+    stage.backdrop(*video, "--bare", "--fullscreen")
+    d.pump(1.0)
+    shot("film-1")
+    d.pump(0.7)
+    shot("film-2")
+    core.send("state", mode="acting", task="x")
+    core.send("cursor", x=300, y=300, ms=0, act="move")
+    d.pump(1.6)
+    shot("film-working")
+    # The agent's cursor beside the one in the resting bead: they are to be the same.
+    stage.backdrop("--light", "--bare")
+    core.send("state", mode="idle")
+    d.pump(1.5)
+    core.send("cursor", x=int(WIDTH / scale / 2) + 90, y=34, ms=0, act="move")
+    d.pump(0.5)
+    shot("two-cursors")
+    core.send("cursor", act="idle")
+    d.pump(1.0)
+    d.click(*at("orb"))
+    d.pump(0.9)
+    d.click(*at("quit"))
+    d.pump(0.1)
+    shot("leaving")
+
+
 def small(stage):
     d, core = stage.d, stage.core
     long = "Open the settings, then find every place where notifications can be turned off and list them for me. " * 9
@@ -181,7 +343,7 @@ def main():
     time.sleep(1.0)
     stage = Stage()
     try:
-        {"bead": bead, "ink": ink, "small": small}[WHAT](stage)
+        {"bead": bead, "glass": glass, "ink": ink, "real": real, "small": small}[WHAT](stage)
     finally:
         stage.close()
 

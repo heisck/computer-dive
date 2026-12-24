@@ -569,7 +569,7 @@ await test('bead: at work a drop leaps out of a pool and dives back; with reduce
     const o = new (/** @type {any} */ (window).Orb)(document.createElement('canvas'), 52);
     o.mode = 'working'; o.work = 1; o.from = 0; o.phase = s; o.paint();
     const n = o.canvas.width, d = o.ctx.getImageData(0, 0, n, n).data, wet = [0, 0];
-    for (let i = 0; i < n * n; i++) if (d[i * 4 + 2] > 200 && d[i * 4] < 120) wet[i < (n * n) / 2 ? 0 : 1]++;
+    for (let i = 0; i < n * n; i++) if (d[i * 4 + 3] > 60 && d[i * 4 + 2] > 200 && d[i * 4] < 120) wet[i < (n * n) / 2 ? 0 : 1]++;
     return { up: wet[0], down: wet[1], picture: o.canvas.toDataURL() };
   }, s);
   const pool = await at(panel, 0), apex = await at(panel, 0.3 + 0.6), next = await at(panel, 0.3 + 1.65 + 0.6);

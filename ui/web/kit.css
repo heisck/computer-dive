@@ -5,10 +5,16 @@
 :root[data-theme="dark"] { --paper: #1e1f23; --ink: #f2f3f5; --ink-2: #a8acb6; --ink-3: #7c808a; --line: rgba(255, 255, 255, .1); --tint: #2a2b30;
   --accent: #7ba4ff; --red: #ff8a80; --green: #5fd09a; --amber: #f0b866; --good-bg: #17352a; --warn-bg: #3a2e18; --bad-bg: #3d2224;
   --c1: #7ba4ff; --c2: #6b7280; --c3: #f2f3f5; --c4: #5fd09a; --c5: #ff8a80; --on-ink: #101114; color-scheme: dark; }
+/* The card stands on real glass (lens.js): no paper of its own, and surfaces that let it through. */
+:root[data-glass] { --paper: rgba(255, 255, 255, .6); --tint: rgba(12, 16, 28, .055); --line: rgba(12, 16, 28, .1); }
+:root[data-glass][data-theme="dark"] { --paper: rgba(255, 255, 255, .09); --tint: rgba(255, 255, 255, .075); --line: rgba(255, 255, 255, .12); }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { background: var(--paper); }
 body { padding: 14px 16px 16px; display: flow-root; color: var(--ink); background: var(--paper); overflow-wrap: break-word;
   font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", "Adwaita Sans", Inter, sans-serif; -webkit-font-smoothing: antialiased; }
+/* (only as strong as a plain `body` rule, so that a background a widget asks for still wins) */
+:root[data-glass] { background: transparent; }
+:where(:root[data-glass]) body { background: transparent; }
 body > * + * { margin-top: 12px; }
 
 h1 { font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -.015em; }
@@ -41,19 +47,21 @@ pre { font: 12px/1.5 ui-monospace, monospace; background: var(--tint); padding: 
 .tag.warn { background: var(--warn-bg); color: var(--amber); }
 .tag.bad { background: var(--bad-bg); color: var(--red); }
 
-button { height: 32px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 600 13px system-ui, sans-serif; cursor: pointer; }
+button { height: 34px; padding: 0 16px; border-radius: 17px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 1px 2px rgba(10, 16, 36, .08); border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 600 13px system-ui, sans-serif; cursor: pointer; }
 button:hover { background: var(--tint); }
 button.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
-button.quiet { border-color: transparent; color: var(--ink-2); }
+button.quiet { box-shadow: none; border-color: transparent; color: var(--ink-2); }
 button.danger { background: var(--red); border-color: var(--red); color: #fff; }
 button:disabled { opacity: .45; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--tint); border-radius: 10px; }
-.seg button { height: 28px; border: 0; background: none; color: var(--ink-2); }
+/* buttons written side by side share the width evenly */
+.actions > button { flex: 1 1 0; white-space: nowrap; }
+.seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--tint); border-radius: 17px; }
+.seg button { height: 30px; border-radius: 15px; border: 0; box-shadow: none; background: none; color: var(--ink-2); }
 .seg button.on, .seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(10, 16, 36, .18); }
 input[type="range"] { width: 100%; accent-color: var(--ink); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 15px; height: 15px; vertical-align: -3px; margin-right: 6px; }
-select { height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 0 8px; font: inherit; }
+select { height: 34px; border-radius: 17px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); padding: 0 8px; font: inherit; }
 label { font-size: 13px; }
 
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }

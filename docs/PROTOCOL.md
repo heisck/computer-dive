@@ -98,6 +98,19 @@ again. `Press(b down) → b` is the left button there, false if nothing is point
 `Expect(d x, d y)` marks the next pointer motion as ours (`Expect(-1,-1)`: the next Esc) · `ExpectSession()`: the screen and pointer
 session that starts next is ours, so GNOME's "Stop Screen Sharing" button isn't lit for it (others still light it) · signals `WindowsChanged()`, `UserInput(s kind)` (`mouse`\|`esc`).
 
+### The glass
+Only the compositor has what is behind our windows, so it draws the glass: `shell-extension/glass.js` puts a lens just below the window titled
+`Computer Dive bead`, `Computer Dive answer` or `Computer Dive overlay` (of wm_class `computer-dive`) and follows it.
+`Glass(s name, d width, s lenses) → b` sets all the lenses of one window (`bead`, `answer`, `overlay`) in place of those it had: `lenses` is JSON
+`[[id, x, y, w, h, radius, tone], …]` in the window's own units, `width` its width in them; `tone` is `clear` (the bead: nothing but the bending
+and the rim) or `light` / `dark` (under text: frosted and toned). False while there is no such window yet. `[]` takes them away, and so does the caller
+leaving the bus. `GlassPose(s pose, d from)` moves the bead's lens as its page moves the bead: `rest`, `hover`, `press`, `drag`, `arrive`, `leave`
+(`from`: how far above, or below, it comes from).
+
+A page asks for glass under an element by marking it `data-glass` (`ui/web/lens.js`): it sends the host `{"t":"glass","width","lenses"}`, the panel
+also `{"t":"pose","pose"}`, and the host answers `{"t":"host","glass":true}` once the compositor draws it, `false` when the extension goes. Without
+glass, pages draw their own backgrounds.
+
 Every place in this protocol, in programs and in pictures is counted as windows are (logical pixels: 1536×864 on a 1920×1080 screen at 125%).
 Only `core/src/desk.rs` knows the screen's own pixels, which Mutter wants for the pointer and gives for pictures.
 
