@@ -18,6 +18,7 @@ const MARGIN = 20; // around a lens, for its shadow
 const TONES = {clear: 0, light: 1, dark: 2};
 const SMALLER = 3; // the blur works on a copy this many times smaller
 const PASSES = [0.6, 1.5, 2.5, 3.0];
+const STEP = 64; // copies are made this much at a time: a bubble that grows with its words needs no new one for each
 
 /** @typedef {{id: string, x: number, y: number, w: number, h: number, radius: number, tone: number}} Shape */
 
@@ -90,6 +91,7 @@ class Lens {
     _gone = false;
     left = 0;
     top = 0;
+    used = [0, 0];
     _set = '';
     /** @type {any} */
     _blurred = null;
@@ -134,6 +136,8 @@ class Lens {
             w, h, halfW, halfH,
             radius, Math.min(Math.max(11, least * 0.72), 24) * unit, Math.min(least * 0.82, 22) * unit, box.width / w,
             this.shape.tone, frost, actor.get_paint_opacity() / 255,
+            this.used[0] / copy.width, this.used[1] / copy.height,
+            (this.used[0] - 0.5) / copy.width, (this.used[1] - 0.5) / copy.height,
         ];
         const key = values.join();
         if (key !== this._set || blurred !== this._blurred) {
@@ -173,11 +177,13 @@ class Lens {
         if (width < 1 || height < 1)
             return null;
         const from = `${left} ${top} ${width} ${height}`;
-        if (!this._copy || this._copy.width !== width || this._copy.height !== height) {
-            this._copy = canvas(this._shared.cogl, width, height);
+        const room = (/** @type {number} */ n) => Math.ceil(n / STEP) * STEP;
+        if (!this._copy || this._copy.width !== room(width) || this._copy.height !== room(height)) {
+            this._copy = canvas(this._shared.cogl, room(width), room(height));
             this._small = [];
             this._from = '';
         }
+        this.used = [width, height];
         this.left = left;
         this.top = top;
         // Only what the screen has drawn anew this time is sure to be what is behind, without our own glass or what lies on it.
@@ -217,14 +223,17 @@ class Lens {
         if (!this._small.length)
             this._small = [canvas(cogl, w, h), canvas(cogl, w, h)];
         let source = this._copy;
-        const at = this._shared.blur.get_uniform_location('u_step');
+        const at = this._shared.blur.get_uniform_location('u_step'), max = this._shared.blur.get_uniform_location('u_max');
         PASSES.forEach((far, i) => {
             const to = this._small[i % 2], pipeline = this._blurs[i];
             pipeline.set_layer_texture(0, source.texture);
             pipeline.set_layer_filters(0, Cogl.PipelineFilter.LINEAR, Cogl.PipelineFilter.LINEAR);
             pipeline.set_layer_wrap_mode(0, Cogl.PipelineWrapMode.CLAMP_TO_EDGE);
             pipeline.set_uniform_float(at, 2, 1, [far / w, far / h]);
-            to.buffer.draw_textured_rectangle(pipeline, 0, 0, w, h, 0, 0, 1, 1);
+            // The first pass takes just what was copied, and spreads it over the whole of the small one.
+            const [sx, sy] = i ? [1, 1] : [this.used[0] / source.width, this.used[1] / source.height];
+            pipeline.set_uniform_float(max, 2, 1, i ? [1, 1] : [sx - 0.5 / source.width, sy - 0.5 / source.height]);
+            to.buffer.draw_textured_rectangle(pipeline, 0, 0, w, h, 0, 0, sx, sy);
             // At once: the passes go to and fro between two, which Cogl may not have waiting on each other.
             to.buffer.flush();
             source = to;
@@ -430,7 +439,7 @@ export class Glass {
         return {
             cogl, pipeline, blur: pipelineOf(BLUR, cogl), views,
             // In the order the values are given in (Lens.paint), each with how many numbers it takes.
-            uniforms: [['u_uv0', 2], ['u_uvk', 2], ['u_box', 2], ['u_half', 2], ['u_shape', 4], ['u_look', 3]].map(
+            uniforms: [['u_uv0', 2], ['u_uvk', 2], ['u_box', 2], ['u_half', 2], ['u_shape', 4], ['u_look', 3], ['u_used', 2], ['u_max', 2]].map(
                 ([name, size]) => [pipeline.get_uniform_location(name), size]),
             viewOf: (/** @type {any} */ framebuffer) => {
                 const view = global.stage.peek_stage_views().find((/** @type {any} */ v) => v.get_framebuffer() === framebuffer);

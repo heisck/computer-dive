@@ -20,6 +20,8 @@ uniform vec2 u_box;     // the actor's size
 uniform vec2 u_half;    // half the size of the glass in its middle
 uniform vec4 u_shape;   // corner radius, depth of the bevel, how far it bends light, pixels for each unit
 uniform vec3 u_look;    // tone (0 clear, 1 for dark text, 2 for light text), frost, how much of it shows
+uniform vec2 u_used;    // the copy is larger than what was copied into it: this much of it
+uniform vec2 u_max;     // and the furthest point of that which may be looked at
 
 // How far p is outside the glass, and the way out from there.
 float edgeOf(vec2 p, out vec2 n) {
@@ -33,9 +35,10 @@ float edgeOf(vec2 p, out vec2 n) {
 
 // What lies behind, at p from the middle.
 vec3 behind(vec2 p) {
-    vec2 uv = u_uv0 + (p + u_box * 0.5) * u_uvk;
+    vec2 uv = min(u_uv0 + (p + u_box * 0.5) * u_uvk, u_max);
     vec3 sharp = texture2D(cogl_sampler0, uv).rgb;
-    return u_look.y > 0.0 ? mix(sharp, texture2D(cogl_sampler1, uv).rgb, u_look.y) : sharp;
+    // The soft copy holds just what was copied, over all of itself.
+    return u_look.y > 0.0 ? mix(sharp, texture2D(cogl_sampler1, uv / u_used).rgb, u_look.y) : sharp;
 }
 
 // How far light that leaves the bevel at this depth has been bent aside, as a part of the most. A strict bevel by
@@ -103,11 +106,11 @@ cogl_color_out = vec4(colour * inside + vec3(0.02, 0.03, 0.07) * shade, alpha) *
 
 // One pass of a blur after Kawase: four points around each, which the next pass takes further apart.
 export const BLUR = {
-    declarations: 'uniform vec2 u_step;',
+    declarations: 'uniform vec2 u_step;\nuniform vec2 u_max;',
     code: `
 vec2 uv = cogl_tex_coord0_in.st;
-vec4 sum = texture2D(cogl_sampler0, uv + u_step) + texture2D(cogl_sampler0, uv - u_step)
-    + texture2D(cogl_sampler0, uv + vec2(u_step.x, -u_step.y)) + texture2D(cogl_sampler0, uv - vec2(u_step.x, -u_step.y));
+vec4 sum = texture2D(cogl_sampler0, min(uv + u_step, u_max)) + texture2D(cogl_sampler0, min(uv - u_step, u_max))
+    + texture2D(cogl_sampler0, min(uv + vec2(u_step.x, -u_step.y), u_max)) + texture2D(cogl_sampler0, min(uv - vec2(u_step.x, -u_step.y), u_max));
 cogl_color_out = sum * 0.25;
 `,
 };

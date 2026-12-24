@@ -117,6 +117,10 @@
       this.bubble = /** @type {HTMLElement} */ (this.el.children[0]);
       this.body = /** @type {HTMLElement} */ (this.el.children[1]);
       this.lines = /** @type {HTMLElement} */ (this.body.children[0]);
+      // Where real glass goes under it (lens.js): as wide as the bubble, but while it grows a step ahead of it, so that the glass
+      // is not laid anew for every letter.
+      /** @type {any} */ (this.bubble).lensBox = () => [this.el.offsetLeft, this.el.offsetTop,
+        Math.round(this.writing ? Math.min(Math.ceil(this.vw / 48) * 48, Math.max(this.vw, this.wide)) : this.vw), Math.round(this.h)];
       this.el.hidden = true;
       root.append(this.el);
       this.el.onpointerenter = () => { this.over = true; clearTimeout(this.leaving); };
