@@ -17,7 +17,7 @@ CK = re.compile(r"\b(c\.? ?k\b\.?|(see|sea|si|cee) ?(kay|key|k)\b|si[ck]*k(i|y|e
 def norm(text):
     text = CK.sub("ck", text)
     text = re.sub(r"\bt[- ]?(3|three)[- ]?code", "t3code", text.lower())
-    text = re.sub(r"\b(you|git|whats) (tube|hub|app)\b", r"\1\2", text)
+    text = re.sub(r"\b(you|git|whats|chess) (tube|hub|app|board)\b", r"\1\2", text)
     try:
         from whisper_normalizer.english import EnglishTextNormalizer
         norm.n = getattr(norm, "n", None) or EnglishTextNormalizer()
@@ -161,16 +161,16 @@ def play(wav, video=None):
 
 
 def score(said, got, t0):
-    """Each utterance belongs to the clip that was being said when its first words came."""
-    first, words = {}, {}
+    """Each utterance belongs to the clip that was being said when its first words were: late ones are not taken for the next clip's."""
+    when, words = {}, {}
     for t, m in got:
-        if m["t"] in ("partial", "clause"):
-            first.setdefault(m["utt"], t)
         if m["t"] == "clause":
             words.setdefault(m["utt"], []).append((t, m))
+            if m["text"]:
+                when.setdefault(m["utt"], t - m["lag_ms"] / 1000 - t0)
     out = []
     for a, b, end, text in said:
-        utts = [u for u, t in first.items() if a + t0 <= t < b + t0 and u in words]
+        utts = [u for u, t in when.items() if a <= t < b]
         heard = " ".join(next((m["whole"] for _, m in words[u] if m.get("whole")), " ".join(m["text"] for _, m in words[u])) for u in utts)
         last = max((t for u in utts for t, _ in words[u]), default=None)
         out.append((text, heard, None if last is None else last - t0 - end, len(utts)))
@@ -220,27 +220,29 @@ def main():
                     ducked = not ducked
                     voice.tell(t="duck", on=ducked)      # as the core says it while something plays
                 t0 = play(f"{rt}/{cond}.wav", film)
-                time.sleep(2)
+                until = time.monotonic() + 30             # on a busy machine the last words can take long
+                while time.monotonic() < until and time.monotonic() - max([t0 + said[-1][2], *(t for t, _ in voice.got)]) < 3:
+                    time.sleep(0.2)
                 got = score(said, list(voice.got), t0)
                 wrong = sum(errors(norm(t), norm(h)) for t, h, _, _ in got)
                 late = sorted(x for _, _, x, _ in got if x is not None)
                 row = dict(cond=cond, run=run, wer=100 * wrong / sum(len(norm(t)) for t, *_ in got), p50=late[len(late) // 2] * 1000 if late else None,
-                           p90=late[int(0.9 * len(late))] * 1000 if late else None, missed=sum(not h for _, h, _, _ in got), load=os.getloadavg()[0],
+                           p90=late[int(0.9 * len(late))] * 1000 if late else None, missed=sum(not h for _, h, _, _ in got), first=sum(norm(t)[:1] != norm(h)[:1] for t, h, _, _ in got), load=os.getloadavg()[0],
                            error=[m["detail"] for _, m in voice.got if m["t"] == "error"], got=got)
                 rows[cond].append(row)
                 if a.out:
                     with a.out.open("a") as f:
                         f.write(json.dumps({"voice": str(a.voice), "hogs": a.hogs, **row}) + "\n")
-                print(f"  run {run} {cond:9s} WER {row['wer']:5.1f}  last words {row['p50'] or 0:5.0f} / {row['p90'] or 0:5.0f} ms  missed {row['missed']}  load {row['load']:.1f}", *row["error"], flush=True)
+                print(f"  run {run} {cond:9s} WER {row['wer']:5.1f}  last words {row['p50'] or 0:5.0f} / {row['p90'] or 0:5.0f} ms  first word wrong {row['first']}  nothing heard {row['missed']}  load {row['load']:.1f}", *row["error"], flush=True)
                 if a.v and not run:
                     for t, h, x, n in got:
                         if norm(t) != norm(h):
                             print(f"      {t!r}\n   -> {h!r} ({n})")
-        print(f"\n{'':10s}WER median (lowest to highest)   last words after the last sound, ms: p50, p90 (medians of {a.runs} runs)   nothing heard   load")
+        print(f"\n{'':10s}WER median (lowest to highest)   last words after the last sound, ms: p50, p90 (medians of {a.runs} runs)   first word wrong, nothing heard   load")
         for cond, r in rows.items():
             w = sorted(x["wer"] for x in r)
             med = lambda k: statistics.median(x[k] or 0 for x in r)
-            print(f"{cond:10s}{statistics.median(w):5.1f} ({w[0]:.1f} to {w[-1]:.1f})   {med('p50'):5.0f} {med('p90'):5.0f}   {med('missed'):g} of {len(scenes[cond])}   {min(x['load'] for x in r):.0f} to {max(x['load'] for x in r):.0f}")
+            print(f"{cond:10s}{statistics.median(w):5.1f} ({w[0]:.1f} to {w[-1]:.1f})   {med('p50'):5.0f} {med('p90'):5.0f}   {med('first'):g}, {med('missed'):g} of {len(scenes[cond])}   {min(x['load'] for x in r):.0f} to {max(x['load'] for x in r):.0f}")
         print("memory", voice.memory(), "MB of its own share")
     finally:
         [h.kill() for h in hogs]
