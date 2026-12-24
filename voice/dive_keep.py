@@ -45,7 +45,7 @@ class Keep:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 self.folder.chmod(0o700)
                 now = time.time()
-                name = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1000) % 1000:03d}"
+                name = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{int(now * 1e6) % 1_000_000:06d}"
                 with self._open(f"{name}.wav") as f, wave.open(f, "wb") as w:
                     w.setnchannels(1)
                     w.setsampwidth(2)
