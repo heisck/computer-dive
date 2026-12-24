@@ -1,5 +1,5 @@
 //! The model: one warm engine (an AI CLI, or a server) that keeps the conversation. Actions start while it is still writing them.
-use crate::app::{App, Out};
+use crate::app::{App, Out, See, see};
 use crate::coach::{self, Lookout, Sight};
 use crate::engine::{self, Cmd, Engine, Msg};
 use crate::live::{Code, Done, Live};
@@ -479,7 +479,8 @@ impl Brain {
         // Mid-task the model already has a fresh screen from its last action, unless it left its program to it.
         if running && !self.open.load(Ordering::SeqCst) {
             let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
-            msg += &format!("\n\n(Your program is still running.)\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+            msg += &format!("\n\n(Your program is still running.){}", in_words(&screen));
+            seen = self.shown().await;
         }
         if !running {
             // Said during a turn that ended without another action: nothing left to hurry.
@@ -506,7 +507,7 @@ impl Brain {
             seen = small;
             // A page that was still loading has changed since, and where the text says little it takes a sharp one.
             if seen.is_some() && (t0.elapsed().as_millis() > 400 || self.app.blind.load(Ordering::Relaxed) || self.app.pictorial.load(Ordering::Relaxed)) {
-                seen = self.app.screenshot(None).await.ok().or(seen);
+                seen = if let See::Picture(_) = see() { self.app.sketch().await } else { self.app.screenshot(None).await }.ok().or(seen);
             }
             if !this.is_empty() {
                 screen += &format!("\n({this})");
@@ -515,7 +516,7 @@ impl Brain {
                 msg += &self.known(text, &screen);
                 self.job.lock().unwrap().add(format!("[on the screen: {}]", screen.lines().next().unwrap_or_default().chars().take(200).collect::<String>()));
             }
-            msg += &format!("\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+            msg += &in_words(&screen);
             *self.turn.lock().unwrap() = Turn { asked: Some(t0), ok: true, page: self.app.page(), ..Default::default() };
             if self.app.epoch.load(Ordering::SeqCst) != epoch {
                 // Halted before the model heard of it.
@@ -858,6 +859,9 @@ impl Brain {
             }
             "stream_event" => {
                 let e = &m["event"];
+                if matches!(e["type"].as_str(), Some("content_block_start" | "content_block_stop" | "message_delta")) {
+                    crate::record::add("times", json!({"at": e["type"], "kind": e["content_block"]["type"], "usage": e["usage"]}));
+                }
                 match e["type"].as_str().unwrap_or_default() {
                     "content_block_start" if e["content_block"]["type"] == "tool_use" => {
                         self.thought();
@@ -913,6 +917,7 @@ impl Brain {
                         }
                     }
                     "message_start" => {
+                        crate::record::add("times", json!({"begins": e["message"]["usage"]}));
                         self.thinks();
                         // The answers to everything the last message asked for are in, so what is left of it was cut off.
                         self.runs.lock().unwrap().clear();
@@ -1003,7 +1008,22 @@ impl Brain {
             return self.finish(&m, true);
         }
         let picture = if r["picture"].is_null() { "" } else { " For the picture, take it again." };
-        let _ = self.write(Cmd::User(format!("(Your program has ended.{picture})\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+        let text = format!("(Your program has ended.{picture})\n<done>\n{}\n</done>{}", prompt::outside(&log), in_words(&screen));
+        let _ = self.write(match self.shown().await {
+            Some((n, j)) => Cmd::Seen(format!("{text}\n{n}"), j),
+            None => Cmd::User(text),
+        });
+    }
+
+    async fn shown(&self) -> Option<(String, Vec<u8>)> {
+        if see() == See::All { None } else { self.app.sketch().await.ok() }
+    }
+
+    async fn with(&self, text: String) -> Out {
+        match self.shown().await {
+            Some((n, j)) => Out::Image(format!("{text}\n{n}"), j),
+            None => Out::Text(text),
+        }
     }
 
     /// The model has been asked. As long as nothing comes of it, the label under the icon says that it is thinking, and when it takes longer than usual.
@@ -1605,10 +1625,10 @@ impl Brain {
                 self.going.lock().unwrap().push(run.clone());
                 let screen = self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string());
                 if let Some(a) = advice {
-                    return Ok(Out::Text(format!("(This program is still running and goes on by itself; reply `-` to leave it to it. A new program waits for it to end, unless its first statement is `cancel()`, which ends it at once.)\n<done>\n{}\n</done>{a}\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+                    return Ok(self.with(format!("(This program is still running and goes on by itself; reply `-` to leave it to it. A new program waits for it to end, unless its first statement is `cancel()`, which ends it at once.)\n<done>\n{}\n</done>{a}{}", prompt::outside(&log), in_words(&screen))).await);
                 }
-                return Ok(Out::Text(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
-with just the answer. A new program waits for this one to end, unless its first statement is `cancel()`, which ends this one at once.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+                return Ok(self.with(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
+with just the answer. A new program waits for this one to end, unless its first statement is `cancel()`, which ends this one at once.)\n<done>\n{}\n</done>{}", prompt::outside(&log), in_words(&screen))).await);
             }
         }
         let mut r = run.done.borrow().clone().unwrap_or_default();
@@ -1630,7 +1650,7 @@ with just the answer. A new program waits for this one to end, unless its first 
         let log = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
         let told = |still: &[String]| if still.is_empty() { log.clone() } else { format!("{log}\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; ")) };
         // Who works by places has to see what came of it, and so has who is told little by a window.
-        let shot = (!r["picture"].is_null() || self.app.by_place() || self.app.blind.load(Ordering::Relaxed)).then(|| area(&r["picture"]));
+        let shot = (!r["picture"].is_null() || !matches!(see(), See::Picture(_)) && (self.app.by_place() || self.app.blind.load(Ordering::Relaxed))).then(|| area(&r["picture"]));
         // Pressed, and nothing came of it: that isn't done, whatever the program thought.
         let first = if r["over"] == true { Some(self.app.unmoved().await) } else { None };
         if first.as_ref().is_some_and(|s| s.is_empty()) {
@@ -1656,7 +1676,12 @@ with just the answer. A new program waits for this one to end, unless its first 
         }
         self.job.lock().unwrap().add(format!("[the screen now: {}]", head(&screen)));
         self.glance();
-        let text = format!("{done}\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+        let text = format!("{done}{}", in_words(&screen));
+        // Without words the picture is all there is, as large as it always is unless the program asked for one.
+        if see() != See::All && r["picture"].is_null() && (see() != See::Controls || picture.is_none() && shot.is_none() && !self.app.blind.load(Ordering::Relaxed) && !self.app.untold()) {
+            self.app.still().await;
+            picture = Some(self.app.sketch().await);
+        }
         if picture.is_none() && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
             self.app.still().await;
             picture = Some(self.app.screenshot(shot.flatten()).await);
@@ -1666,6 +1691,15 @@ with just the answer. A new program waits for this one to end, unless its first 
         let (n, j) = picture?;
         Ok(Out::Image(format!("{text}\n{n}"), j))
     }
+}
+
+/// What the screen says, as far as the model is told in words. What a picture can't show is always told.
+fn in_words(screen: &str) -> String {
+    let screen = match see() {
+        See::Picture(_) => screen.lines().filter(|l| l.starts_with("(Also open") || l.starts_with("(Tabs in their") || l.contains("their mouse") || l.contains("they have selected") || l.contains("put up a message box")).collect::<Vec<_>>().join("\n"),
+        _ => screen.into(),
+    };
+    if screen.is_empty() { String::new() } else { format!("\n\n<screen>\n{}\n</screen>", prompt::outside(&screen)) }
 }
 
 /// What a program did, line by line; the same thing done over and over takes one line.

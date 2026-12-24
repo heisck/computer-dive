@@ -205,6 +205,24 @@ impl Note {
     }
 }
 
+/// Only for measuring: what the model is shown of the screen. DIVE_SEE: a text and a small picture, b a picture only, c a larger one only, d a picture and what can be pressed.
+#[derive(Clone, Copy, PartialEq)]
+pub enum See {
+    All,
+    Picture(f64),
+    Controls,
+}
+
+pub fn see() -> See {
+    static S: std::sync::OnceLock<See> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("DIVE_SEE").as_deref() {
+        Ok("b") => See::Picture(960.0),
+        Ok("c") => See::Picture(1536.0),
+        Ok("d") => See::Controls,
+        _ => See::All,
+    })
+}
+
 /// How a picture is written down.
 enum Kind {
     Jpeg(u8),
@@ -2459,7 +2477,7 @@ impl App {
                     if p.busy {
                         head += " [still loading]";
                     }
-                    let mut lines = if who == "program" { l.flat } else { l.text };
+                    let mut lines = if who == "program" { l.flat } else if who == "lead" && see() == See::Controls { l.controls } else { l.text };
                     if let Some(([x, y, w, h], share)) = self.undescribed(a) {
                         if share > 0.1 {
                             lines.push(format!("(something is drawn at [{x:.0},{y:.0},{w:.0},{h:.0}] of which nothing can be read: see the picture)"));
@@ -2490,7 +2508,7 @@ impl App {
             let flat = texts(&v["lines"]);
             names.extend(flat.iter().filter(|l| !l.starts_with(['-', '#'])).filter_map(|l| l.split('"').nth(1)).filter(|n| n.len() > 1 && n.len() < 40).map(String::from));
             match serde_json::from_value::<Vec<crate::scene::Piece>>(v["pieces"].clone()) {
-                Ok(p) if who != "program" && !p.is_empty() => [crate::scene::lines(p), texts(&v["notes"])].concat(),
+                Ok(p) if who != "program" && !p.is_empty() => [crate::scene::lines(if who == "lead" && see() == See::Controls { crate::scene::controls(p) } else { p }), texts(&v["notes"])].concat(),
                 _ => flat,
             }
         };
@@ -2939,7 +2957,7 @@ impl App {
     /// The whole screen, small: enough to see how it is laid out where its text says what is there. With it the model begins its program
     /// at once far more often than with the text alone, and it is soon sent.
     pub async fn sketch(&self) -> Result<(String, Vec<u8>)> {
-        self.grab(None, self.wide() / 2.0, Kind::Webp).await
+        self.grab(None, match see() { See::Picture(w) => w.min(self.wide()), _ => self.wide() / 2.0 }, Kind::Webp).await
     }
 
     /// The same as a file any program opens.
