@@ -316,7 +316,7 @@ def stand2():
     sig = open(d / "signals", "w+"); mon = subprocess.Popen(["gdbus", "monitor", "--session", "--dest", "org.computerdive.Shell"], stdout=sig, stderr=subprocess.DEVNULL)
     r = s.c.act({"do": "open", "on": "text editor"}, {"do": "key", "text": "escape"}, {"do": "key", "text": "escape"}); time.sleep(.6); mon.terminate(); mon.wait(); sig.seek(0); got = sig.read()
     check("its own Esc isn't taken for the user's", all(x["ok"] for x in r) and "esc" not in got, ([x["r"] for x in r], got[-200:]))
-    s.c.act({"do": "type", "on": "", "text": "old words"}); time.sleep(.3); f = re.search(r"^(d\d+) textbox", s.look(), re.M); r = s.c.act({"do": "type", "on": f[1] if f else "document", "text": "new"}); time.sleep(.4); seen = s.look()
+    s.c.act({"do": "type", "on": "", "text": "old words"}); time.sleep(.3); f = re.search(r"^ *(d\d+) textbox", s.look(), re.M); r = s.c.act({"do": "type", "on": f[1] if f else "document", "text": "new"}); time.sleep(.4); seen = s.look()
     check("typing into a desktop field replaces what was there", '"new"' in seen, (r, seen[:300]))
     # A client waiting for an answer that can't come.
     s.c.act({"do": "open", "on": url("steps.html")}); time.sleep(.3)

@@ -17,7 +17,7 @@
   /** Its look comes first, so that it is known when the words begin to be written; after them does too. */
   const told = (/** @type {any[]} */ [a, b]) => a && typeof a === "object" && !Array.isArray(a) && typeof b === "string" ? [b, a] : [a, b];
   const item = (line) => {
-    const m = /^(d?\d+) (\S+) "(.*?)"(?: = "(.*)")?(?: \(([^()]*)\))?$/s.exec(line);
+    const m = /^(d?\d+) (\S+) "(.*?)"(?: = "(.*)")?(?: \((.*)\))?$/s.exec(line);
     if (m) return { id: m[1], role: m[2], name: m[3], value: m[4] ?? "", state: m[5] ?? "" };
     const t = /^([-#]) (.*)$/s.exec(line);
     return t ? { role: t[1] === "#" ? "heading" : "text", name: t[2], value: "", state: "" } : null;

@@ -505,9 +505,12 @@ impl Desktop {
             // The words of a link belong to the sentence it is in; other things are told of apart.
             let all = t.matches('\u{fffc}').count() == kids.len();
             let (mut own, mut k) = (String::new(), kids.iter());
-            for c in t.chars() {
+            // Before the first word and after the last a link is only beside them, and is told of by itself.
+            let word = |c: char| c.is_alphanumeric();
+            let (first, last) = (t.find(word).unwrap_or(0), t.rfind(word).unwrap_or(0));
+            for (at, c) in t.char_indices() {
                 match c {
-                    '\u{fffc}' => own += k.next().filter(|_| all).map(|k| &items[*k]).filter(|k| k.7 == LINK && t.trim().chars().count() > 20).map_or(" ", |k| k.6.as_str()),
+                    '\u{fffc}' => own += k.next().filter(|_| all && (first..last).contains(&at)).map(|k| &items[*k]).filter(|k| k.7 == LINK).map_or(" ", |k| k.6.as_str()),
                     c => own.push(c),
                 }
             }
