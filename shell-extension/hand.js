@@ -87,6 +87,10 @@ export class Hand {
     _kept = [];
     /** @type {string[]} */
     _late = [];
+    /** When we last let go of a button. */
+    _upAt = 0;
+    /** What waits for a motion of ours to have come. @type {{at: number, done: () => void} | null} */
+    _through = null;
 
     /** @param {import('./takeover.js').Takeover} takeover is told which motions are ours */
     constructor(takeover) {
@@ -260,6 +264,8 @@ export class Hand {
         const type = event.type(), trip = this._trip;
         if (type === MOTION) {
             const [x, y] = event.get_coords();
+            if (this._through && event.get_time_us() >= this._through.at)
+                this._through.done();
             if (this._down || this._lifting)
                 this._counted([x, y]);
             if (trip) {
@@ -291,9 +297,13 @@ export class Hand {
         const early = type === BUTTON_PRESS && (trip ? !trip.there : this._down && this._due > 0 && home);
         if (early && this._down)
             this._spoilt = true;
-        const away = trip ? trip.there : (this._down || this._lifting) && !home;
+        // Once a press is kept, so is all that follows it.
+        const away = trip ? trip.there : (this._down || this._lifting) && !home && !this._kept.length;
         if (this._lifting && away && button === this._ours) {
             // Ours is up already if this is a press, so it is a new one of the user's; `_letUp` sees that they hold it.
+            // And if it went up only later than when we let go, they held it already and have lifted it by now.
+            if (type === BUTTON_RELEASE && !this._caught && event.get_time_us() - this._upAt > 5000 && !this._stray.includes(button))
+                this._stray.push(button);
             this._caught ||= type === BUTTON_PRESS;
             if (this._caught)
                 this._stop();
@@ -380,6 +390,9 @@ export class Hand {
         this._lifting = true;
         this._watching();
         await sleep(2);
+        // On a busy computer it may only be that ours isn't up yet.
+        if (this._device && global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK)
+            await this._allThrough();
         if (this._device && global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK) {
             this._stray.push(BUTTONS.left);
             while (this._device && global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK) {
@@ -387,20 +400,42 @@ export class Hand {
                 await sleep(5);
             }
         }
-        // Up to the very moment it is home the user may press again.
-        const caught = this._caught;
-        if (this._device)
+        await this._goHome();
+    }
+
+    /** Back to the user's place, from where a button was held down. Up to the very moment it is there the user may press again. */
+    async _goHome() {
+        this._lifting = true;
+        if (this._device) {
             this._back();
-        await sleep(5);
-        if (this._caught && !caught && !this._stray.includes(BUTTONS.left))
+            await this._allThrough();
+        }
+        if (this._caught && !this._stray.includes(BUTTONS.left))
             this._stray.push(BUTTONS.left);
         this._lifting = false;
         this._caught = false;
     }
 
+    /** Returns once GNOME has been through all that we did so far: it takes things in their order, and this motion is the last. */
+    async _allThrough() {
+        const at = now();
+        let late = 0;
+        await new Promise(done => {
+            this._through = {at, done: () => done(null)};
+            late = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LOST_MS, () => (late = 0, done(null), GLib.SOURCE_REMOVE));
+            this._device?.notify_relative_motion(at, 0, 0);
+        });
+        this._through = null;
+        if (late)
+            GLib.source_remove(late);
+    }
+
     /** @param {number} button @param {any} state */
     _press(button, state) {
-        this._device.notify_button(now(), button, state);
+        const at = now();
+        if (state === RELEASED)
+            this._upAt = at;
+        this._device.notify_button(at, button, state);
     }
 
     /**
@@ -537,7 +572,7 @@ export class Hand {
             }
         } finally {
             if (this._device && this._down) {
-                this._back();
+                await this._goHome();
                 this._wake();
             }
             // Before anything else of ours: what is pressed while our button is down is lost.

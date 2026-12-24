@@ -63,18 +63,19 @@ times = []; wrong = []; click = {"do": "click", "on": at(TEXT)}
 user.hide_overview(); end = time.time() + 15
 while (user.move(200 * k, 170 * k), user.pump(.3), pointer(user.frame) or (0,))[2][0] < 100 and time.time() < end: c.act({"do": "window", "op": "raise", "on": "Under"})
 if (pointer(user.frame) or (0,))[0] < 100: user.shot(REPO / "tests/logs/pointer-start.png"); sys.exit("the test's own window did not come up as it should; see tests/logs/pointer-start.png")
+# While the user moves, what they do in the moment between our looking and our press is in it: one step of theirs, 4 pixels.
 jobs = {"clicks": ([click] * 20, lambda: out.count("press") == 20), "the wheel": ([{"do": "scroll", "by": 1}] * 8, lambda: sum(float(l.split()[1]) for l in out if "scroll" in l) == 64),
-        "a drag": ([{"do": "drag", "on": at(TEXT), "to": "700,520"}] * 3, lambda: out.count("dragged -200") == 3), "pointing": ([{"do": "hover", "on": at(TEXT)}], lambda: "enter" in out and "leave" not in out)}
+        "a drag": ([{"do": "drag", "on": at(TEXT), "to": "700,520"}] * 3, lambda: sum(l.startswith("dragged") and abs(int(l.split()[1]) + 200) <= 4 for l in out) == 3), "pointing": ([{"do": "hover", "on": at(TEXT)}], lambda: "enter" in out and "leave" not in out)}
 c.act(click); user.pump(.3)
 for name, (acts, came) in jobs.items():
     start, seen, end, _ = during(act(*acts)); odd = [q and q[:2] for q in seen if q != start]
-    check(f"{name}: the user's pointer stays, with the same picture", start and not odd and end == start, f"{len(odd)} of {len(seen)} frames differ {odd[:4]}"); check(f"{name}: and it arrived", came() and not wrong, (wrong, out[:6]))
+    check(f"{name}: the user's pointer stays, with the same picture", start and not odd and end == start, f"{len(odd)} of {len(seen)} frames differ {odd[:4]}"); check(f"{name}: and it arrived", came() and not wrong, (wrong, [l for l in out if l not in ('enter', 'leave')][:12]))
     if name == "pointing":
         push(4); user.pump(.5); q = pointer(user.frame); check("the user moves, and has it back at once", q and q[0] - start[0] in (round(4 * k), int(4 * k)) and "leave" in out, (start[:2], q and q[:2])); continue
     out.clear(); start, seen, end, sent = during(act(*acts), 600); xs = [q[0] for q in seen if q]; lost = seen.count(None); back = [b - a for a, b in zip(xs, xs[1:]) if b < a]
     check(f"{name}, while the user moves: nothing of their motion is lost", end and abs(end[0] - start[0] - sent * k) <= 1 and end[1] == start[1], f"moved {sent * k:.0f}, went {end and end[0] - start[0]}")
     check(f"{name}, while the user moves: it never jumps", not back and not lost and all(q[1:] == start[1:] for q in seen if q), f"{len(back)} steps back, gone in {lost} of {len(seen)} frames, another picture in {sum(q[2] != start[2] for q in seen if q)}")
-    check(f"{name}, while the user moves: and it arrived", came() and not wrong, (wrong, out[:6]))
+    check(f"{name}, while the user moves: and it arrived", came() and not wrong, (wrong, [l for l in out if l not in ('enter', 'leave')][:12]))
 # While Dive holds a hover, the user's hand does what it likes, without moving first.
 def button(down, b=0x110): user._input("NotifyPointerButton", "(ib)", b, down)
 def tap(b=0x110): button(True, b); user.pump(.03); button(False, b)
