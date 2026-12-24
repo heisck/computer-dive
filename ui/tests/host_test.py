@@ -92,7 +92,7 @@ def main():
             x, y = (int(v) for v in layout("orb"))
             seen = [d.pixel(x + i, y + j) for i in range(-10, 11) for j in range(-10, 11)]
             blue = sum(p[2] > 150 and p[2] > p[0] + 60 for p in seen)
-            body, rim = sum(max(p) < 80 for p in seen), sum(min(p) > 225 for p in seen)
+            body, rim = sum(max(p) < 80 for p in seen), sum(min(p) > 200 for p in seen)  # the rim is about a pixel wide, so few are all white
             return blue or (body if rim > 3 else 0)
 
         def dark(x, y):
@@ -224,7 +224,7 @@ def main():
                 d.pump(0.016)
             d.pump(0.3)
             d.shot(os.path.join(SHOTS, f"desktop-dragged{SUFFIX}.png"), crop=(int(to_x) - 60, int(to_y) - 60, 120, 120))
-            followed = max(d.pixel(to_x - 2, to_y + 4)) < 90  # the dark cursor in it, over a light page
+            followed = max(d.pixel(to_x, to_y)) < 90  # the dark cursor in it, over a light page
             d._input("NotifyPointerButton", "(ib)", 0x110, False)
             d.pump(0.8)
             return followed
