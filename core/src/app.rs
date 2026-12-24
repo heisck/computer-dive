@@ -81,6 +81,8 @@ pub struct App {
     pressed: Mutex<Pressed>,
     /// The window in use tells little or nothing about itself, so the model needs to see it.
     pub blind: AtomicBool,
+    /// Much of the window in use is a picture, a canvas or a film, of which its text says little.
+    pub pictorial: AtomicBool,
     /// Processes whose windows could be read as text.
     legible: Mutex<HashSet<u64>>,
     /// The model takes large pictures as they are.
@@ -156,9 +158,68 @@ impl Note {
     }
 }
 
+/// How a picture is written down.
+enum Kind {
+    Jpeg(u8),
+    Webp,
+}
+
+impl Kind {
+    fn encode(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+        match self {
+            Kind::Jpeg(quality) => {
+                let mut out = vec![];
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, *quality).encode(rgb, w, h, image::ExtendedColorType::Rgb8)?;
+                Ok(out)
+            }
+            Kind::Webp => {
+                let mut c = webp::WebPConfig::new().map_err(|_| anyhow!("no WebP here"))?;
+                // The quickest way there is; the slower ones save another quarter and take up to three times as long.
+                (c.quality, c.method, c.thread_level) = (60.0, 0, 1);
+                Ok(webp::Encoder::from_rgb(rgb, w, h).encode_advanced(&c).map_err(|e| anyhow!("no picture: {e:?}"))?.to_vec())
+            }
+        }
+    }
+}
+
+/// What kind of file a picture is, for who has to be told.
+pub fn mime(picture: &[u8]) -> &'static str {
+    if picture.starts_with(b"RIFF") { "image/webp" } else { "image/jpeg" }
+}
+
 pub enum Out {
     Text(String),
     Image(String, Vec<u8>),
+}
+
+/// What stands together on one line, each by itself; the options of a drop-down belong to it.
+fn parts(line: &str) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for p in line.trim_start().trim_start_matches(['-', '#']).trim_start().split(" | ") {
+        match all.last_mut().filter(|l| l.contains("options: ") && !l.ends_with(')')) {
+            Some(l) => *l += &format!(" | {p}"),
+            None => all.push(p.into()),
+        }
+    }
+    all
+}
+
+/// What is new on the screen, and what is no more.
+fn news(old: &[String], now: &[String]) -> (Vec<String>, Vec<String>) {
+    let whole = |l: &String| parts(l).iter().map(|p| bare(p)).collect::<Vec<_>>().join(" | ");
+    let set = |all: &[String]| all.iter().map(whole).collect::<HashSet<_>>();
+    let (was, is) = (set(old), set(now));
+    let id = |p: &str| p.split(' ').next().filter(|w| w.trim_start_matches('d').parse::<u32>().is_ok() && p.contains('"')).map(String::from);
+    let left: HashSet<String> = now.iter().flat_map(|l| parts(l)).map(|p| id(&p).unwrap_or(p)).collect();
+    let mut add: Vec<String> = now.iter().filter(|l| !was.contains(&whole(l))).map(|l| format!("+ {l}")).collect();
+    let gone = old.iter().filter(|l| !is.contains(&whole(l))).flat_map(|l| parts(l)).filter(|p| !p.is_empty() && !left.contains(&id(p).unwrap_or(p.clone())));
+    let gone = gone.map(|p| if id(&p).is_some() { format!("gone {}", p.split('"').next().unwrap_or(&p).trim()) } else { format!("gone - {p}") }).collect();
+    // The keyboard going from one thing to another is one piece of news, not four.
+    let keys = |all: &[String]| all.iter().flat_map(|l| parts(l)).find(|p| bare(p) != *p).map(|p| bare(&p));
+    if let Some(k) = keys(now).filter(|k| Some(k) != keys(old).as_ref() && old.iter().flat_map(|l| parts(l)).any(|p| bare(&p) == *k)) {
+        add.push(format!("focused now: {k}"));
+    }
+    (add, gone)
 }
 
 /// The line of a control without the word that it has the keyboard.
@@ -284,6 +345,7 @@ impl App {
             pressed: Default::default(),
             blind: Default::default(),
             sharp: Default::default(),
+            pictorial: Default::default(),
             legible: Default::default(),
             acted: Default::default(),
             ended: Default::default(),
@@ -566,6 +628,32 @@ impl App {
         if let Some(d) = self.desk.clone() {
             tokio::spawn(async move { d.frames().await.map(drop) });
         }
+    }
+
+    /// The user has begun to speak. The capture takes a few hundred milliseconds to begin, which are then over before the request is out;
+    /// it ends again if nothing comes of it.
+    pub fn expect_work(&self, busy: tokio::sync::watch::Receiver<bool>) {
+        if let Some(d) = self.desk.clone().filter(|d| d.frames_now().is_none()) {
+            let claude = self.sharp.load(Ordering::Relaxed);
+            tokio::spawn(async move {
+                // After five minutes the way to the model has to be found anew, and asking for its address alone can take seconds on a poor line.
+                let find = async { if claude { drop(tokio::net::lookup_host("api.anthropic.com:443").await) } };
+                let _ = tokio::join!(d.frames(), find);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if !*busy.borrow() {
+                    d.rest().await;
+                }
+            });
+        }
+    }
+
+    /// A large part of the window last looked at that shows something its text says nothing about; as far as the screen is being looked at.
+    fn undescribed(&self, a: &a11y::Desktop) -> Option<([f64; 4], f64)> {
+        let d = self.desk.as_ref()?;
+        let (f, mut px) = (d.frames_now()?, vec![]);
+        let (w, h, _) = f.latest(&mut px);
+        let (view, told) = a.told();
+        place::Map::read(&px, w, h, d.size().0 as f64, None)?.untold(view?, &told)
     }
 
     /// The screen as it is, if anything looks at it.
@@ -1586,7 +1674,7 @@ impl App {
             let w = self.others().await;
             let seen = a.look(&w, None).await.ok();
             let pid = w.iter().find(|w| w["focused"] == true).and_then(|w| w["pid"].as_u64()).unwrap_or(0);
-            if seen.as_ref().is_some_and(|l| l.text.len() > 1) {
+            if seen.as_ref().is_some_and(|l| l.flat.len() > 1) {
                 self.legible.lock().unwrap().insert(pid);
                 return (w, seen);
             }
@@ -1999,13 +2087,14 @@ impl App {
         if let Some(w) = which {
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let l = a.look(&self.windows().await, Some(w)).await?;
-            return Ok(self.delta(who, &format!("{} — {} [behind; pressing and filling its controls by number leaves it there]", l.app, l.title), l.text, full, max));
+            return Ok(self.delta(who, &format!("{} — {} [behind; pressing and filling its controls by number leaves it there]", l.app, l.title), if who == "program" { l.flat } else { l.text }, full, max));
         }
         // The hub looks for itself, also in the middle of a long program: what the model is still to be told stays for the model.
         let aside = who == "hub";
         if !aside {
             self.unseen.store(false, Ordering::Relaxed);
             self.blind.store(false, Ordering::Relaxed);
+            self.pictorial.store(false, Ordering::Relaxed);
         }
         let said = self.browser_ready().map(|b| if aside { b.saying() } else { b.said() }).unwrap_or_default();
         let desk = seen.is_some() || self.here().await == Place::Desk;
@@ -2022,9 +2111,10 @@ impl App {
                 }
                 let behind = self.browser_ready().and_then(|b| b.active().ok()).filter(|t| t.url != "about:blank").map(|t| format!(" [your own browser is behind it, on \"{}\"]", t.title)).unwrap_or_default();
                 if !aside {
-                    self.blind.store(l.mute || l.text.len() < 5, Ordering::Relaxed);
+                    self.blind.store(l.mute || l.flat.len() < 4, Ordering::Relaxed);
+                    self.pictorial.store(l.pictorial, Ordering::Relaxed);
                 }
-                if l.text.len() > 1 {
+                if l.flat.len() > 1 || l.page.at.is_some() {
                     let mut head = format!("{} — {}", l.app, l.title);
                     let p = &l.page;
                     if !p.url.is_empty() {
@@ -2037,7 +2127,19 @@ impl App {
                     if let Some((long, above)) = p.screens.filter(|s| s.0 > 1.2) {
                         head += &format!(" [screen {:.1} of {long:.1}]", above + 1.0);
                     }
-                    return Ok(self.delta(who, &(head + &behind), l.text, full, max));
+                    if p.busy {
+                        head += " [still loading]";
+                    }
+                    let mut lines = if who == "program" { l.flat } else { l.text };
+                    if let Some(([x, y, w, h], share)) = self.undescribed(a) {
+                        if share > 0.1 {
+                            lines.push(format!("(something is drawn at [{x:.0},{y:.0},{w:.0},{h:.0}] of which nothing can be read: see the picture)"));
+                        }
+                        if !aside && (share > 0.1 || share > 0.01 && a.silent()) {
+                            self.pictorial.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    return Ok(self.delta(who, &(head + &behind), lines, full, max));
                 }
             }
             // Never another window's text in its place.
@@ -2052,8 +2154,21 @@ impl App {
         let Some(b) = self.browser_ready() else { return Ok("Nothing is open yet.".into()) };
         b.ready(Duration::from_secs(4)).await;
         let v = b.eval(&format!("__dive.look({{max:{max},aside:{aside}}})")).await?;
-        let read = |v: &Value| v["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+        let texts = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+        let mut names = vec![];
+        // For programs a line for each thing; for the model as it belongs together.
+        let mut read = |v: &Value| {
+            let flat = texts(&v["lines"]);
+            names.extend(flat.iter().filter(|l| !l.starts_with(['-', '#'])).filter_map(|l| l.split('"').nth(1)).filter(|n| n.len() > 1 && n.len() < 40).map(String::from));
+            match serde_json::from_value::<Vec<crate::scene::Piece>>(v["pieces"].clone()) {
+                Ok(p) if who != "program" && !p.is_empty() => [crate::scene::lines(p), texts(&v["notes"])].concat(),
+                _ => flat,
+            }
+        };
         let mut lines = read(&v);
+        if !aside {
+            self.pictorial.store(v["drawn"].as_f64().unwrap_or(0.0) > 0.2, Ordering::Relaxed);
+        }
         let mut max = max;
         if v["frames"].as_u64().unwrap_or(0) > 0 {
             let (w, h) = (v["w"].as_f64().unwrap_or(0.0), v["h"].as_f64().unwrap_or(0.0));
@@ -2069,7 +2184,7 @@ impl App {
             }
         }
         lines.extend(said.iter().map(|t| format!("- the page put up a message box: \"{t}\"")));
-        *self.names.lock().unwrap() = lines.iter().filter(|l| !l.starts_with(['-', '#'])).filter_map(|l| l.split('"').nth(1)).filter(|n| n.len() > 1 && n.len() < 40).map(Into::into).collect();
+        *self.names.lock().unwrap() = names;
         self.hosts.lock().unwrap().insert(gate::host(s(&v, "url")).to_string());
         let tabs = b.named().await;
         let mut head = format!("{} — {}", s(&v, "title"), s(&v, "url").chars().take(140).collect::<String>());
@@ -2087,6 +2202,11 @@ impl App {
         Ok(self.delta(who, &head, lines, full, max))
     }
 
+    /// This worker has forgotten what it saw, so the next look tells it all.
+    pub fn forget(&self, who: &str) {
+        self.scenes.lock().unwrap().remove(who);
+    }
+
     /// Only what changed since this worker's last look, when that is shorter.
     fn delta(&self, who: &str, head: &str, lines: Vec<String>, full: bool, max: usize) -> String {
         let key = head.split(" [").next().unwrap_or(head).to_string();
@@ -2097,15 +2217,8 @@ impl App {
             && let Some((k, o)) = old
             && k == key
         {
-            // The keyboard going from one thing to another is one piece of news, not four.
-            let (was, now): (HashSet<String>, HashSet<String>) = (o.iter().map(|l| bare(l)).collect(), lines.iter().map(|l| bare(l)).collect());
-            let mut add: Vec<String> = lines.iter().filter(|l| !was.contains(&bare(l))).map(|l| format!("+ {l}")).collect();
-            let gone: Vec<String> = o.iter().filter(|l| !now.contains(&bare(l))).map(|l| format!("gone {}", l.split('"').next().unwrap_or(l).trim())).collect();
-            news(add.len() + gone.len());
-            let keys = |all: &[String]| all.iter().find(|l| bare(l) != **l).map(|l| bare(l));
-            if let Some(k) = keys(&lines).filter(|k| Some(k) != keys(&o).as_ref() && was.contains(k)) {
-                add.push(format!("focused now: {k}"));
-            }
+            let (add, gone) = self::news(&o, &lines);
+            news(add.iter().filter(|l| l.starts_with('+')).count() + gone.len());
             if add.is_empty() && gone.is_empty() {
                 return format!("{head}\nnothing changed");
             }
@@ -2461,7 +2574,7 @@ impl App {
 
     /// Saves the screen, full size, where GNOME keeps its own screenshots.
     async fn save_shot(&self) -> Result<String> {
-        let (_, jpeg) = self.grab(None, f64::MAX, 92).await?;
+        let (_, jpeg) = self.grab(None, f64::MAX, Kind::Jpeg(92)).await?;
         let pictures = std::env::var_os("XDG_PICTURES_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Pictures"));
         let dir = pictures.join("Screenshots");
         std::fs::create_dir_all(&dir)?;
@@ -2478,12 +2591,26 @@ impl App {
     }
 
     pub async fn screenshot(&self, area: Option<[i32; 4]>) -> Result<(String, Vec<u8>)> {
-        // As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
-        let wide = self.desk.as_ref().filter(|_| self.sharp.load(Ordering::Relaxed)).map_or(1280.0, |d| (d.size().0 as f64).min(1920.0));
-        self.grab(area, wide, 75).await
+        self.grab(area, self.wide(), if self.sharp.load(Ordering::Relaxed) { Kind::Webp } else { Kind::Jpeg(75) }).await
     }
 
-    async fn grab(&self, area: Option<[i32; 4]>, widest: f64, quality: u8) -> Result<(String, Vec<u8>)> {
+    /// As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
+    fn wide(&self) -> f64 {
+        self.desk.as_ref().filter(|_| self.sharp.load(Ordering::Relaxed)).map_or(1280.0, |d| (d.size().0 as f64).min(1920.0))
+    }
+
+    /// The whole screen, small: enough to see how it is laid out where its text says what is there. With it the model begins its program
+    /// at once far more often than with the text alone, and it is soon sent.
+    pub async fn sketch(&self) -> Result<(String, Vec<u8>)> {
+        self.grab(None, self.wide() / 2.0, Kind::Webp).await
+    }
+
+    /// The same as a file any program opens.
+    pub async fn photo(&self) -> Result<(String, Vec<u8>)> {
+        self.grab(None, self.wide(), Kind::Jpeg(75)).await
+    }
+
+    async fn grab(&self, area: Option<[i32; 4]>, widest: f64, kind: Kind) -> Result<(String, Vec<u8>)> {
         if let Some(d) = &self.desk
             && let Ok(f) = d.frames().await
         {
@@ -2496,31 +2623,34 @@ impl App {
             let (aw, ah) = ((aw.max(1) as usize).min(w - x), (ah.max(1) as usize).min(h - y));
             let step = (aw as f64 / widest).max(1.0);
             let (ow, oh) = ((aw as f64 / step) as usize, (ah as f64 / step) as usize);
-            let mut rgb = Vec::with_capacity(ow * oh * 3);
-            // The pixels each new one covers, blended: skipping some would break up small letters.
-            let covers = |i: usize, most: usize| ((i as f64 * step) as usize, (((i + 1) as f64 * step).ceil() as usize).min(most));
-            let columns: Vec<_> = (0..ow).map(|i| covers(i, aw)).collect();
-            for j in 0..oh {
-                let rows = covers(j, ah);
-                for &(a, b) in &columns {
-                    let (mut sum, n) = ([0u32; 3], ((b - a) * (rows.1 - rows.0)) as u32);
-                    for v in rows.0..rows.1 {
-                        let k = ((y + v) * w + x) * 4;
-                        for p in px[k + a * 4..k + b * 4].as_chunks::<4>().0 {
-                            sum = [sum[0] + p[2] as u32, sum[1] + p[1] as u32, sum[2] + p[0] as u32];
-                        }
-                    }
-                    rgb.extend(sum.map(|c| (c / n) as u8));
-                }
-            }
-            let mut out = vec![];
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(&rgb, ow as u32, oh as u32, image::ExtendedColorType::Rgb8)?;
             if widest < f64::MAX {
                 *self.shot.lock().unwrap() = (x as f64 / dense, y as f64 / dense, step / dense);
                 if area.is_none() {
                     *self.pictured.lock().unwrap() = Some(Glance::of(&px, w, dense));
                 }
             }
+            // Apart, so that the window can be read meanwhile.
+            let out = tokio::task::spawn_blocking(move || {
+                let mut rgb = Vec::with_capacity(ow * oh * 3);
+                // The pixels each new one covers, blended: skipping some would break up small letters.
+                let covers = |i: usize, most: usize| ((i as f64 * step) as usize, (((i + 1) as f64 * step).ceil() as usize).min(most));
+                let columns: Vec<_> = (0..ow).map(|i| covers(i, aw)).collect();
+                for j in 0..oh {
+                    let rows = covers(j, ah);
+                    for &(a, b) in &columns {
+                        let (mut sum, n) = ([0u32; 3], ((b - a) * (rows.1 - rows.0)) as u32);
+                        for v in rows.0..rows.1 {
+                            let k = ((y + v) * w + x) * 4;
+                            for p in px[k + a * 4..k + b * 4].as_chunks::<4>().0 {
+                                sum = [sum[0] + p[2] as u32, sum[1] + p[1] as u32, sum[2] + p[0] as u32];
+                            }
+                        }
+                        rgb.extend(sum.map(|c| (c / n) as u8));
+                    }
+                }
+                kind.encode(&rgb, ow as u32, oh as u32)
+            })
+            .await??;
             let k = step / dense;
             let scale = if (k - 1.0).abs() < 0.004 && (x, y) == (0, 0) { "; a place in it is that place on the screen, `640,400`".into() } else if (k - 1.0).abs() > 0.004 { format!("; 1 image pixel = {k:.2} screen pixels, so give a place in it as `i640,400` and it is worked out for you") } else { "; a place in it is `i640,400`".to_string() };
             let [x, y, aw, ah] = [x, y, aw, ah].map(|v| (v as f64 / dense).round());
@@ -2754,6 +2884,13 @@ mod tests {
         assert_eq!(super::bare("d3 button \"Save (all)\" (on, focused)"), "d3 button \"Save (all)\" (on)");
         assert_eq!(super::bare("4 textbox \"To\" = \"me (you)\" (focused)"), "4 textbox \"To\" = \"me (you)\"");
         assert_eq!(super::bare("- what they focused (focused on)"), "- what they focused (focused on)");
+        // One thing in a row changed: the rest of the row is still there.
+        let of = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let was = of(&["- Oak | 24 | d1 button \"Add\" | d2 button \"Look\"", " d3 textbox \"To\" (focused)", "- White to move", "d4 combobox \"C\" = \"A\" (closed, options: A | B)"]);
+        let now = of(&["- Oak | 24 | d1 button \"Add\" (disabled, focused)", " d3 textbox \"To\"", "- Black to move", "d4 combobox \"C\" = \"A\" (closed, options: A | B)"]);
+        assert_eq!(super::news(&was, &now), (of(&["+ - Oak | 24 | d1 button \"Add\" (disabled, focused)", "+ - Black to move"]), of(&["gone d2 button", "gone - White to move"])));
+        let moved = of(&["- Oak | 24 | d1 button \"Add\" (focused) | d2 button \"Look\"", " d3 textbox \"To\"", "- White to move", "d4 combobox \"C\" = \"A\" (closed, options: A | B)"]);
+        assert_eq!(super::news(&was, &moved), (of(&["focused now: d1 button \"Add\""]), vec![]));
     }
 
     #[test]

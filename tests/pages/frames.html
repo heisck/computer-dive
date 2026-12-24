@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Trip planner</title><style>body{font:15px system-ui;margin:20px}iframe{border:1px solid #bbb;margin:6px}</style>
+<h1>Trip planner</h1><p>Pick a day on the left and a seat on the right.</p><button>Start again</button><br>
+<iframe title="Calendar" src="steps.html" width="560" height="320"></iframe><iframe id="far" title="Seats" width="560" height="320"></iframe><br>
+<iframe title="Guide" width="560" height="260" srcdoc="<h2>Guide</h2><p>Trains leave on the hour.</p><label>Remind me <input type=checkbox checked></label><iframe title=Inner srcdoc='<button>Deep button</button>'></iframe>"></iframe>
+<script>document.getElementById("far").src = location.search.slice(1) + "booking.html"</script>

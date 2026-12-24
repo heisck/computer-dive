@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Draughts</title><style>body{font:15px system-ui;margin:20px}canvas{border:1px solid #999}</style>
+<h1>Draughts</h1><button>New game</button> <button>Undo</button> <span id="s">White to move</span><br><canvas id="c" width="560" height="560"></canvas>
+<script>
+const g = document.getElementById("c").getContext("2d"); let n = 0;
+const draw = () => { for (let i = 0; i < 64; i++) { const x = i % 8, y = i >> 3, dark = (x + y) % 2; g.fillStyle = dark ? "#7a4a22" : "#f0d9b5"; g.fillRect(x * 70, y * 70, 70, 70); if (dark && (y < 3 || y > 4)) { g.fillStyle = y < 3 ? "#111" : "#fff"; g.beginPath(); g.arc(x * 70 + 35, y * 70 + 35, 26, 0, 7); g.fill(); } } };
+draw(); document.getElementById("c").onclick = (e) => { draw(); g.strokeStyle = "#f00"; g.lineWidth = 4; g.strokeRect((e.offsetX / 70 | 0) * 70, (e.offsetY / 70 | 0) * 70, 70, 70); document.getElementById("s").textContent = "Black to move, " + ++n; };
+</script>

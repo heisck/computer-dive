@@ -10,6 +10,8 @@ futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 base64 = "0.23"
 libc = "0.2"
+# Pictures for the model in about half the bytes of a JPEG, and every one of them is sent again with each later request.
+webp = { version = "0.3", default-features = false }
 memmap2 = "0.9"
 regex = "1"
 # Model servers: async, so dropping a request stops the model; rustls, so no system OpenSSL is needed.
@@ -18,7 +20,7 @@ rquickjs = { version = "0.15", features = ["macro"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "p2p"] }
 
 # Development builds stay fast to run (timings are tested) and quick to rebuild.
 [profile.dev]

@@ -11,37 +11,44 @@
   const at = (base, p) => { if (next === 1) next = base; part = p; };
   const shown = () => part ? [Math.max(0, part[0]), Math.max(0, part[1]), Math.min(innerWidth, part[2]), Math.min(innerHeight, part[3])] : [0, 0, innerWidth, innerHeight];
   const clean = (s, n = 90) => { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
-  const INTERACTIVE = "a[href],button,input,textarea,select,summary,label[for],[contenteditable=''],[contenteditable=true],[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=searchbox],[role=textbox],[role=combobox],[role=treeitem],[onclick],[tabindex]:not([tabindex='-1'])";
+  const INTERACTIVE = "a[href],button,input,textarea,select,summary,label[for],[contenteditable=''],[contenteditable=true],[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=searchbox],[role=textbox],[role=combobox],[role=treeitem],[role=gridcell],[onclick],[tabindex]:not([tabindex='-1'])";
   const TEXTY = new Set(["textbox", "searchbox", "combobox"]);
   const role = (el) => {
-    const r = el.getAttribute("role"); if (r) return r.split(" ")[0];
+    const r = el.getAttribute("role"); if (r) return r === "gridcell" ? "cell" : r.split(" ")[0];
     const t = el.localName;
     if (t === "a") return "link"; if (t === "button" || t === "summary") return "button"; if (t === "textarea") return "textbox"; if (t === "select") return "combobox";
     if (t === "input") { const k = el.type; return k === "checkbox" || k === "radio" ? k : k === "range" ? "slider" : ["button", "submit", "reset", "image"].includes(k) ? "button" : k === "search" ? "searchbox" : k === "file" ? "file" : "textbox"; }
     if (el.isContentEditable) return "textbox";
     return "item";
   };
+  /** What is written on it, also where a component's words are handed in from outside. */
+  const words = (el) => el.innerText?.trim() || [...el.querySelectorAll("slot")].flatMap((s) => s.assignedNodes({ flatten: true })).map((n) => n.textContent).join(" ");
+  /** The words of a label, without what is in the field it holds. */
+  const labelText = (l, el) => { if (!l.contains(el)) return words(l); let t = ""; const w = l.ownerDocument.createTreeWalker(l, 4); while (w.nextNode()) if (!w.currentNode.parentElement?.closest("select,textarea,button,style,script")) t += w.currentNode.data + " "; return t.trim() || words(l); };
   const name = (el) => {
     const by = el.getAttribute("aria-labelledby");
     if (by) { const t = by.split(/\s+/).map((i) => el.getRootNode().getElementById?.(i)?.textContent || "").join(" "); if (t.trim()) return clean(t); }
     let n = el.getAttribute("aria-label"); if (n?.trim()) return clean(n);
-    if (el.labels?.length) { n = [...el.labels].map((l) => l.innerText).join(" "); if (n.trim()) return clean(n); }
+    if (el.labels?.length) { n = [...el.labels].map((l) => labelText(l, el)).join(" "); if (n.trim()) return clean(n); }
     if (el.localName === "input" && ["button", "submit", "reset"].includes(el.type) && el.value) return clean(el.value);
-    if (!["input", "textarea", "select"].includes(el.localName)) { n = el.innerText; if (n?.trim()) return clean(n); const im = el.querySelector("img[alt],svg title,[aria-label]"); n = im?.getAttribute("alt") || im?.getAttribute("aria-label") || im?.textContent; if (n?.trim()) return clean(n); }
+    if (!["input", "textarea", "select"].includes(el.localName)) { n = words(el); if (n?.trim()) return clean(n); const im = el.querySelector("img[alt],svg title,[aria-label]"); n = im?.getAttribute("alt") || im?.getAttribute("aria-label") || im?.textContent; if (n?.trim()) return clean(n); }
     return clean(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "");
   };
   // Walks the page, open shadow roots and same-origin frames, giving each element's box in top-page coordinates.
-  function* walk(root, ox = 0, oy = 0) {
-    const tw = (root.ownerDocument || root).createTreeWalker(root, 1);
+  // `texts`: also each piece of text, where it stands among them.
+  function* walk(root, ox = 0, oy = 0, texts = false) {
+    const tw = (root.ownerDocument || root).createTreeWalker(root, texts ? 5 : 1);
+    /** @type {any} */
     let el = tw.currentNode; if (el.nodeType !== 1) el = tw.nextNode();
     while (el) {
+      if (el.nodeType === 3) { if (el.data.trim()) yield [el, ox, oy, null]; el = tw.nextNode(); continue; }
       const cs = getComputedStyle(el);
       if (cs.display === "none" || el.localName === "script" || el.localName === "style" || el.localName === "noscript") {
         let n = tw.nextSibling(); while (!n && tw.parentNode()) n = tw.nextSibling(); el = n; continue;
       }
       yield [el, ox, oy, cs];
-      if (el.shadowRoot) yield* walk(el.shadowRoot, ox, oy);
-      if (el.localName === "iframe") { try { const d = el.contentDocument; if (d?.body) { const r = el.getBoundingClientRect(); yield* walk(d.body, ox + r.x, oy + r.y); } } catch { /* another site's frame: not readable from here */ } }
+      if (el.shadowRoot) yield* walk(el.shadowRoot, ox, oy, texts);
+      if (el.localName === "iframe") { try { const d = el.contentDocument; if (d?.body) { const r = el.getBoundingClientRect(); yield* walk(d.body, ox + r.x, oy + r.y, texts); } } catch { /* another site's frame: not readable from here */ } }
       el = tw.nextNode();
     }
   }
@@ -52,13 +59,15 @@
     let t = document.elementFromPoint(x, y); while (t?.shadowRoot) { const u = t.shadowRoot.elementFromPoint(x, y); if (!u || u === t) break; t = u; }
     if (!t || t.localName === "iframe" && el.ownerDocument !== document) return true;
     for (let p = t; p; p = p.parentNode || /** @type {any} */ (p).host) if (p === el) return true;
+    // Words handed to a component count as its own, not as those of the button they show in.
+    if (/** @type {any} */ (el.getRootNode()).host === t && el.querySelector("slot")) return true;
     // A styled twin drawn over the real control (custom tick boxes) shares its small wrapper.
     const w = el.parentElement; if (w && w !== document.body && w.contains(t)) { const o = w.getBoundingClientRect(); if (o.width * o.height <= 4 * b[2] * b[3]) return true; }
     return el.contains(t) || !!(el.labels && [...el.labels].some((l) => l.contains(t)));
   };
   const isPwd = (el) => el.type === "password" || /cc-|one-time-code|current-password|new-password/.test(el.autocomplete || "");
   const value = (el) => isPwd(el) ? (el.value ? "•••" : "") : "value" in el && !["button", "submit", "checkbox", "radio"].includes(el.type) ? (el.localName === "select" ? el.selectedOptions[0]?.text : el.value) : el.isContentEditable ? el.innerText : "";
-  const state = (el) => { const s = []; if (el.disabled || el.ariaDisabled === "true") s.push("disabled"); if (el.checked || el.ariaChecked === "true") s.push("checked"); if (el.ariaSelected === "true" || (el.ariaCurrent && el.ariaCurrent !== "false")) s.push("selected"); if (el.ariaExpanded) s.push(el.ariaExpanded === "true" ? "open" : "closed"); if (el.ariaPressed === "true") s.push("on"); if (el === deepActive()) s.push("focused"); return s; };
+  const state = (el) => { const s = []; if (el.disabled || el.ariaDisabled === "true") s.push("disabled"); if (el.checked || el.ariaChecked === "true") s.push("checked"); if (el.ariaSelected === "true" || (el.ariaCurrent && el.ariaCurrent !== "false")) s.push("selected"); if (el.ariaExpanded || el.localName === "summary") s.push(el.ariaExpanded === "true" || el.localName === "summary" && el.parentElement?.open ? "open" : "closed"); if (el.ariaPressed === "true") s.push("on"); if (el.indeterminate || el.ariaChecked === "mixed") s.push("partly checked"); if (el.required || el.ariaRequired === "true") s.push("required"); if (el.ariaInvalid && el.ariaInvalid !== "false") s.push("not valid"); if (el.readOnly && TEXTY.has(role(el))) s.push("read only"); if (el === deepActive()) s.push("focused"); return s; };
   const deepActive = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a; };
   let others = 0; // frames from other sites that show; what is in them is read from outside
   const collect = (all) => {
@@ -85,23 +94,60 @@
     }
     return "";
   };
+  /** In a section that is folded away, which has a box all the same. */
+  const folded = (el) => el.checkVisibility?.() === false;
+  const over = (el) => el.parentElement || /** @type {any} */ (el.getRootNode()).host || el.ownerDocument.defaultView?.frameElement || null;
+  const GROUPS = "fieldset,dialog,form,nav,table,iframe,section,article,aside,[role=group],[role=radiogroup],[role=region],[role=dialog],[role=alertdialog],[role=toolbar],[role=navigation],[role=tablist],[role=menu],[role=listbox],[role=list],[role=grid],[role=tree],[role=search],[role=form]";
+  const title = (el) => clean(el.getAttribute("aria-label") || (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean).map((i) => el.getRootNode().getElementById?.(i)?.textContent || "").join(" ")
+    || (el.localName === "fieldset" && el.querySelector("legend")?.textContent) || (el.localName === "table" && el.caption?.textContent) || (el.localName === "iframe" && el.title) || "", 60);
+  /** What something is in: its row, its paragraph, its groups with their names, and whether that lies on top. Each is found once a look. */
+  const around = (el, known, num) => {
+    if (!el) return { row: null, cells: false, flow: null, groups: [], top: false };
+    let a = known.get(el); if (a) return a;
+    a = { ...around(over(el), known, num) }; const r = el.getAttribute("role") || "";
+    if (el.localName === "tr" || r === "row") { a.row = num(el); a.cells = true; } else if (el.localName === "li" || el.localName === "article" || /^(listitem|treeitem|article|option)$/.test(r)) { a.row = num(el); a.cells = false; }
+    a.flow = el.localName === "p" ? num(el) : /^(a|b|i|em|strong|span|code|small|sup|sub|u|mark|abbr|time)$/.test(el.localName) ? a.flow : null;
+    if (el.matches(GROUPS)) { const on = r === "dialog" || r === "alertdialog" || el.localName === "dialog", n = title(el); if (on) a.top = true; if (on || n) a.groups = [...a.groups, [num(el), on ? (n ? `dialog: ${n}, on top` : "a dialog, on top") : n]]; }
+    known.set(el, a); return a;
+  };
   /** `aside`: a look for ourselves, after which the model still has to be told what the page called out. */
   const look = ({ max = 160, text = true, aside = false } = {}) => {
     const lines = [], seen = new Set(), bare = []; let count = 0, more = 0;
     const inter = collect(false), set = new Set(inter.map((x) => x.el));
-    const items = [];
+    const items = [], told = new Map(), pieces = [], known = new Map(), nums = new Map(), num = (el) => { let i = nums.get(el); if (i === undefined) nums.set(el, i = nums.size); return i; };
     for (const { el, b } of inter) {
       const n = name(el), r = role(el);
-      if (twice(el, n, set) || !hittable(el, b)) continue;
+      if (twice(el, n, set) || !hittable(el, b) || !n && r === "cell") { set.delete(el); continue; }
       // What can be pressed is told of also without a name.
       if (!n && !TEXTY.has(r) && r !== "slider") { was.set(idOf(el), [r, ""]); bare.push([b, idOf(el), r, icon(el), state(el)]); continue; }
       seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n)]);
       if (el.localName === "select") s.push("options: " + clean([...el.options].map((o) => o.text.trim()).join(" | "), 160));
-      items.push([b, `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`]);
+      const l = `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`;
+      items.push([b, l]); told.set(el, [b, l, n]);
     }
-    if (text) for (const [el, ox, oy, cs] of walk(document.body || document.documentElement)) {
+    const piece = (el, b, text, name, what) => { const a = around(el, known, num); if (pieces.length < 600) pieces.push({ area: b.map((v) => Math.round(v) || 0), text, name, what, row: a.row, cells: a.cells, flow: a.flow, groups: a.groups, top: a.top }); };
+    const held = (el) => { for (let p = el; p; p = over(p)) if (set.has(p)) return true; return false; };
+    let drawn = 0;
+    if (text) for (const [el, ox, oy, cs] of walk(document.body || document.documentElement, 0, 0, true)) {
+      if (!cs) {
+        const p = el.parentElement, t = clean(el.data, 300); if (!p || held(p) || getComputedStyle(p).visibility === "hidden" || folded(p)) continue;
+        const g = document.createRange(); g.selectNodeContents(el); const r = g.getBoundingClientRect(), b = [r.x + ox, r.y + oy, r.width, r.height]; if (!onScreen(b)) continue;
+        const h = p.closest("h1,h2,h3,h4,h5,h6,[role=heading]"); if (h || t.length > 1 || p.closest("td,th,[role=gridcell],[role=cell]") || /[\p{L}\p{N}]/u.test(t)) piece(p, b, t, t, h ? "Heading" : "Words");
+        continue;
+      }
+      const me = told.get(el); if (me) piece(el, me[0], me[1], me[2], "Control");
+      else if (/^(img|svg|canvas|video|progress|meter|td|th)$/.test(el.localName) || /^(progressbar|meter|gridcell|cell|img)$/.test(el.getAttribute("role") || "")) {
+        const b = box(el, ox, oy), r = el.getAttribute("role") || "", k = el.localName; if (cs.visibility === "hidden" || !onScreen(b) || held(el) || folded(el)) continue;
+        if (/^(progress|meter|progressbar)$/.test(k + r) || k === "progress" || r === "meter") { const v = el.value ?? el.ariaValueNow, m = el.max ?? el.ariaValueMax; if (v != null) piece(el, b, `${name(el) || "progress"}: ${v}${m ? ` (0 to ${m})` : ""}`, "", "Words"); }
+        else if (/^(td|th)$/.test(k) || /cell/.test(r)) { if (!el.innerText.trim() && !el.querySelector("img,svg,input,button,a,canvas")) piece(el, b, "", "", "Gap"); }
+        else {
+          const n = clean(el.getAttribute("alt") || el.getAttribute("aria-label") || "", 80), big = b[2] >= 90 && b[3] >= 60; if ((b[2] < 24 || b[3] < 24) && !(n && k === "img" && !el.naturalWidth) || k !== "canvas" && !n && !big) continue;
+          if (k === "canvas" || k === "video" || !n) drawn += Math.min(b[2], innerWidth) * Math.min(b[3], innerHeight);
+          piece(el, b, `(${k === "canvas" || k === "video" ? k : "picture"}${big ? ` ${Math.round(b[2])}×${Math.round(b[3])}` : ""}${n && " " + n})`, n, "Words");
+        }
+      }
       let t = ""; for (const c of el.childNodes) if (c.nodeType === 3) t += c.data; t = clean(t, 140);
-      if (t.length < 2 || cs.visibility === "hidden") continue;
+      if (t.length < 2 || cs.visibility === "hidden" || folded(el)) continue;
       const b = box(el, ox, oy); if (!onScreen(b)) continue;
       let inside = false; for (let p = el; p; p = p.parentElement) if (set.has(p)) { inside = true; break; }
       if (inside || seen.has(t)) continue; seen.add(t);
@@ -110,6 +156,7 @@
     items.sort((a, c) => Math.round(a[0][1] / 12) - Math.round(c[0][1] / 12) || a[0][0] - c[0][0]);
     for (const [, l] of items) { if (count >= max) { more++; continue; } lines.push(l); count++; }
     if (more) lines.push(`… ${more} more`);
+    const notes = lines.length;
     if (bare.length) {
       // Its place in words: what stands beside it, else what is nearest above.
       const by = ([x, y, w, h]) => { let best = null, least = 1e9; for (const [o, l] of items) { const q = l.match(/"([^"]+)"|^[-#] (.+)/); if (!q) continue; const dy = Math.abs(o[1] + o[3] / 2 - y - h / 2), d = Math.max(0, o[0] - x - w, x - o[0] - o[2]) + (dy < 14 ? 0 : 60 + 3 * dy); if (d < least) { least = d; best = q[1] || q[2]; } } return best && least < 300 ? ` by "${clean(best, 30)}"` : ""; };
@@ -118,6 +165,7 @@
     if (!aside) alerts();
     const v = document.querySelector("video"), se = document.scrollingElement;
     return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
+      pieces, notes: lines.slice(notes), left: more, drawn: drawn / Math.max(1, innerWidth * innerHeight), busy: document.readyState === "loading",
       media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };
   };
   /** Every control of the page, also what has to be scrolled to, in the order it is written; for programs. */

@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>Parts of parts</title><style>body{font:15px system-ui;margin:24px}</style>
+<h1>Parts of parts</h1><x-card kind="Tea" price="4.20"></x-card><x-card kind="Coffee" price="6.80"></x-card><x-toggle>Gift wrap</x-toggle><x-shut></x-shut>
+<script>
+customElements.define("x-card", class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: "open" }); r.innerHTML = `<style>div{border:1px solid #ccc;padding:12px;margin:8px 0;width:320px}</style><div><b>${this.getAttribute("kind")}</b> <span>${this.getAttribute("price")}</span> <x-button>Buy</x-button></div>`; } });
+customElements.define("x-button", class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: "open" }); r.innerHTML = `<button><slot></slot></button>`; } });
+customElements.define("x-toggle", class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: "open" }); r.innerHTML = `<label><input type="checkbox" checked> <slot></slot></label>`; } });
+customElements.define("x-shut", class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: "closed" }); r.innerHTML = `<p>A closed part <button>Closed button</button></p>`; } });
+</script>

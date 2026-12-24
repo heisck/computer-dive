@@ -336,7 +336,7 @@ impl Hub {
                     let r = h.brain.call(&who, m["name"].as_str().unwrap_or_default(), &m["args"], m["use"].as_str().unwrap_or("-")).await;
                     let (content, error) = match r {
                         Ok(Out::Text(t)) => (json!([{"type": "text", "text": t}]), false),
-                        Ok(Out::Image(n, j)) => (json!([{"type": "text", "text": n}, {"type": "image", "mimeType": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(j)}]), false),
+                        Ok(Out::Image(n, j)) => (json!([{"type": "text", "text": n}, {"type": "image", "mimeType": crate::app::mime(&j), "data": base64::engine::general_purpose::STANDARD.encode(j)}]), false),
                         Err(e) => (json!([{"type": "text", "text": format!("{e:#}")}]), true),
                     };
                     let _ = tx.send(json!({"id": m["id"], "content": content, "error": error}));
@@ -360,6 +360,7 @@ impl Hub {
                 let h = self.clone();
                 let utt = m["utt"].as_u64().unwrap_or(0) + 1;
                 self.said(utt, &text, false, false);
+                self.app.expect_work(self.brain.busy.subscribe());
                 tokio::spawn(async move { tokio::join!(h.listen(utt, &text, true), h.predict(text.clone())) });
             }
             ("voice", "level" | "vad") => {
@@ -474,7 +475,7 @@ impl Hub {
             }
             ("ctl", "shot") => {
                 let t = Instant::now();
-                let r = match self.app.screenshot(None).await {
+                let r = match self.app.photo().await {
                     Ok((n, j)) => json!({"ok": std::fs::write(m["path"].as_str().unwrap_or_default(), &j).is_ok(), "ms": t.elapsed().as_millis() as u64, "kb": j.len() / 1024, "r": n}),
                     Err(e) => json!({"ok": false, "r": format!("{e:#}")}),
                 };

@@ -28,6 +28,8 @@ pub const THAT_WAS_IT: &str = "(That was the whole sentence.)";
 #[derive(Default)]
 struct Turn {
     asked: Option<Instant>,
+    /// When the model was given it: until then only we were busy with it.
+    given: Option<f64>,
     first_act: Option<f64>,
     acts: Vec<Value>,
     text: String,
@@ -83,6 +85,12 @@ pub struct Brain {
     history: Mutex<Vec<(String, String)>>,
     /// What it did for the user lately and how that ended, without remarks that turned out to be nothing for it.
     jobs: Mutex<Vec<(String, String)>>,
+    /// The programs last run and what came of them, for the model when it begins afresh.
+    recent: Mutex<String>,
+    /// The instructions the engine was started with.
+    system: Mutex<String>,
+    /// The conversation is being emptied, and what the engine says until that is done is nobody's turn.
+    clearing: AtomicBool,
     generation: AtomicU64,
     context: AtomicU64,
     halting: AtomicBool,
@@ -168,6 +176,13 @@ impl Job {
         new.join("\n\n")
     }
 
+    /// The last programs in it and what came of them, each cut short.
+    fn recent(&self) -> String {
+        let mut last: Vec<String> = self.lines.iter().rev().filter(|l| l.starts_with("program:") || l.starts_with("came to:")).take(4).map(|l| l.chars().take(600).collect()).collect();
+        last.reverse();
+        last.join("\n")
+    }
+
     /// One plain step, or one kept program that worked, teaches nothing new.
     fn worth(&self) -> bool {
         self.programs > 0 && (self.rough || self.programs > 1 || self.acts > 2)
@@ -181,6 +196,9 @@ const QUIET: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// Longest conversation kept before a fresh one starts with a summary; long contexts answer more slowly.
 const ROTATE_AT: u64 = 60_000;
+/// Once nobody is waiting, a shorter one is reason enough. Every request sends the whole conversation again, with every picture in it: at
+/// this length the answer begins about 0.3 s later than in a fresh one.
+const FRESH_AT: u64 = 30_000;
 
 impl Brain {
     pub fn new(app: Arc<App>, choice: Choice, token: String) -> Arc<Brain> {
@@ -198,6 +216,9 @@ impl Brain {
             done: Default::default(),
             history: Default::default(),
             jobs: Default::default(),
+            recent: Default::default(),
+            system: Default::default(),
+            clearing: Default::default(),
             generation: AtomicU64::new(0),
             context: AtomicU64::new(0),
             halting: Default::default(),
@@ -232,7 +253,10 @@ impl Brain {
         // The old one goes first.
         *self.engine.lock().unwrap() = None;
         self.alive.store(false, Ordering::SeqCst);
-        let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system: prompt::system(), token: Some(self.token.clone()), over: self.over.clone() }).await?;
+        self.clearing.store(false, Ordering::SeqCst);
+        let system = prompt::system();
+        self.system.lock().unwrap().clone_from(&system);
+        let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system, token: Some(self.token.clone()), over: self.over.clone() }).await?;
         *self.engine.lock().unwrap() = Some(engine);
         self.alive.store(true, Ordering::SeqCst);
         let me = self.clone();
@@ -366,6 +390,7 @@ impl Brain {
         if let Some(left) = self.app.unread().filter(|_| !ours) {
             msg += &format!("(They are still reading your last words, for another {:.0} s or so.)\n", left.as_secs_f64().ceil());
         }
+        let mut seen = None;
         let mut on = false;
         if text == THAT_WAS_IT && let Some(g) = self.goal.lock().unwrap().as_mut() {
             g.unfinished = false;
@@ -413,8 +438,18 @@ impl Brain {
             self.busy.send_replace(true);
             self.app.show(json!({"t": "state", "mode": "thinking"}));
             self.app.watch_screen();
-            let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
-            let this = if ours { String::new() } else { self.app.pointed().await };
+            // The screen is shown along with its text, which saves the model a turn just to ask for that.
+            let sketch = async { if self.app.sharp.load(Ordering::Relaxed) { self.app.sketch().await.ok() } else { None } };
+            let look = async {
+                let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+                (screen, if ours { String::new() } else { self.app.pointed().await })
+            };
+            let ((mut screen, this), small) = tokio::join!(look, sketch);
+            seen = small;
+            // A page that was still loading has changed since, and where the text says little it takes a sharp one.
+            if seen.is_some() && (t0.elapsed().as_millis() > 400 || self.app.blind.load(Ordering::Relaxed) || self.app.pictorial.load(Ordering::Relaxed)) {
+                seen = self.app.screenshot(None).await.ok().or(seen);
+            }
             if !this.is_empty() {
                 screen += &format!("\n({this})");
             }
@@ -450,8 +485,9 @@ impl Brain {
         crate::trace(&format!("asked: {text}"));
         self.sent.store(true, Ordering::SeqCst);
         crate::record::add("told", json!({"message": msg, "while_working": running}));
-        // The screen is shown along with its text, which saves the model a turn just to ask for that.
-        let seen = if !running && self.app.sharp.load(Ordering::Relaxed) { self.app.screenshot(None).await.ok() } else { None };
+        if !running {
+            self.turn.lock().unwrap().given = Some(t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let r = self.write(match seen {
             Some((n, j)) => Cmd::Seen(format!("{msg}\n{n}"), j),
             None => Cmd::User(msg),
@@ -652,22 +688,52 @@ impl Brain {
             }
             let screen = if worth { me.app.look("hub", false, 90).await.unwrap_or_default() } else { String::new() };
             let mut job = std::mem::take(&mut *me.job.lock().unwrap());
+            let recent = job.recent();
+            if !recent.is_empty() {
+                *me.recent.lock().unwrap() = recent;
+            }
             if worth && crate::settings::learning() {
                 // How it stands in the end is told whole: only that shows whether it is done.
                 job.add(format!("{AT_THE_END}\n{screen}]"));
-                me.look_over(Some(job)).await;
+                me.clone().look_over(Some(job)).await;
+            }
+            if me.context.load(Ordering::Relaxed) > fresh_at() && !me.working() && !me.acting() && me.job.lock().unwrap().n == 0 {
+                let _ = me.rotate().await;
             }
         });
     }
 
+    /// Begins a fresh conversation, with what the model has to know of the one before.
     async fn rotate(self: &Arc<Self>) -> Result<()> {
         let recap: Vec<String> = {
             let h = self.history.lock().unwrap();
             h.iter().rev().take(8).rev().map(|(q, a)| format!("- \"{q}\"{}", if a.is_empty() { String::new() } else { format!(" → {a}") })).collect()
         };
-        self.start().await?;
+        // Emptied, the engine goes on at once; started anew it knows what was learned since.
+        if self.alive.load(Ordering::SeqCst) && *self.system.lock().unwrap() == prompt::system() {
+            self.clearing.store(true, Ordering::SeqCst);
+            self.told.lock().unwrap().clear();
+            if let Err(e) = self.write(Cmd::Clear) {
+                self.clearing.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+            // It takes a few milliseconds. An engine that never says that it is done is started anew, or nothing it says would be heard again.
+            for _ in 0..150 {
+                if !self.clearing.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            if self.clearing.swap(false, Ordering::SeqCst) && !self.working() {
+                self.start().await?;
+            }
+        } else {
+            self.start().await?;
+        }
+        self.app.forget("lead");
         self.context.store(0, Ordering::Relaxed);
-        self.did(format!("earlier in this conversation: {}", recap.join(" ")));
+        let recent = self.recent.lock().unwrap().clone();
+        self.did(format!("earlier in this conversation: {}{}", recap.join(" "), if recent.is_empty() { String::new() } else { format!("\nand the last things you ran:\n{recent}") }));
         Ok(())
     }
 
@@ -690,6 +756,12 @@ impl Brain {
     }
 
     async fn event(self: &Arc<Self>, m: &Value) {
+        if self.clearing.load(Ordering::SeqCst) {
+            if m["type"] == "result" {
+                self.clearing.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
         match m["type"].as_str() {
             Some("assistant") => crate::record::add("model", m["message"]["content"].clone()),
             Some("user") => crate::record::add("told", m["message"]["content"].clone()),
@@ -950,7 +1022,7 @@ impl Brain {
         if t.over && !halted {
             tokio::spawn(self.clone().aftermath(ask.clone(), t.acts.clone()));
         }
-        let _ = self.log.send(json!({"t": "turn", "ask": ask, "reply": text, "first_act_ms": t.first_act.map(f64::round), "done_ms": ms.map(f64::round), "acts": t.acts, "ok": t.ok, "halted": halted, "steps": t.steps, "acting_ms": t.acting, "waiting_ms": t.waiting, "looking_ms": t.looking, "wrote": m["usage"]["output_tokens"], "context": self.context.load(Ordering::Relaxed), "error": if m["is_error"] == true { m["result"].clone() } else { Value::Null }}));
+        let _ = self.log.send(json!({"t": "turn", "ask": ask, "reply": text, "given_ms": t.given.map(f64::round), "first_act_ms": t.first_act.map(f64::round), "done_ms": ms.map(f64::round), "acts": t.acts, "ok": t.ok, "halted": halted, "steps": t.steps, "acting_ms": t.acting, "waiting_ms": t.waiting, "looking_ms": t.looking, "wrote": m["usage"]["output_tokens"], "context": self.context.load(Ordering::Relaxed), "error": if m["is_error"] == true { m["result"].clone() } else { Value::Null }}));
     }
 
     /// Carries out one action and notes it. `had`: how much of its text went in while it was being written.
@@ -1493,6 +1565,10 @@ fn folded(log: &[String]) -> String {
 fn ended(runs: &[Arc<Run>]) -> (String, bool) {
     let all: Vec<Value> = runs.iter().filter_map(|r| r.done.borrow().clone()).collect();
     (all.iter().filter_map(|r| r["log"].as_str()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), all.iter().any(|r| r["failed"] == true))
+}
+
+fn fresh_at() -> u64 {
+    std::env::var("DIVE_FRESH_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(FRESH_AT)
 }
 
 /// The first lines of a screen, which say which app, site and page it is.
