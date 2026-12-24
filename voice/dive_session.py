@@ -53,7 +53,8 @@ class Config:
     behind_db: float = 12.0      # words this much quieter than the rest are of someone behind who speaks: a television, another room
     behind_s: float = 1.0        # nothing but them for so long is a pause; one's own words get that quiet for up to 0.7 s
     behind_all_db: float = 8.0   # and a whole utterance this much quieter than the one before or after is of someone behind
-    recent_s: float = 30.0       # so long after somebody spoke they are who a quieter voice is compared with
+    beside_s: float = 2.0        # if it follows this closely: after a silence a quiet voice is the same person, now quieter
+    recent_s: float = 30.0       # so long after somebody spoke they are who the quieter voices that follow are compared with
     max_window_s: float = 12.0   # steady noise or music commits nothing; decode cost must still stay bounded
 
 
@@ -78,6 +79,7 @@ class Session:
         self._context = self.cfg.left_context_s          # what of it fits into the time budget now
         self._pace = 0.0                                 # seconds a second of audio takes to decode, lately
         self._was_behind = False                         # known of the utterance that is being ended
+        self._spoke = -200.0                             # when anybody was last heard, before this utterance
         self._front = (-200.0, 0.0)                      # how loud the last one who was not behind anybody spoke, and until when
         self._reset()
 
@@ -301,11 +303,13 @@ class Session:
     def _behind(self) -> bool:
         """The whole utterance is much quieter than what was said a moment ago: it is probably not the same person."""
         db, until = self._front
-        return self._was_behind or self.pos / SR - until < self.cfg.recent_s and self._level() < db - self.cfg.behind_all_db
+        return self._was_behind or self._level() < db - self.cfg.behind_all_db \
+            and self._utt_start / SR - self._spoke < self.cfg.beside_s and self.pos / SR - until < self.cfg.recent_s
 
     def _heard(self) -> None:
         if self._loud and not self._behind():
             self._front = self._level(), self.pos / SR
+        self._spoke = self._last_voiced / SR
 
     def _judged(self, msg: dict, words: list[Word], earlier: list[Word]) -> dict:
         """`msg` with the gate's opinion of `words`, the part of the utterance not yet sent."""
@@ -390,6 +394,7 @@ class Session:
         self._commit = rest
         if not behind:
             self._heard()
+        self._spoke = at
         self._loud = [x for x in self._loud if x[0] >= at * SR]
         self.utt += 1
         # A cut or a clause may have taken words from past the pause already: those are not to be sent again.

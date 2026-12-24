@@ -125,9 +125,9 @@ def test_ones_own_quiet_ending_is_kept():
     assert said(out) == [(False, "Open the paint tab")]
 
 
-def test_quiet_long_after_a_loud_one_is_not_behind():
-    later = [(w, a + 40, b + 40) for w, a, b in OPEN]
-    assert said(run(OPEN + later, [(3.0, 4.3)], 46.0, behind=[(43.0, 44.3)])) == [(False, "Open the paint tab")] * 2
+def test_the_same_person_quieter_after_a_silence_is_not_behind():
+    later = [(w, a + 5, b + 5) for w, a, b in OPEN]
+    assert said(run(OPEN + later, [(3.0, 4.3)], 12.0, behind=[(8.0, 9.3)])) == [(False, "Open the paint tab")] * 2
 
 
 def test_noise_and_fillers_send_nothing():
