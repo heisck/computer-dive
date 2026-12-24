@@ -2502,9 +2502,10 @@ impl App {
             return (seen, match shot { Some(area) => { self.still().await; Some(self.screenshot(area).await) } None => None });
         };
         let end = Instant::now() + Duration::from_millis(900);
+        let mut most = 500;
         loop {
             let t = Instant::now();
-            let calm = v.calm(self.over(), Duration::from_millis(500)).await;
+            let calm = v.calm(self.over(), Duration::from_millis(most)).await;
             let began = Instant::now();
             let m = v.now();
             let picture = async {
@@ -2520,7 +2521,13 @@ impl App {
             if calm && v.now().faint > began && Instant::now() < end {
                 continue;
             }
-            return (self.describe(who, false, max, None, Some(seen)).await, picture);
+            let told = self.describe(who, false, max, None, Some(seen)).await;
+            // Seen to change and still changing, and not a word of it: an app's text comes a little after its picture.
+            if !calm && most == 500 && m.far > crate::change::NEW && told.as_ref().is_ok_and(|l| l.ends_with("\nnothing changed")) {
+                most = 150;
+                continue;
+            }
+            return (told, picture);
         }
     }
 
