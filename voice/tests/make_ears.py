@@ -2,7 +2,7 @@
 """Makes the clips for tests/ears.py: public recordings of Ghanaian English and spoken commands. Nothing of it belongs into the repository.
     PYTHON voice/tests/make_ears.py DIR [RAW]        PYTHON with piper-tts and numpy (see make_clips.py), and ffmpeg
 RAW holds raw.json and its .wav files where they were fetched before. Otherwise a few rows are fetched slowly from Hugging Face:
-ghanaopenai/ghana-english-speech-600hrs (CC BY-NC 4.0: for tests only) and Kennethdot/Ghana_English-Twi_Code-switching_Speech (Apache-2.0)."""
+ghanaopenai/ghana-english-speech-600hrs (CC BY-NC 4.0: for tests only)."""
 import json
 import random
 import re
@@ -48,22 +48,22 @@ def fetch(raw, many=40):
     words = {w.split("/")[0].strip().lower() for w in open("/usr/share/hunspell/en_US.dic", encoding="utf-8", errors="ignore")}
 
     def english(t):
-        """Every word but names is an English one: the first set mixes in Twi, the second has damaged transcripts."""
+        """Every word but names is an English one: some transcripts are damaged."""
         t = re.sub(r"(?<=[a-z,] )[A-Z][a-z]+", "", t.replace("’", "'"))
         known = lambda w: w in words or any(w.endswith(e) and (w[:-len(e)] in words or w[:-len(e)] + "e" in words) for e in ("s", "es", "ed", "d", "ing", "ly", "er", "'s", "n't", "'re", "'ll", "'ve", "'m"))
         return not re.search(r"[^\x00-\x7f“”]", t) and all(map(known, re.findall(r"[a-z']+", t.lower())))
     random.seed(11)
     items = []
-    for name, rows, col, dur, part in (("Kennethdot%2FGhana_English-Twi_Code-switching_Speech", 50000, "transcript", "duration", many // 4),
-                                       ("ghanaopenai%2Fghana-english-speech-600hrs", 406000, "corrected_text", "duration_ss", many)):
-        for _ in range(12):
-            for r in json.loads(get(API.format(name, random.randrange(rows), 60)))["rows"]:
-                r = r["row"]
-                if len(items) < part and 3 < r[dur] < 10 and len(r[col].split()) >= 7 and english(r[col]):
-                    items.append({"id": f"said-{len(items):03d}", "text": r[col]})
-                    (raw / f"{items[-1]['id']}.wav").write_bytes(get(r["audio"][0]["src"]))
-                    time.sleep(2)
-            time.sleep(4)
+    for _ in range(12):
+        took = 0                                                         # a few from each place: neighbours are one programme
+        for r in json.loads(get(API.format("ghanaopenai%2Fghana-english-speech-600hrs", random.randrange(406000), 60)))["rows"]:
+            r = r["row"]
+            if len(items) < many and took < 5 and 3 < r["duration_ss"] < 10 and len(r["corrected_text"].split()) >= 7 and english(r["corrected_text"]):
+                items.append({"id": f"said-{len(items):03d}", "text": r["corrected_text"]})
+                (raw / f"{items[-1]['id']}.wav").write_bytes(get(r["audio"][0]["src"]))
+                took += 1
+                time.sleep(2)
+        time.sleep(4)
     (raw / "raw.json").write_text(json.dumps(items))
 
 
