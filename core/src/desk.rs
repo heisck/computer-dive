@@ -19,6 +19,9 @@ const ESCAPE: u32 = 0xff1b;
 /// How long the user may keep the mouse to themselves before what needs it is given up.
 const BUSY: Duration = Duration::from_secs(5);
 
+/// What a long drag takes from one place to the next, in the extension too.
+pub const STEP_MS: u64 = 6;
+
 pub struct Desk {
     pub bus: Connection,
     now: Mutex<Arc<Session>>,
@@ -315,17 +318,21 @@ impl Desk {
     }
 
     pub async fn drag(&self, a: (f64, f64), b: (f64, f64)) -> Result<()> {
-        let path: Vec<(f64, f64)> = (0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect();
-        if self.by_shell("Drag", &(path,)).await? {
+        self.stroke((0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect()).await
+    }
+
+    /// With the button down all along the way, about `STEP_MS` from one place to the next if there are many.
+    pub async fn stroke(&self, path: Vec<(f64, f64)>) -> Result<()> {
+        let pause = if path.len() > 13 { STEP_MS } else { 4 };
+        if self.by_shell("Drag", &(&path,)).await? {
             self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
-        self.move_to(a.0, a.1).await?;
+        self.move_to(path[0].0, path[0].1).await?;
         self.button("left", true).await?;
-        for i in 1..=12 {
-            let k = i as f64 / 12.0;
-            self.move_to(a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k).await?;
-            tokio::time::sleep(Duration::from_millis(4)).await;
+        for p in &path[1..] {
+            self.move_to(p.0, p.1).await?;
+            tokio::time::sleep(Duration::from_millis(pause)).await;
         }
         self.button("left", false).await?;
         self.flush().await
@@ -475,6 +482,13 @@ impl Desk {
         .await??;
         let s: String = r.body().deserialize()?;
         Ok(serde_json::from_str(&s)?)
+    }
+
+    /// How long the user has not touched keyboard and mouse. What we do with them counts too.
+    pub async fn idle(&self) -> Option<Duration> {
+        const IDLE: &str = "org.gnome.Mutter.IdleMonitor";
+        let r = self.bus.call_method(Some(IDLE), "/org/gnome/Mutter/IdleMonitor/Core", Some(IDLE), "GetIdletime", &()).await.ok()?;
+        r.body().deserialize::<u64>().ok().map(Duration::from_millis)
     }
 
     pub async fn focus_window(&self, id: u64) -> Result<bool> {

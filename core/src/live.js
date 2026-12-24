@@ -27,7 +27,7 @@
     open: (on, o) => act({ do: "open", on: spot(on), ...o }),
     click: (on, o) => act(Array.isArray(on) ? { do: "click", many: on.map(spot), ...o } : { do: "click", on: spot(on), ...o }),
     hover: (on) => act({ do: "hover", on: spot(on) }),
-    drag: (on, to) => act({ do: "drag", on: spot(on), to: spot(to) }),
+    drag: (on, to) => act(Array.isArray(on) && to === undefined ? { do: "drag", many: on.map(spot) } : { do: "drag", on: spot(on), to: spot(to) }),
     type: (on, text, o) => text === undefined ? act({ do: "type", on: "", text: String(on) }) : act({ do: "type", on: spot(on) ?? "", text: String(text), ...o }),
     paste: (text, on) => act({ do: "paste", on: spot(on) ?? "", text: words(text) }),
     key: (text, times) => act({ do: "key", text, times }),

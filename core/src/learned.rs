@@ -185,7 +185,7 @@ fn known_in(b: &Book, said: &str, screen: &str) -> Vec<String> {
         return vec![];
     }
     let of = |n: &str, p: &Program| words(&format!("{n} {} {} {}", p.does, p.say.join(" "), p.at));
-    let all: Vec<(&String, &Program, HashSet<String>)> = b.programs.iter().filter(|x| x.1.failed < WORN).map(|(n, p)| (n, p, of(n, p))).collect();
+    let all: Vec<(&String, &Program, HashSet<String>)> = b.programs.iter().filter(|x| x.1.failed < WORN && !astray(&x.1.code)).map(|(n, p)| (n, p, of(n, p))).collect();
     // A word that many of them have says less about which is meant.
     let weight = |w: &str| (1.0 + all.len() as f32 / (1.0 + all.iter().filter(|x| x.2.contains(w)).count() as f32)).ln();
     let mut found: Vec<(f32, String)> = all
@@ -201,7 +201,7 @@ fn known_in(b: &Book, said: &str, screen: &str) -> Vec<String> {
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut out: Vec<String> = found.into_iter().take(5).map(|x| x.1).collect();
-    out.extend(b.notes.iter().rev().filter(|n| there(&n.about, &said, &screen)).take(8).map(|n| format!("- {}: {}", n.about, n.text)));
+    out.extend(b.notes.iter().rev().filter(|n| !astray(&n.text) && there(&n.about, &said, &screen)).take(8).map(|n| format!("- {}: {}", n.about, n.text)));
     out
 }
 
@@ -401,7 +401,7 @@ pub const COACH: &str = r#"You are the coach and the memory of Computer Dive, an
 
 {"advice": "", "programs": [{"name", "does", "say", "at", "code"}], "notes": [{"about", "text"}], "wishes": [], "habits": [], "drop": {"programs": [], "notes": [], "wishes": []}}
 
-When it is stuck, add "advice": what is really the matter, as far as the job shows it, and what to do instead, in at most 60 words, spoken to the one doing the work and definite enough to act on at once. Not the same thing once more with other numbers: another way in, or a small test that shows how the thing works before the next try. When you don't know how that app, site or game works, look it up on the web first, once or twice. It has these besides: `lookup(question)` asks the web, `see(words, {all: true})` everything on a page with where links lead, `read(about)`, `page(fn)`, `run(command)`, `picture()`. If a kept program does it, name that. If the job shows that it is done after all, leave the advice out: a finished thing done twice does harm. Without `stuck` there is no advice.
+When it is stuck, add "advice": what is really the matter, as far as the job shows it, and what to do instead, in at most 60 words, spoken to the one doing the work and definite enough to act on at once. Not the same thing once more with other numbers: another way in, or a small test that shows how the thing works before the next try. The work stays in the window and tab it is in, in the user's own browser, where they watch it: never advise or keep `{own: true}` or starting afresh elsewhere; freehand drawing there is `drag([place, place, …])`. When you don't know how that app, site or game works, look it up on the web first, once or twice. It has these besides: `lookup(question)` asks the web, `see(words, {all: true})` everything on a page with where links lead, `read(about)`, `run(command)`, `picture()`. If a kept program does it, name that. If the job shows that it is done after all, leave the advice out: a finished thing done twice does harm. Without `stuck` there is no advice.
 
 Leave out what is empty; `{}` is the right answer when nothing is worth keeping, which is often.
 
@@ -481,12 +481,12 @@ pub fn take(answer: &str, typed: &[String]) -> Result<Value, String> {
         b.programs.remove(&oldest);
     }
     let gone: HashSet<String> = texts(&a["drop"]["notes"]).into_iter().collect();
-    b.notes.retain(|n| !gone.contains(&n.text));
+    b.notes.retain(|n| !gone.contains(&n.text) && !astray(&n.text));
     let mut notes = 0;
     for n in list(&a["notes"]) {
         let Ok(n) = serde_json::from_value::<Note>(n) else { continue };
         let n = Note { about: n.about.trim().into(), text: n.text.split_whitespace().collect::<Vec<_>>().join(" ") };
-        if n.about.is_empty() || !(8..=400).contains(&n.text.len()) || private(&n.text) || holds(&n.text, typed) {
+        if n.about.is_empty() || !(8..=400).contains(&n.text.len()) || private(&n.text) || astray(&n.text) || holds(&n.text, typed) {
             refused.push(format!("a note on {}", n.about));
             continue;
         }
@@ -516,6 +516,13 @@ pub fn take(answer: &str, typed: &[String]) -> Result<Value, String> {
     Ok(json!({"advice": a["advice"], "programs": kept, "dropped": drop.into_iter().collect::<Vec<_>>(), "notes": notes, "wishes": new, "habits": if reviewed { habits } else { vec![] }, "refused": refused}))
 }
 
+/// Whether it leads the work away from where the user has it: into the separate browser that is only for when they ask for one, or to `page`, which
+/// is only there. Where that browser is the usual one, both are fine.
+fn astray(t: &str) -> bool {
+    static PAGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\bpage\(").unwrap());
+    !crate::settings::own_browser() && (t.replace(' ', "").contains("own:true") || PAGE.is_match(t))
+}
+
 /// Whether what somebody typed is in it. One short word alone may be there by chance.
 fn holds(text: &str, typed: &[String]) -> bool {
     let text = text.to_lowercase();
@@ -535,6 +542,9 @@ fn sound(name: &str, p: &Program, typed: &[String]) -> Result<(), String> {
     if private(code) || private(&p.does) || p.say.iter().any(|s| private(s)) {
         return Err("it has something private in it".into());
     }
+    if astray(code) {
+        return Err("it takes the work out of the user's own browser".into());
+    }
     if let Some(t) = typed.iter().find(|t| t.split_whitespace().count() > 2 && code.contains(t.as_str())) {
         return Err(format!("it has a text of {} letters in it that was typed once", t.chars().count()));
     }
@@ -548,6 +558,15 @@ fn sound(name: &str, p: &Program, typed: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_leads_out_of_the_users_browser() {
+        assert!(astray("Open JS Paint with open('https://jspaint.app', {own: true})") && astray("open(a, {own:true})") && astray("draw in one page() call"));
+        assert!(!astray("a list_page(n) of its own") && !astray("the page (its first screen) is slow"));
+        assert!(!COACH.contains("page(fn)"));
+        let (theirs, ours) = (crate::prompt::system(false), crate::prompt::system(true));
+        assert!(!theirs.contains("page(") && ours.contains("page(fn"), "offered only where it works");
+    }
 
     fn book() -> Book {
         let p = |does: &str, say: &[&str], at: &str, code: &str| Program { does: does.into(), say: say.iter().map(|s| s.to_string()).collect(), at: at.into(), code: code.into(), worked: 1, ..Default::default() };

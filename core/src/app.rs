@@ -102,8 +102,25 @@ pub struct App {
     areas: Mutex<Option<Vec<[f64; 4]>>>,
     /// While it is being made out whether something heard was meant to stop the work.
     pub hold: Hold,
+    /// The window the work is in, with those there were when it was last seen in front.
+    bench: Mutex<Option<Bench>>,
+    /// Tabs of the user's browser that have been in front, and what they showed.
+    tabs: Mutex<Vec<(a11y::Ref, String)>>,
     me: Weak<App>,
 }
+
+struct Bench {
+    id: u64,
+    title: String,
+    /// All windows there were.
+    all: Vec<u64>,
+    at: Instant,
+}
+
+/// What an action does may take this long to bring another window to the front.
+const LATE: Duration = Duration::from_millis(1000);
+/// Someone who used the keyboard or mouse this lately is in the middle of something.
+const BUSY: Duration = Duration::from_millis(700);
 
 #[derive(Default)]
 struct Pressed {
@@ -220,6 +237,18 @@ fn on(a: &Value) -> String {
     }
 }
 
+/// The way through all places in steps of 8 pixels, or longer ones if it would take over three seconds.
+fn along(all: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let far = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let step = (all.windows(2).map(|p| far(p[0], p[1])).sum::<f64>() / 500.0).max(8.0);
+    let mut out = vec![all[0]];
+    for p in all.windows(2) {
+        let n = (far(p[0], p[1]) / step).ceil().max(1.0) as usize;
+        out.extend((1..=n).map(|i| i as f64 / n as f64).map(|k| (p[0].0 + (p[1].0 - p[0].0) * k, p[0].1 + (p[1].1 - p[0].1) * k)));
+    }
+    out
+}
+
 fn point(on: &str) -> Option<(f64, f64)> {
     let (x, y) = on.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
@@ -250,6 +279,8 @@ impl App {
             note: Default::default(),
             areas: Default::default(),
             hold: Default::default(),
+            bench: Default::default(),
+            tabs: Default::default(),
             browser: Default::default(),
             desk,
             a11y,
@@ -822,7 +853,15 @@ impl App {
         stop.as_mut().enable();
         let work = async {
             self.hold.free().await;
-            self.act_inner(a).await
+            if matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "scroll" | "drag" | "hover" | "tab" | "back" | "forward" | "media" | "wait" | "read") {
+                self.back_to_work().await;
+            }
+            let r = self.act_inner(a).await;
+            // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
+            if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") {
+                self.works_here().await;
+            }
+            r
         };
         tokio::select! {
             r = work => {
@@ -838,6 +877,36 @@ impl App {
                 bail!("stopped by the user")
             }
         }
+    }
+
+    /// The window in front is the one the work is in.
+    pub async fn works_here(&self) {
+        if self.desk.is_none() {
+            return;
+        }
+        let all = self.windows().await;
+        if let Some(w) = front(&all) {
+            *self.bench.lock().unwrap() = Some(Bench { id: w["id"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now() });
+        }
+    }
+
+    /// The window the work was in, if the user has gone to another since. One that is new, or of the same app, came from the work itself.
+    fn left(&self, all: &[Value]) -> Option<(u64, String)> {
+        let b = self.bench.lock().unwrap();
+        let (b, now) = (b.as_ref()?, front(all)?);
+        let was = all.iter().find(|w| w["id"] == b.id)?;
+        (now["id"] != b.id && now["pid"] != was["pid"] && now["id"].as_u64().is_some_and(|id| b.all.contains(&id)) && b.at.elapsed() > LATE).then(|| (b.id, b.title.clone()))
+    }
+
+    /// Brings the window the work is in to the front again, so that it goes on there and is seen. Not in the middle of a word the user is typing elsewhere.
+    pub async fn back_to_work(&self) {
+        let Some(d) = &self.desk else { return };
+        let Some((id, _)) = self.left(&self.windows().await) else { return };
+        let end = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < end && d.idle().await.is_some_and(|t| t < BUSY) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = self.in_front(Some(id)).await;
     }
 
     fn set_place(&self, p: Place) {
@@ -1051,6 +1120,7 @@ impl App {
             }
             "script" => {
                 let b = self.browser().await?;
+                self.browser_front(&b).await;
                 b.ready(Duration::from_millis(wait)).await;
                 if b.eval("__dive.secret()").await? == true {
                     bail!("a password, card or code is filled in on this page, so no script runs here; use click and type");
@@ -1167,6 +1237,9 @@ impl App {
                 Ok(format!("went {what}"))
             }
             "drag" => {
+                if let Some(all) = a["many"].as_array() {
+                    return self.line(&all.iter().map(|t| on(&json!({"on": t}))).collect::<Vec<_>>()).await;
+                }
                 let to = s(a, "to");
                 self.drag(&target, to, wait).await
             }
@@ -1235,7 +1308,9 @@ impl App {
         self.point_at_browser(260.0, 28.0);
         b.goto(&url, new).await?;
         self.browser_front(&b).await;
-        Ok(format!("opened {}", gate::host(&url)))
+        // Only here, and only told of here.
+        let inside = if self.own { "" } else { ", in a separate browser of yours; page(fn, ...args) runs fn in its page" };
+        Ok(format!("opened {}{inside}", gate::host(&url)))
     }
 
     /// Brings an installed app to the front, starting it if it isn't running. Only what really is in front counts as open:
@@ -1599,7 +1674,7 @@ impl App {
         }
     }
 
-    /// Brings the window a control is in to the front, for what can only be done there.
+    /// Brings the window a control is in to the front: what is worked on is to be seen.
     async fn bring(&self, n: &a11y::Node) {
         if let (Some(id), Some(d)) = (n.behind, &self.desk) {
             let _ = d.focus_window(id).await;
@@ -1623,6 +1698,7 @@ impl App {
             self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
         }
         let a = self.a11y.as_ref().unwrap();
+        self.bring(n).await;
         if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(n).await? {
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -1634,7 +1710,6 @@ impl App {
             bail!("\"{}\" can't be pressed without the Computer Dive shell extension", n.name)
         };
         let _h = self.hands.lock().await;
-        self.bring(n).await;
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.clear_way(&[(x, y)]).await;
         d.click(x, y, button, count).await?;
@@ -1689,6 +1764,7 @@ impl App {
             }
             let _h = self.hands.lock().await;
             if let Some(n) = &n {
+                self.bring(n).await;
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
                         bail!("\"{field}\" did not take {v}; it is at {}", n.value);
@@ -1696,12 +1772,8 @@ impl App {
                     return Ok(format!("\"{field}\" is at {v}"));
                 }
                 if clear && !on.is_empty() && n.role == "textbox" && a.set_text(n, text).await {
-                    if n.behind.is_none() || enter {
-                        self.bring(n).await;
-                        a.focus(n).await;
-                    }
+                    a.focus(n).await;
                 } else {
-                    self.bring(n).await;
                     // One that has the keyboard keeps it: asking again can move it, to where it was a moment ago.
                     if !(on.is_empty() && n.has(a11y::FOCUSED)) && !a.focus(n).await && !n.has(a11y::FOCUSED) {
                         let Some(b) = n.area else { bail!("\"{}\" would not take the keyboard, so nothing was typed", n.name) };
@@ -1914,6 +1986,37 @@ impl App {
         }
     }
 
+    /// One line drawn through all places without letting go, at a speed that can be watched and that apps can follow.
+    async fn line(&self, places: &[String]) -> Result<String> {
+        let d = self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?;
+        let all = places.iter().map(|t| self.point(t).ok_or_else(|| anyhow!("a line goes through places like '640,400'; \"{t}\" is none"))).collect::<Result<Vec<_>>>()?;
+        let (Some(&a), Some(&b)) = (all.first(), all.last().filter(|_| all.len() > 1)) else { bail!("a line needs two places or more") };
+        self.confirm(format!("Draw a line from {},{} to {},{}", a.0, a.1, b.0, b.1), "it can't be told what is there").await?;
+        let _h = self.hands.lock().await;
+        let _ = d.frames().await;
+        if let Some(now) = self.glance() {
+            self.pressed.lock().unwrap().drags.push(([a, b], now));
+        }
+        let path = along(&all);
+        self.cursor(a.0, a.1, "drag");
+        self.clear_way(&path).await;
+        let line = path.clone();
+        // On its own, so a halt can't leave the button held down.
+        let mut hand = tokio::spawn(async move { d.stroke(line).await });
+        let began = Instant::now();
+        loop {
+            tokio::select! {
+                r = &mut hand => break r??,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                    let at = path[(began.elapsed().as_millis() as usize / crate::desk::STEP_MS as usize).min(path.len() - 1)];
+                    self.cursor(at.0, at.1, "drag");
+                }
+            }
+        }
+        self.cursor(b.0, b.1, "drag");
+        Ok(format!("drew a line through {} places", all.len()))
+    }
+
     async fn drag(&self, from: &str, to: &str, wait: u64) -> Result<String> {
         if self.point(from).is_some() {
             self.confirm(format!("Drag from {from} to {to}"), "it can't be told what is there").await?;
@@ -1993,6 +2096,9 @@ impl App {
 
     /// The same for any window, which stays where it is.
     pub async fn look_at(&self, who: &str, full: bool, max: usize, which: Option<&str>) -> Result<String> {
+        if who == "program" && which.is_none() {
+            self.back_to_work().await;
+        }
         self.describe(who, full, max, which, None).await
     }
 
@@ -2001,7 +2107,7 @@ impl App {
         if let Some(w) = which {
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let l = a.look(&self.windows().await, Some(w)).await?;
-            return Ok(self.delta(who, &format!("{} — {} [behind; pressing and filling its controls by number leaves it there]", l.app, l.title), l.text, full, max));
+            return Ok(self.delta(who, &format!("{} — {} [behind; using its controls by number brings it to the front]", l.app, l.title), l.text, full, max));
         }
         // The hub looks for itself, also in the middle of a long program: what the model is still to be told stays for the model.
         let aside = who == "hub";
@@ -2035,6 +2141,10 @@ impl App {
                     if p.tabs.len() > 1 {
                         let all: Vec<String> = p.tabs.iter().take(20).enumerate().map(|(n, t)| format!("{} {}", n + 1, t.1.chars().take(28).collect::<String>())).collect();
                         head += &format!(" [tab {} of {}: {}]", p.tab + 1, p.tabs.len(), all.join(" | "));
+                    }
+                    self.seen_tab(p);
+                    if let Some((_, w)) = (who == "lead").then(|| self.left(&w)).flatten() {
+                        head += &format!(" [what you were working in is behind this: \"{}\"]", clip(&w, 60));
                     }
                     if let Some((long, above)) = p.screens.filter(|s| s.0 > 1.2) {
                         head += &format!(" [screen {:.1} of {long:.1}]", above + 1.0);
@@ -2133,6 +2243,7 @@ impl App {
 
     /// The screen as it is once what was done has come to rest, and a picture of it if one is wanted (Some; of an area, if given).
     pub async fn outcome(&self, who: &str, max: usize, shot: Option<Option<[i32; 4]>>) -> (Result<String>, Option<Result<(String, Vec<u8>)>>) {
+        self.back_to_work().await;
         // Nobody looks at it again after this, so it isn't followed any longer. Without an action since, it only is while it is being read.
         let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
         let (Some(v), Some(a), Place::Desk) = (view, &self.a11y, self.here().await) else {
@@ -2750,6 +2861,14 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_goes_through_every_place() {
+        let all = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (100.0, 50.0)];
+        let way = along(&all);
+        assert!(all.iter().all(|p| way.contains(p)) && way.windows(2).all(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1) <= 8.0), "{way:?}");
+        assert!(along(&[(0.0, 0.0), (100_000.0, 0.0)]).len() < 510, "a long one takes longer steps");
+    }
 
     #[test]
     fn the_keyboard_is_told_apart_from_the_rest_of_a_line() {

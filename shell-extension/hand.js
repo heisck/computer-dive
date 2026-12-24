@@ -16,6 +16,8 @@ const {PRESSED, RELEASED} = Clutter.ButtonState;
 /** How long the pointer stays at a place at most when nothing more is asked for. */
 const HELD_MS = 5000;
 const DRAG_MS = 60;
+/** From one place to the next along a drawn line, which has many. */
+const STEP_MS = 6;
 /** The user has let go of the mouse, more or less, once it has been still for this long. */
 const STILL_MS = 80;
 /** No trip there and back takes this long, unless the screen was just locked or the like. */
@@ -501,7 +503,8 @@ export class Hand {
             if (!this._start(...path[0]))
                 return false;
             // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
-            const start = now(), whole = DRAG_MS * 1000 * path.length / (path.length + 1);
+            const time = path.length > 13 ? STEP_MS * path.length : DRAG_MS;
+            const start = now(), whole = time * 1000 * path.length / (path.length + 1);
             for (let i = 0; i < path.length - 1;) {
                 await sleep(5);
                 if (!this._device)

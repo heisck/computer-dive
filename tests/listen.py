@@ -1,4 +1,4 @@
-"""listen.py <model> <1|2|12|4> [-v]     4: rules of the user's own, and sounds
+"""listen.py <model> <1|2|12|4> [-v]     4: rules of the user's own, and sounds; 5: our name (two and a half minutes)
 Speech as it reaches the core, word by word while it is being said, with the real models: halting in any words, changing course,
 talk in the room, and unfinished sentences. No audio: words arrive at speaking pace (about 0.3 s each)."""
 import threading
@@ -55,6 +55,13 @@ if "4" in part:
     c.act({"do": "click", "on": "reset"}); n = said("press plus"); check("not without number one", n == 0, n, repr(replies(a)))
     speak("number one press plus"); ok = until(lambda: count() == 1, 12); check("with number one", bool(ok), count()); free()
     a = T(); speak("number one you can listen to everything again"); until(lambda: after(a, "turn"), 20); free(); speak("press plus"); ok = until(lambda: count() == 2, 12); check("as before again", bool(ok), count(), repr(replies(a)))
+if "5" in part:
+    free = lambda: until(lambda: not c.ask({"t": "busy"})[0]["busy"]); home = lambda: (free(), c.act({"do": "click", "on": "reset"}))
+    a = T(); speak("from now on only listen to what has my name for you CK in it because others are talking here"); until(lambda: after(a, "turn"), 20); home()
+    for words in ["siki press plus", "please press plus C K", "press sicky the plus button"]:
+        a, e = speak(words); ok = until(lambda: count() == 1, 12); check(f'our name gets "{words}" through', bool(ok), f"{T() - e} ms", repr(replies(a))); home()
+        until(lambda: False, 31)   # what comes right after our name needs none
+        if words.startswith("siki"): a, _ = speak("press plus"); time.sleep(5); check("without it nothing is done", count() == 0, count(), repr(replies(a))); a, e = speak("CK I said"); ok = until(lambda: count() == 1, 12); check("said afterwards it brings back what was left out", bool(ok), count(), f"{T() - e} ms"); home(); until(lambda: False, 31)
 ms = sorted(m["ms"] for _, m in log if m["t"] == "heard"); print(f"judging: {len(ms)}x p50 {pct(ms,.5)} p95 {pct(ms,.95)} ms")
 if "-v" in sys.argv: [print("  ", at, m) for at, m in log if m["t"] != "turn"]
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

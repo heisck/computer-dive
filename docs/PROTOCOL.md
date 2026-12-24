@@ -37,7 +37,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
 | `sounds` | `on` — the sound as it drops down at the start, the only one it makes; remembered |
 | `state` | `mode`: `idle`\|`listening`\|`thinking`\|`acting` |
-| `goal` | `text` — two or three words under the bead for what a longer job is after; empty takes them away |
+| `goal` | `text` — two or three words under the bead for what a longer job is after; empty takes them away. While the model thinks for long it says so there |
 | `level` | `v` — moves the ripple while the mode is `listening` |
 | `vad` | `speaking` — `false` ends `listening` |
 | `pass` | `ms` — our windows let the pointer through for this long: the agent is about to click what lies under them |

@@ -87,6 +87,30 @@ fn shows(title: &str, home: &str) -> bool {
     if home == "gmail" { title.contains('@') && t.ends_with(" gmail") } else { t == home }
 }
 
+fn bare(url: &str) -> &str {
+    url.split('#').next().unwrap_or_default().trim_end_matches('/')
+}
+
+fn site(url: &str) -> &str {
+    gate::host(url).trim_start_matches("www.")
+}
+
+/// Only the site is asked for, no page of it.
+fn front_page(url: &str) -> bool {
+    bare(url).split_once("://").is_some_and(|u| !u.1.contains(['/', '?']))
+}
+
+/// Whether a tab that shows `there` is what opening `url` is after.
+fn again(url: &str, there: &str) -> bool {
+    bare(url) == bare(there) || front_page(url) && home(url).is_none() && site(url) == site(there)
+}
+
+/// Whether a tab's title may be of a site called so: "untitled - Paint" of jspaint.app.
+fn resembles(title: &str, host: &str) -> bool {
+    let name = host.trim_start_matches("www.").rsplit_once('.').map_or(host, |h| h.0).to_lowercase();
+    matching::norm(title).split_whitespace().any(|w| w.len() > 3 && name.contains(w))
+}
+
 fn id(w: &Value) -> u64 {
     w["id"].as_u64().unwrap_or(0)
 }
@@ -106,20 +130,31 @@ impl App {
         let own = |all: &[Value]| front(all).filter(|w| mine.iter().any(|m| id(m) == id(w))).map(id);
         // Its windows are of one program.
         let pid = mine.first().and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32;
-        if !new
-            && let Some(home) = home(url)
-            && let Some((tab, title, window)) = a.all_tabs(pid).await.into_iter().find(|t| shows(&t.1, home))
-        {
-            self.point_at_bar(a);
-            a.show_tab(&tab).await;
-            let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
-            self.in_front(w.filter(|w| Some(*w) != own(&all))).await?;
-            if self.until(1500, |now| now.front() == Some(&tab)).await {
-                *self.tab.lock().unwrap() = Some(tab);
-                return Ok(format!("{title} was open already, its tab is in front"));
+        if !new {
+            let (home, been) = (home(url), self.been(url));
+            let all_tabs = if home.is_some() || !been.is_empty() || front_page(url) { a.all_tabs(pid).await } else { vec![] };
+            let (mut sure, mut likely) = (vec![], vec![]);
+            for t in all_tabs {
+                if home.is_some_and(|h| shows(&t.1, h)) || been.contains(&t.0) {
+                    sure.push(t);
+                } else if home.is_none() && front_page(url) && resembles(&t.1, &host) {
+                    likely.push(t);
+                }
             }
-            // It would not come up, so the address is opened as if there were none.
-            all = self.windows().await;
+            // The address of a tab the user has opened themselves is only known once it is in front.
+            for (tab, title, window) in sure.into_iter().take(1).chain(likely.into_iter().take(2)) {
+                self.point_at_bar(a);
+                a.show_tab(&tab).await;
+                let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
+                self.in_front(w.filter(|w| Some(*w) != own(&all))).await?;
+                if self.until(1500, |now| now.front() == Some(&tab) && !now.url.is_empty()).await && (home.is_some() || self.shown_is(&host).await) {
+                    *self.tab.lock().unwrap() = Some(tab);
+                    let left = if home.is_some() { "" } else { " as it was left ({new: true} opens another)" };
+                    return Ok(format!("{title} was open already, its tab is in front{left}"));
+                }
+                // It would not come up or shows something else, so the address is opened as if there were none.
+                all = self.windows().await;
+            }
         }
         let here = own(&all);
         let before = if here.is_some() { a.page(&all).await } else { None };
@@ -176,6 +211,7 @@ impl App {
                             bail!("{host} did not load: {title}");
                         }
                         *self.tab.lock().unwrap() = p.front().cloned();
+                        self.seen_tab(&p);
                         let came = gate::host(&p.url);
                         let led = if came.trim_start_matches("www.") == host.trim_start_matches("www.") || came.is_empty() { String::new() } else { format!(", which led to {came}") };
                         return Ok(format!("opened {host}{led}, in the user's {}", b.name));
@@ -236,6 +272,28 @@ impl App {
         d.key(chord).await
     }
 
+    /// Remembers what the tab in front shows, so that it is gone on with there when its address is wanted again.
+    pub(super) fn seen_tab(&self, p: &a11y::Page) {
+        if let Some(t) = p.front().filter(|_| p.url.starts_with("http")) {
+            let mut all = self.tabs.lock().unwrap();
+            all.retain(|k| k.0 != *t);
+            all.push((t.clone(), p.url.clone()));
+            let over = all.len().saturating_sub(60);
+            all.drain(..over);
+        }
+    }
+
+    /// Whether the page in front in the user's browser is of this site.
+    async fn shown_is(&self, host: &str) -> bool {
+        let Ok(a) = self.reader() else { return false };
+        a.page(&self.windows().await).await.is_some_and(|p| site(&p.url) == host.trim_start_matches("www."))
+    }
+
+    /// The tabs that `url` was last seen in, the latest first: the very page, or anything of its site if only that is asked for.
+    fn been(&self, url: &str) -> Vec<a11y::Ref> {
+        self.tabs.lock().unwrap().iter().rev().filter(|t| again(url, &t.1)).map(|t| t.0.clone()).collect()
+    }
+
     fn point_at_bar(&self, a: &a11y::Desktop) {
         if let Some((_, b)) = a.bar() {
             self.cursor(b[0] + 60.0_f64.min(b[2] / 2.0), b[1] + b[3] / 2.0, "click");
@@ -243,7 +301,7 @@ impl App {
     }
 
     /// Brings a window to the front and waits until it is there.
-    async fn in_front(&self, w: Option<u64>) -> Result<()> {
+    pub(super) async fn in_front(&self, w: Option<u64>) -> Result<()> {
         let (Some(w), Some(d)) = (w, &self.desk) else { return Ok(()) };
         d.focus_window(w).await?;
         for _ in 0..60 {
@@ -400,6 +458,18 @@ fn best(tabs: &[(a11y::Ref, String)], which: &str) -> Option<(a11y::Ref, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_that_is_open_is_gone_on_with() {
+        let there = "https://jspaint.app/#local:3f2a";
+        assert!(again("https://jspaint.app", there) && again("https://www.jspaint.app/", there), "the site alone");
+        assert!(again("https://shop.example/cart?a=1", "https://shop.example/cart?a=1#top"), "the very page");
+        assert!(!again("https://shop.example/cart", "https://shop.example/help"), "another page of the site");
+        assert!(!again("https://www.youtube.com/", "https://www.youtube.com/watch?v=x"), "one whose front page is known by its name");
+        assert!(!again("https://other.example/", there));
+        assert!(resembles("untitled - Paint", "jspaint.app") && resembles("Play Chess Online - Chess.com", "www.chess.com"));
+        assert!(!resembles("Inbox - Mail", "jspaint.app") && !resembles("How to get an app", "jspaint.app"));
+    }
+
     #[test]
     fn a_site_that_is_open_is_known_by_its_tab() {
         for (title, url) in [

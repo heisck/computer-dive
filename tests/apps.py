@@ -40,6 +40,6 @@ time.sleep(.3); x = r({"do": "click", "on": "Show clipboard", "double": True}); 
 b = window("Second Things"); time.sleep(1.6); c.act({"do": "window", "op": "raise", "on": "Second Things"}); time.sleep(.3); out["Second Things"].clear(); out["First Things"].clear()
 seen = c.ask({"t": "look", "window": "First Things"})[0]["r"]; n = re.search(r'(d\d+) button "Move to Trash"', seen); check("a window behind can be read", n and "behind" in seen.split("\n")[0], seen)
 x = r({"do": "click", "on": n[1] if n else "?"}); front = c.look()["r"].split("\n")[0]
-check("and used without bringing it forward", said("First Things", "trash") and "Second Things" in front and "trash" not in out["Second Things"], (x, front))
+check("and comes to the front to be used", said("First Things", "trash") and "First Things" in front and "trash" not in out["Second Things"], (x, front))
 for p in (a, b): p.terminate()
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

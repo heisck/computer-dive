@@ -35,6 +35,11 @@ if "slow" not in sys.argv:
     x = r({"do": "window", "op": "maximize", "on": "Zebra Notes"}, {"do": "window", "op": "maximize", "on": "Zebra Notes"}); check("maximize works, and a second one says nothing changed", x[0][0] and "nothing" not in x[0][1] and "changed nothing" in x[1][1], x)
     x = r({"do": "window", "op": "raise", "on": "Other Things"}); check("raise", x[0][0] and "Other Things" in front(), x)
     x = r({"do": "open", "on": "Zebra Notes", "new": True}); check("one more window when asked for", x[0][0] and os.path.exists(RAN), (x, front()))
+    # The user goes to another window by themselves while there is work in this one.
+    def by_hand(part): w = next(w for w in windows() if part in w["title"]); subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(w["id"])], capture_output=True)
+    r({"do": "type", "on": "", "text": "first"}); time.sleep(1.3); by_hand("Other Things"); ok = until("Other Things"); out["Other Things"].clear(); t = time.time(); x = r({"do": "type", "on": "", "text": " and on"})
+    check(f"the work goes on in its own window, which comes back to the front ({(time.time() - t) * 1000:.0f} ms)", ok and x[0][0] and "Zebra" in front() and not typed("Other Things", "and on", .5), (x, front(), out["Other Things"]))
+    time.sleep(1.3); n = window("New One"); until("New One"); x = r({"do": "type", "on": "", "text": "for the new"}); check("one that has just been opened is gone on with", typed("New One", "for the new"), (x, out)); n.terminate(); time.sleep(.5); r({"do": "window", "op": "raise", "on": "Other Things"})
     x = r({"do": "open", "on": "Late Riser"}); check("a slow one is waited for", x[0][0] and "Late Riser" in front() and x[0][2] > 4000, (x, front()))
 else:
     t = time.time(); x = go("open('Silent Thing'); type('', 'not for you')"); check("an app that shows no window ends the program, and says what is in front", "FAILED" in x and "Other Things" in x.split("<screen>")[0] and not typed("Other Things", "not for you", .5), (f"{time.time() - t:.0f} s", x))

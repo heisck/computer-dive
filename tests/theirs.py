@@ -14,6 +14,7 @@ def odd(name):
     if name == "dl2": return "<p><button onclick=\"document.title='got the trap'\">Cancel</button></p><p>a</p><p>b</p><p>c</p><p><button onclick=\"document.title='got two'\">Download</button></p>"
     if name == "pinned": return "<style>p{width:200px}</style>" + filler + "<button style='position:fixed;top:40%;left:35%;width:30%;height:20%'>Stays put</button>"
     if name == "smooth": return "<style>html{scroll-behavior:smooth}</style><script>addEventListener('scroll', () => document.title = (window.done || 'at ') + Math.round(scrollY))</script>" + filler + "<p><button onclick=\"document.title = window.done = 'pressed far down '\">Far down</button></p>" + filler
+    if name == "pad": return "<div style='position:fixed;inset:0' onpointerdown='n=0;way=0;last=event' onpointermove='if (event.buttons) for (const e of event.getCoalescedEvents()) n++, way+=Math.hypot(e.x-last.x,e.y-last.y), last=e' onpointerup='document.title=`drew ${n} ${way.toFixed()} pad page`'></div>"
     if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
     if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
     return None
@@ -40,6 +41,12 @@ def go(code):
     t = time.time(); r = c.ask({"t": "go", "code": code}, limit=40)[0]["r"]; go.ms = (time.time() - t) * 1000; return r
 def step(name, code, want, no="FAILED"):
     r = go(code); check(f"{name} ({go.ms:.0f} ms)", want in r and no not in r, r); return r
+def head(): return c.look()["r"].split("\n")[0]
+def title_of(): return next((w["title"] for w in windows() if w["focused"]), "")
+def soon(ok, secs=8):
+    end = time.time() + secs
+    while not ok() and time.time() < end: time.sleep(.1)
+    return ok()
 own = lambda: [w["title"] for w in windows() if "Testing" in w["app"] or "Chromium" in w["app"]]
 step("an address opens in the user's browser, started for it", f"open('{base}/one')", f"in the user's {name}"); check("not in ours", not own(), own())
 r = step("what is there is told, with its address", "log(read(''))", "Little to see"); check("the head says where", f"{base}/one" in c.look()["r"], c.look()["r"][:300])
@@ -56,15 +63,11 @@ step("a tab by its words", "tab('two page')", "two page"); step("closing one by 
 step("no such tab", "tab('nothing like it')", "no tab matches", "\0")
 import socket as so; free = so.socket(); free.bind(('127.0.0.1', 0)); shut = free.getsockname()[1]; free.close()
 r = go(f"open('http://127.0.0.1:{shut}/')"); check("a page that doesn't load is told of", "did not load" in r or "has not come up" in r, r)
+r = go(f"open('{base}/pad', {{new: true}}); tab('said hello'); open('{base}/pad')"); check("a page that is open already is gone on with there, not opened again", "was open already" in r and head().count("pad page") == 2, (r[:400], head()))
+go("drag([[300,500],[360,440],[420,520],[480,440],[600,560]])"); check("a line drawn freehand arrives whole", soon(lambda: "drew " in title_of(), 3) and int(title_of().split()[1]) >= 8 and float(title_of().split()[2]) > 370, title_of()); go("tab('close', 'pad page')")
 r = go(f"open('{base}/ours', {{own: true}})"); check("our own only when asked for", "FAILED" not in r and "ours page" in r and own(), (r, own()))
 r = step("and the user's again without saying so", f"open('{base}/three')", f"in the user's {name}")
 
-def title_of(): return next((w["title"] for w in windows() if w["focused"]), "")
-def soon(ok, secs=8):
-    end = time.time() + secs
-    while not ok() and time.time() < end: time.sleep(.1)
-    return ok()
-def head(): return c.look()["r"].split("\n")[0]
 # What the page calls out stays for the model, also after the core has looked for itself.
 go(f"open('{base}/pay', {{own: true}})"); c.say("click pay now"); time.sleep(2.5); r = c.look()["r"]
 check("a message box is still told after the core's own look", "Card declined" in r, r[-400:])

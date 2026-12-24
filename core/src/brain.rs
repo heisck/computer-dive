@@ -118,6 +118,10 @@ pub struct Brain {
     lookout: tokio::sync::Mutex<Option<Lookout>>,
     hints: Mutex<Vec<String>>,
     hinted: tokio::sync::Notify,
+    /// Counts up whenever the model begins to think and whenever something comes of it.
+    thought: AtomicU64,
+    /// The label says that it is thinking.
+    musing: AtomicBool,
     coaching: AtomicBool,
     pub log: tokio::sync::broadcast::Sender<Value>,
 }
@@ -219,6 +223,8 @@ impl Brain {
             lookout: Default::default(),
             hints: Default::default(),
             hinted: Default::default(),
+            thought: Default::default(),
+            musing: Default::default(),
             coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
         })
@@ -232,7 +238,7 @@ impl Brain {
         // The old one goes first.
         *self.engine.lock().unwrap() = None;
         self.alive.store(false, Ordering::SeqCst);
-        let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system: prompt::system(), token: Some(self.token.clone()), over: self.over.clone() }).await?;
+        let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system: prompt::system(self.app.own), token: Some(self.token.clone()), over: self.over.clone() }).await?;
         *self.engine.lock().unwrap() = Some(engine);
         self.alive.store(true, Ordering::SeqCst);
         let me = self.clone();
@@ -412,8 +418,11 @@ impl Brain {
             self.added.store(false, Ordering::SeqCst);
             self.busy.send_replace(true);
             self.app.show(json!({"t": "state", "mode": "thinking"}));
+            self.thinks();
             self.app.watch_screen();
             let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+            // The model goes by this look, so that is where it works from here on.
+            self.app.works_here().await;
             let this = if ours { String::new() } else { self.app.pointed().await };
             if !this.is_empty() {
                 screen += &format!("\n({this})");
@@ -429,6 +438,7 @@ impl Brain {
                 *self.notes.lock().unwrap() = notes;
                 *self.done.lock().unwrap() = done;
                 let _ = self.log.send(json!({"t": "turn", "ask": text, "reply": "", "acts": [], "ok": false, "halted": true}));
+                self.thought();
                 self.busy.send_replace(false);
                 self.app.show(json!({"t": "state", "mode": "idle"}));
                 return Ok(());
@@ -723,6 +733,7 @@ impl Brain {
                 let e = &m["event"];
                 match e["type"].as_str().unwrap_or_default() {
                     "content_block_start" if e["content_block"]["type"] == "tool_use" => {
+                        self.thought();
                         let b = &e["content_block"];
                         let name = b["name"].as_str().unwrap_or_default();
                         if name.rsplit("__").next() == Some("go") {
@@ -755,6 +766,7 @@ impl Brain {
                             }
                         }
                         "text_delta" => {
+                            self.thought();
                             let mut t = self.turn.lock().unwrap();
                             t.text += e["delta"]["text"].as_str().unwrap_or_default();
                             // A lone `-` means "nothing to say", so wait for the second character.
@@ -774,6 +786,7 @@ impl Brain {
                         }
                     }
                     "message_start" => {
+                        self.thinks();
                         // The answers to everything the last message asked for are in, so what is left of it was cut off.
                         self.runs.lock().unwrap().clear();
                         {
@@ -866,8 +879,34 @@ impl Brain {
         let _ = self.write(Cmd::User(format!("(Your program has ended.{picture})\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
     }
 
+    /// The model has been asked. As long as nothing comes of it, the label under the icon says that it is thinking, and when it takes longer than usual.
+    fn thinks(self: &Arc<Self>) {
+        let n = self.thought.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = self.clone();
+        tokio::spawn(async move {
+            for (wait, words) in [(3500, "thinking…"), (4500, "thinking harder…"), (10_000, "a hard one, still thinking…")] {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                if me.thought.load(Ordering::SeqCst) != n || !me.working() {
+                    return;
+                }
+                me.musing.store(true, Ordering::SeqCst);
+                me.app.show(json!({"t": "goal", "text": words}));
+            }
+        });
+    }
+
+    /// Something has come of it: the label is what the job is after again.
+    fn thought(&self) {
+        self.thought.fetch_add(1, Ordering::SeqCst);
+        if self.musing.swap(false, Ordering::SeqCst) {
+            let label = self.goal.lock().unwrap().as_ref().map(|g| g.label.clone()).unwrap_or_default();
+            self.app.show(json!({"t": "goal", "text": label}));
+        }
+    }
+
     /// The turn is over.
     fn finish(self: &Arc<Self>, m: &Value, halted: bool) {
+        self.thought();
         self.app.unheard.send_replace(false);
         self.app.unwatch();
         self.hints.lock().unwrap().clear();
@@ -1180,7 +1219,7 @@ impl Brain {
             },
             "page" => {
                 if self.app.elsewhere().await {
-                    bail!("page() only works in your own browser, which open(address, {{own: true}}) uses and where nobody is signed in. In this window see, read, click, type, paste, scroll, media and reflex do it");
+                    bail!("there is no page() in this window, which is the user's own. Go on here all the same, where they see it: see, read, click, type, paste, key, scroll, media and reflex do it, and drag([place, place, …]) draws freehand");
                 }
                 self.app.act(&json!({"do": "script", "text": a["code"], "ms": 30_000}), epoch).await?;
                 self.app.returned()
