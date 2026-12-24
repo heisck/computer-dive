@@ -160,6 +160,17 @@ fn others(heard: &str, said: &[String], share: f64) -> String {
     left.join(" ")
 }
 
+/// By how many dB these words rise above what is left of the sound the computer plays, where that can be told. In simulated rooms its own remains came to
+/// 1.2 at most and mostly below 0, a user with the very same voice, four times quieter than it, nearly always to more than 2 (docs/MEASUREMENTS.md).
+fn above(m: &Value) -> Option<f64> {
+    m["over"].as_f64()
+}
+
+/// Whether somebody clearly spoke, and not the computer.
+pub fn plain(m: &Value) -> bool {
+    above(m).is_some_and(|v| v >= 2.5)
+}
+
 /// What was said aloud lately: each word, and when it began.
 #[derive(Default)]
 struct Said {
@@ -381,6 +392,13 @@ impl Speech {
         self.silence();
     }
 
+    /// Quieter for a moment, while the user speaks: they are heard better, and see that they are. If it wasn't for us, it goes on as before.
+    fn soften(&self) {
+        if let Some(to) = &self.part.lock().unwrap().to {
+            let _ = to.send(json!({"t": "soften"}));
+        }
+    }
+
     fn silence(&self) {
         let mut p = self.part.lock().unwrap();
         p.waiting.retain(|v| v["t"] != "speak");
@@ -403,10 +421,17 @@ impl Speech {
             if m["text"] == "" {
                 return Some(m);
             }
-            let left = said.without_us(&m, Instant::now());
+            let mut left = said.without_us(&m, Instant::now());
+            // Misheard, but nobody was speaking. A short "stop" is easily taken for less than it was.
+            if above(&m).is_some_and(|v| v < if ends(&left) { -1.0 } else { 0.0 }) {
+                left.clear();
+            }
             // The first scrap of an echo is easily heard as "wait" or "no", so those count when they are heard twice; "stop" at once.
             let (had, new) = (said.short, ends(&left));
             said.short = new;
+            if self.talking() && !left.is_empty() && plain(&m) {
+                self.soften();
+            }
             if self.talking() && new && (had || m["t"] == "clause" || words(&left).iter().any(|w| w == "stop")) {
                 self.hush();
             }
@@ -588,6 +613,21 @@ mod tests {
         said.late = s(8.0);
         assert!(ours(&mut said, &json!({"t": "partial", "text": "take the thirst", "audio_ms": 900}), t + s(9.5)));
         assert!(!ours(&mut said, &json!({"t": "partial", "text": "open my mail", "audio_ms": 900}), t + s(2.0)));
+    }
+
+    #[test]
+    fn what_rises_above_what_we_play_is_the_users() {
+        let s = Speech { kept: Default::default(), ..Default::default() };
+        s.said.lock().unwrap().add(Instant::now(), "It is raining in Accra now");
+        let heard = |text: &str, over: Value| s.heard(json!({"t": "clause", "text": text, "end_ms": 900, "lag_ms": 100, "over": over})).map(|m| m["text"].as_str().unwrap().to_string());
+        assert_eq!(heard("it is right", json!(-0.6)), None, "ours, misheard");
+        assert_eq!(heard("it is right", json!(5.1)).as_deref(), Some("it is right"));
+        assert_eq!(heard("it is right", Value::Null).as_deref(), Some("it is right"), "nothing plays, or it can't be told: the listener decides");
+        assert_eq!(heard("is raining in Accra", json!(6.0)), None, "our words, at the time we say them");
+        assert_eq!(heard("stop", json!(-0.6)).as_deref(), Some("stop"));
+        assert_eq!(heard("stop", json!(-2.2)), None, "from \"instead\"");
+        assert_eq!(heard("hold on", json!(0.4)).as_deref(), Some("hold on"), "not sure: the listener decides");
+        assert!(plain(&json!({"over": 3.0})) && !plain(&json!({"over": 2.0})) && !plain(&json!({})));
     }
 
     #[test]

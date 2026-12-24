@@ -24,6 +24,19 @@ for then in ("type('', '2024'); key('Return')", "key('ctrl+a'); key('BackSpace')
     for gap in ("", "", "", "wait(400); "):
         go("open('Slow thing'); wait(300)"); r = go(f"click('Hand over'); {gap}{then}"); check(f"it comes up with a press; then {gap}{then}: not there" + ", and it is said why" * bool(gap), theirs() == had and (not gap or "is in front now instead of" in r and "open('Slow thing')" in r), r, theirs())
 r = go("type('', ' meant')"); check("asked for once more, it is meant", fine(r) and theirs() == had + " meant", r, theirs()); had = theirs()
+for gap in ("", "wait(400); ", ""):
+    go("open('Slow thing'); wait(300)"); r = go(f"click('Hand over'); {gap}window('maximize')"); time.sleep(.5); w = title("Notes to self")["w"]
+    check(f"it comes up with a press; then {gap}window('maximize') without a name: not that one", w < 1200, r, w); go("window('left', 'Slow thing'); wait(300)")
+long = "the quick brown fox jumps over the lazy dog " * 4
+for code in (f"for(let i=0;i<60;i++) type('', '{long}'); key('Return')", "for(let i=0;i<60;i++) key('x', 50); key('Return')"):
+    go("open('Slow thing'); wait(300)"); r = meanwhile(code); check(f"the user goes there in the middle of {code[:40]}…: the rest is not for their window, and it is said how far it came", theirs() == had and "FAILED" in r, r[-500:], theirs())
+go("open('Slow thing'); wait(300)"); threading.Thread(target=away).start(); time.sleep(1.2); r = go("window('maximize'); wait(300)"); ws = [title(n)["w"] for n in ("Slow thing", "Notes to self")]
+check("the user is elsewhere: window('maximize') is for the window the work is in", ws[0] > 1200 > ws[1], r, ws); go("window('left', 'Slow thing'); wait(300)")
 go("open('Slow thing'); wait(300)"); meanwhile("click('Think'); click('Carry on')"); time.sleep(.3); subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(title("Slow thing")["id"])], capture_output=True)
 time.sleep(1.2); r = go("type('', 'back')"); check("the user comes back by themselves: it goes on there", fine(r) and "Slowthing" in r and theirs() == had, r, theirs())
+go("open('Slow thing'); wait(300)"); away(); time.sleep(1.5); r = c.say("maximize this window")[-1]; time.sleep(.5); ws = [title(n)["w"] for n in ("Slow thing", "Notes to self")]
+check("the job is over and the user is elsewhere: what they say is for their window", ws[1] > 1200 > ws[0], r.get("did"), ws); go("window('right', 'Notes to self')")
+for gap in ("", "wait(400); ", ""):
+    go("open('Slow thing'); wait(300)"); r = go(f"click('Hand over'); {gap}window('close')"); time.sleep(.5); check(f"it comes up with a press; then {gap}window('close'): it stays open", any("Notes to self" in w["title"] for w in windows()), r)
+    s.kill(); s = start("Slow thing", "slow", f"to={mine}"); title("Slow thing"); time.sleep(1.5)
 q.kill(); s.kill(); c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

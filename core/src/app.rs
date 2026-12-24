@@ -972,11 +972,12 @@ impl App {
         stop.as_mut().enable();
         let work = async {
             self.hold.free().await;
-            if matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "scroll" | "drag" | "hover" | "tab" | "back" | "forward" | "media" | "wait" | "read") {
+            let unnamed = s(a, "do") == "window" && s(a, "on").is_empty();
+            if unnamed || matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "scroll" | "drag" | "hover" | "tab" | "back" | "forward" | "media" | "wait" | "read") {
                 self.back_to_work().await;
             }
             self.went.store(0, Ordering::SeqCst);
-            if matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "drag") {
+            if unnamed || matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "drag" | "back" | "forward") {
                 self.known_front().await?;
             }
             let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
@@ -1055,12 +1056,13 @@ impl App {
     }
 
     /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
-    /// after that is meant for it.
-    async fn known_front(&self) -> Result<()> {
+    /// after that is meant for it. Gives the window in front.
+    async fn known_front(&self) -> Result<u64> {
         let all = self.windows().await;
         let mut b = self.bench.lock().unwrap();
-        let (Some(b), Some(now)) = (b.as_mut(), front(&all)) else { return Ok(()) };
+        let Some(now) = front(&all) else { return Ok(0) };
         let (id, pid) = (now["id"].as_u64().unwrap_or(0), now["pid"].as_u64().unwrap_or(0));
+        let Some(b) = b.as_mut() else { return Ok(id) };
         let was = if self.went_to(now) {
             None
         } else if id == b.id {
@@ -1071,7 +1073,7 @@ impl App {
         } else {
             None
         };
-        let Some(was) = was else { return Ok(()) };
+        let Some(was) = was else { return Ok(id) };
         let now = s(now, "title");
         bail!("\"{now}\" is in front now instead of \"{was}\", by the last step or by the user, so this was not done. To go on in \"{was}\": open('{}') first. If the last step was to lead to \"{now}\", do this again", was.replace('\'', "\\'"))
     }
@@ -1309,7 +1311,8 @@ impl App {
                 }
                 let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
                 let _h = self.hands.lock().await;
-                system::window(d, s(a, "op"), &target).await
+                let front = if target.is_empty() { self.known_front().await? } else { 0 };
+                system::window(d, s(a, "op"), &target, front).await
             }
             "system" if s(a, "op") == "bead" => {
                 let to = if s(a, "to").is_empty() { text } else { s(a, "to") }.to_lowercase();
@@ -2017,7 +2020,7 @@ impl App {
                     if !a.set_number(n, v).await {
                         // Browsers let only the keyboard in.
                         a.focus(n).await;
-                        d.write(text.trim(), false).await?;
+                        self.write(d, text.trim(), false).await?;
                         if !a.comes_to(n, v).await {
                             bail!("\"{field}\" did not take {v}; it is at {}", n.value);
                         }
@@ -2029,7 +2032,7 @@ impl App {
                     a.focus(&parts[0].0).await;
                     for (p, i) in &parts {
                         for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
-                            d.key(&c.to_string()).await?;
+                            self.write(d, &c.to_string(), false).await?;
                         }
                         if !a.comes_to(p, date[*i].into()).await {
                             bail!("\"{}\" did not take {}", p.name, date[*i]);
@@ -2053,13 +2056,14 @@ impl App {
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.
                     if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
-                        d.write(text, n.role == "terminal").await?;
+                        self.write(d, text, n.role == "terminal").await?;
                     }
                 }
             } else {
-                d.write(text, false).await?;
+                self.write(d, text, false).await?;
             }
             if enter {
+                self.known_front().await.map_err(|e| anyhow!("\"{text}\" was typed, but then Enter was not pressed: {e}"))?;
                 d.key("Enter").await?;
             }
             let w = self.windows().await;
@@ -2139,6 +2143,19 @@ impl App {
         Ok(format!("typed into \"{name}\"{}", if enter { " and pressed Enter" } else { "" }))
     }
 
+    /// Types where the keyboard is, as long as it stays there: the user may go to another window at any moment, and the rest is not for that one.
+    async fn write(&self, d: &Desk, text: &str, terminal: bool) -> Result<()> {
+        if !Desk::by_keys(text) {
+            self.known_front().await?;
+            return d.write(text, terminal).await;
+        }
+        for at in (0..text.len()).step_by(4) {
+            self.known_front().await.map_err(|e| if at == 0 { e } else { anyhow!("of \"{text}\" only \"{}\" was typed, then: {e}", &text[..at]) })?;
+            d.write(&text[at..text.len().min(at + 4)], terminal).await?;
+        }
+        Ok(())
+    }
+
     /// Whether `on` is for running text, which may go in while it is still being written. None: not there yet.
     pub async fn takes_prose(&self, on: &str) -> Option<bool> {
         if self.here().await == Place::Desk {
@@ -2161,10 +2178,10 @@ impl App {
             }
         }
         let _h = self.hands.lock().await;
-        if desk {
-            self.known_front().await?;
-        }
-        for _ in 0..times.max(1) {
+        for i in 0..times.max(1) {
+            if desk {
+                self.known_front().await.map_err(|e| if i == 0 { e } else { anyhow!("{chord} was pressed {i} of {times} times, then: {e}") })?;
+            }
             match &self.desk {
                 Some(d) if desk => d.key(chord).await?,
                 d => {

@@ -9,8 +9,9 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 ## voice → core
 | `t` | Fields | Meaning |
 |---|---|---|
-| `partial` | `utt`, `text`, `stable`, `audio_ms`, `behind`? | Live text of the utterance so far. `stable` is the prefix that two readings agree on. It may still change until it has been sent as a clause. |
-| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `cut`?, `whole`?, `behind`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `whole` = everything said in the utterance, only on the `final` one and only when reading it all once more showed that an earlier clause was misheard: it takes the place of all of them. `behind` = said much more quietly than what came within two seconds before it or straight after it: most likely somebody else, a television, another room; never carried out unread, and the model that listens is told, so that it judges whether it was for us. `partial` carries it too. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
+| `partial` | `utt`, `text`, `stable`, `audio_ms`, `behind`?, `over`? | Live text of the utterance so far. `stable` is the prefix that two readings agree on. It may still change until it has been sent as a clause. |
+| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `cut`?, `whole`?, `behind`?, `over`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `whole` = everything said in the utterance, only on the `final` one and only when reading it all once more showed that an earlier clause was misheard: it takes the place of all of them. `behind` = said much more quietly than what came within two seconds before it or straight after it: most likely somebody else, a television, another room; never carried out unread, and the model that listens is told, so that it judges whether it was for us. `partial` carries it too. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
+| | `over` | In both: by how many dB, at its best quarter of a second, the voice rises above what is left of the sound the computer plays. Absent while nothing plays or that can't be told. Under 0 it was that sound; from 2.5 on somebody clearly spoke, whosever voice it is. |
 | `vad` | `speaking` | Speech started or stopped. |
 | `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. Silence (under 0.02) is sent once, as 0. |
 | `clear` | `on` | Whether the user can be told apart from what the speakers play (the echo filter has settled). While `false`, words heard over sound may be the video's. |
@@ -25,7 +26,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 ## core → speak (`voice/dive_speak.py`)
 Answers said aloud. Off unless the user asks for it; the core starts the process when an answer is about to need it, and it ends itself after 5 idle minutes.
 `{"t":"speak","text","start"?,"end"?}` the next piece of an answer as it is written; what may be said of it, and where it is parted, is decided there ·
-`{"t":"hush"}` silence at once, and nothing more of what was given so far ·
+`{"t":"hush"}` silence at once, and nothing more of what was given so far · `{"t":"soften"}` a quarter as loud for 2 s: the user is speaking ·
 `{"t":"voice","name"}` · `{"t":"clone","do":"open"|"record"|"stop"|"play"|"use"|"delete"|"close"}` the panel for the user's own voice.
 
 ## speak → core

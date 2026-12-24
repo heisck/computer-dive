@@ -68,7 +68,8 @@ class Session:
         self.pos = 0                                     # samples fed
         self.ducked = False                              # something is playing aloud
         self.settled = False                             # and it is being taken out of the audio
-        self.near = True                                 # the audio holds more than leftovers of it
+        self.near: bool | None = True                    # the audio holds more than leftovers of it; None: too early to tell
+        self.over: float | None = None                   # by how much more, in dB; None: nothing is playing, or too early to tell
         self.utt = 0
         self._rest = np.zeros(0, np.float32)
         self._preroll: deque = deque(maxlen=int(self.cfg.preroll_s * SR / FRAME) + 1)
@@ -96,6 +97,7 @@ class Session:
         self._asked = 0.0
         self._last_voiced = 0
         self._loud: list[tuple[int, float]] = []         # (where, dB) of each voiced frame
+        self._over: list[tuple[float, float]] = []       # (when, dB) of each frame that sounds like a voice while something plays
         self._nearer: float | None = None                # where somebody much louder began to speak, not yet acted on
         self._further: float | None = None               # where only somebody much quieter went on
         self._pauses: list[tuple[float, float]] = []     # (from, to) in stream seconds, speech on both sides
@@ -143,7 +145,10 @@ class Session:
                 self._level_sent = v
 
         p = self.vad(frame)                              # always: it follows the sound over time
-        if not self.near:
+        if p >= self.cfg.speech_off and self.over is not None:
+            self._over.append((self.pos / SR, self.over))
+        # Nobody answers to the first half second of a sound, and by then it is known; who was speaking already goes on.
+        if not self.near and (self.near is False or not self.active):
             p = 0.0
         wary = self.ducked and not self.settled
         on = self.cfg.speech_on_ducked if wary else self.cfg.speech_on
@@ -202,8 +207,10 @@ class Session:
         if self.pos - self._utt_start < self.cfg.first_decode_s * SR:
             return
         if self._silent_for() >= self.cfg.quiet_s:
-            # in a pause only one decode matters: the first one that has all the speech plus a little quiet
-            if self._covered >= self._last_voiced + self.cfg.quiet_s * SR:
+            # in a pause only one decode matters: the first one that has all the speech plus a little quiet. A short "stop"
+            # may take the model more quiet than that; until it has found a word it is asked again
+            if self._covered >= self._last_voiced + self.cfg.quiet_s * SR \
+                    and (self._commit.all() or self._sent or self.pos - self._req_end < self.cfg.min_new_s * SR):
                 return
         elif self.pos - self._req_end < self.cfg.min_new_s * SR:
             return
@@ -295,10 +302,20 @@ class Session:
             self._front = self._level(), self.pos / SR
         self._spoke = self._last_voiced / SR
 
+    def _beyond(self, start: float, end: float) -> float | None:
+        """How far what sounds like a voice rises, for a quarter of a second, above what is left of what the computer plays.
+        If it hardly does, it was that."""
+        over = [db for at, db in self._over if start <= at <= end]
+        n = min(len(over), 8)
+        return round(max(sum(over[i:i + n]) / n for i in range(len(over) - n + 1)), 1) if n >= 3 else None
+
     def _judged(self, msg: dict, words: list[Word], earlier: list[Word]) -> dict:
         """`msg` with the gate's opinion of `words`, the part of the utterance not yet sent."""
         if self._behind():
             msg["behind"] = True
+        over = self._beyond(earlier[-1].end if earlier else self._first / SR, words[-1].end + 0.4) if words else None
+        if over is not None:
+            msg["over"] = over
         verdict = self._judge(words, earlier, sure=True)
         if verdict:
             msg["gate"] = verdict

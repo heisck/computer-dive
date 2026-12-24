@@ -290,11 +290,11 @@ pub async fn set(desk: Option<&Desk>, what: &str, to: &str) -> Result<String> {
 }
 
 /// Places the window called `on` (app or title; empty = the one in use).
-pub async fn window(d: &Desk, op: &str, on: &str) -> Result<String> {
+pub async fn window(d: &Desk, op: &str, on: &str, front: u64) -> Result<String> {
     let all = d.windows().await.unwrap_or_default();
     let label = |w: &Value| format!("{} {}", w["app"].as_str().unwrap_or_default(), w["title"].as_str().unwrap_or_default());
     let w = if on.is_empty() {
-        all.iter().find(|w| w["focused"] == true)
+        all.iter().find(|w| if front > 0 { w["id"] == front } else { w["focused"] == true })
     } else {
         let q = matching::norm(on);
         let q = q.trim_end_matches(" window").trim_start_matches("the ");

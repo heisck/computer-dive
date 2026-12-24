@@ -87,6 +87,8 @@ struct Speech {
     ruled: bool,
     /// Said much more quietly than what was around it: perhaps a television, or perhaps they lowered their voice.
     behind: bool,
+    /// Heard far above what the computer plays: neither that nor our own voice.
+    plain: bool,
     /// Pieces of it that were done at once, without the model.
     did: Vec<String>,
 }
@@ -396,7 +398,7 @@ impl Hub {
                 self.said(utt, &text, whole, true);
                 let better = m["whole"].as_str().filter(|w| !w.trim().is_empty()).map(str::to_string);
                 self.about(utt, |s| {
-                    (s.cut, s.sent, s.behind) = (s.cut || m["cut"] == true, Some(Instant::now()), m["behind"] == true);
+                    (s.cut, s.sent, s.behind, s.plain) = (s.cut || m["cut"] == true, Some(Instant::now()), m["behind"] == true, crate::speech::plain(&m));
                     if let Some(w) = &better {
                         s.text = w.clone();
                     }
@@ -418,7 +420,7 @@ impl Hub {
                 let h = self.clone();
                 let utt = m["utt"].as_u64().unwrap_or(0) + 1;
                 self.said(utt, &text, false, false);
-                self.about(utt, |s| s.behind = m["behind"] == true);
+                self.about(utt, |s| (s.behind, s.plain) = (m["behind"] == true, crate::speech::plain(&m)));
                 self.app.expect_work(self.brain.busy.subscribe());
                 tokio::spawn(async move { tokio::join!(h.listen(utt, &text, true), h.predict(text.clone())) });
             }
@@ -577,7 +579,7 @@ impl Hub {
         let now = Instant::now();
         let mut s = match all.iter().position(|s| s.utt == utt) {
             Some(i) => all.remove(i),
-            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![], ruled: false, behind: false, did: vec![] },
+            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![], ruled: false, behind: false, plain: false, did: vec![] },
         };
         // A clause is only a part of its sentence; half-heard words come with all that was said before them.
         if !clause || text.len() > s.text.len() {
@@ -789,9 +791,10 @@ impl Hub {
         } else {
             quick.unwrap_or_else(|| self.brain.doing())
         };
-        if self.app.speech.maybe(text) {
+        let plain = self.about(utt, |s| s.plain) == Some(true);
+        if !plain && self.app.speech.maybe(text) {
             doing += " (Its last answer is being read out aloud; these words may be that, misheard, and then they are room.)";
-        } else if self.mixed() {
+        } else if !plain && self.mixed() {
             doing += " (Sound is playing on the computer; these words may come from it.)";
         }
         let behind = self.about(utt, |s| s.behind) == Some(true);
@@ -944,7 +947,7 @@ impl Hub {
             v = h.await.ok().flatten();
         }
         if s.utt > 0 && v.is_none() {
-            let sure = self.rule().is_empty() && self.about(s.utt, |x| x.behind) != Some(true) && known != Some(Heard::Room) && !self.mixed() && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
+            let sure = self.rule().is_empty() && self.about(s.utt, |x| x.behind) != Some(true) && known != Some(Heard::Room) && (!self.mixed() || self.about(s.utt, |x| x.plain) == Some(true)) && matches!(self.read(&s.text), Say::Do { actions, .. } if mild(&actions));
             if !sure {
                 v = self.listen(s.id, &all, false).await;
             }
@@ -1092,6 +1095,10 @@ impl Hub {
             },
         };
         self.app.show(json!({"t": "state", "mode": "acting"}));
+        // "Maximize it" means the window they are in, not the one an earlier job was in.
+        if !self.brain.working() {
+            self.app.works_here().await;
+        }
         let page = self.app.page();
         let (mut did, mut first) = (vec![], None);
         for a in &actions {

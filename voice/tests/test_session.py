@@ -334,3 +334,10 @@ def test_the_context_shrinks_on_a_slow_machine_and_comes_back():
     for _ in range(9):
         session._timed(0.2, 5.0)
     assert session._context == session.cfg.left_context_s
+
+
+def test_tells_how_far_the_voice_rises_above_what_the_computer_plays():
+    s = Session(None, None, None, None)
+    s._over = [(i * .032, 6.0 if 20 <= i < 40 else -2.0) for i in range(60)]
+    assert s._beyond(0, 2) == 6.0 and s._beyond(1.4, 2) == -2.0, "a word beside ours is still theirs"
+    assert s._beyond(3, 4) is None, "nothing plays"

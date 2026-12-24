@@ -1,4 +1,5 @@
-"""Dive talks aloud beside its open microphone: does it hear itself, and does it hear the user over itself? own_voice.py [ai]
+"""Dive talks aloud beside its open microphone: does it hear itself, and does it hear the user over itself? own_voice.py [ai] [same] [headphones]
+`same`: the user has the very voice Dive speaks with, as after cloning theirs. `headphones`: the microphone hears nothing of Dive.
 Everything is real but the room: the silent output of headless.sh is carried to a private microphone, 40 ms late, and the user is
 another voice said there. With the listening model and the speaking one. The listener that judges whom words are for is an AI: `own_voice.py ai`
 uses your subscription (a dozen short questions). Without it every strange word is a request, so on a busy computer scraps of echo fail the first part."""
@@ -15,9 +16,9 @@ def until(what, s=5):
 sh = lambda *a: subprocess.run(a, check=True, capture_output=True, text=True).stdout
 user = {}
 for n, words in {"other": "No, not that one. Open the second page instead.", "stop": "Stop.", "wait": "Hold on, what was the last thing you said?", "train": "Can I take a train there on Friday?"}.items():
-    user[n] = f"{run}/{n}.wav"; sh(PY, str(REPO / "voice/dive_speak.py"), "--wav", user[n], "--voice", "oscar", words)
+    user[n] = f"{run}/{n}.wav"; sh(PY, str(REPO / "voice/dive_speak.py"), "--wav", user[n], "--voice", "amelia" if "same" in sys.argv else "oscar", words)
 sh("pactl", "load-module", "module-null-sink", "sink_name=room"); sh("pactl", "set-default-source", "room.monitor")
-sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true")
+if "headphones" not in sys.argv: sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true")
 c = Core(*([] if "ai" in sys.argv else ["--no-model"]), "--no-ui", env={"DIVE_HOME": os.environ.get("DIVE_HOME") or str(REPO)})
 log = until(lambda: glob.glob(os.environ["XDG_STATE_HOME"] + "/computer-dive/sessions/*.jsonl"))[0]
 def heard(since=0): return [m["what"] for m in map(json.loads, open(log).read().splitlines()[since:]) if m["from"] == "voice"]

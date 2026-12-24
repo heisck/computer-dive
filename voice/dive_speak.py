@@ -32,6 +32,7 @@ from dive_link import SocketLink                       # noqa: E402
 from speak_text import Pieces                          # noqa: E402
 
 IDLE = 300.0                                           # seconds without a word, and then it ends
+SOFT, SOFT_FOR = 0.25, 2.0         # so loud while the user speaks, for so long after the last sign of it
 BLOCK = 0.02
 MINE = "mine"
 READ = "The sky was clear this morning, so I walked along the river and thought about the days ahead."
@@ -56,6 +57,7 @@ class Player:
         self.rate, self.begun, self.silent = rate, begun, silent
         self._parts: queue.Queue = queue.Queue()
         self._turn = 0
+        self._loud, self._soft = 1.0, 0.0              # how loud it is now, and until when it is to be quieter
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
@@ -69,6 +71,18 @@ class Player:
     def add(self, turn: int, audio: np.ndarray | None, words=(), start: bool = False):
         """`start` begins a piece, whose words come with their seconds from there; no audio ends the answer."""
         self._parts.put((turn, audio, words, start))
+
+    def soften(self):
+        self._soft = time.monotonic() + SOFT_FOR
+
+    def _paced(self, raw: bytes) -> bytes:
+        """As loud as it is to be now; it gets there within the block, without a click."""
+        to = SOFT if time.monotonic() < self._soft else min(1.0, self._loud + 0.05)
+        was, self._loud = self._loud, to
+        if was == to == 1.0:
+            return raw
+        a = np.frombuffer(raw, "<i2")
+        return (a * np.linspace(was, to, len(a))).astype("<i2").tobytes()
 
     def stop(self) -> int:
         """Silence, now. Gives the number under which something new may be said."""
@@ -132,7 +146,7 @@ class Player:
                     ahead = due - time.monotonic()
                     if ahead > 0.1:
                         time.sleep(ahead - 0.1)
-                    if not self._write(turn, raw[i:i + n]):
+                    if not self._write(turn, self._paced(raw[i:i + n])):
                         break
                     due = max(due, time.monotonic()) + len(raw[i:i + n]) / 2 / self.rate
             except OSError as exc:
@@ -389,6 +403,8 @@ class Speaker:
             self.speak(str(m.get("text") or ""), m.get("start") is True, m.get("end") is True)
         elif t == "hush":
             self.hush()
+        elif t == "soften":
+            self.player.soften()
         elif t == "voice":
             self.voice = str(m.get("name") or "")
         elif t == "clone":

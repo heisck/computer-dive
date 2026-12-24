@@ -363,9 +363,14 @@ impl Desk {
         self.flush().await
     }
 
+    /// Whether the keyboard has all of `text` and it is short enough for it.
+    pub fn by_keys(text: &str) -> bool {
+        text.is_ascii() && text.len() < 200
+    }
+
     /// Types `text`, or pastes it when it is long or has what the keyboard doesn't; the clipboard is put back after.
     pub async fn write(&self, text: &str, terminal: bool) -> Result<()> {
-        if text.is_ascii() && text.len() < 200 {
+        if Self::by_keys(text) {
             return self.type_text(text).await;
         }
         let c = self.clipboard().await.context("this app only takes keyboard characters, and the clipboard is not to be had")?;

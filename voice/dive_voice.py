@@ -71,6 +71,7 @@ class Speakers:
     """What the computer is playing, sample for sample next to the microphone. Recorded only while something plays:
     a running recording would keep the sound card awake."""
     LINGER = 60.0                                      # a paused video usually goes on, and then the room is known
+    WAIT = 0.15
     MOST = SR * 2 * 5                                  # bytes kept for a microphone that has stopped being read
 
     def __init__(self):
@@ -80,7 +81,9 @@ class Speakers:
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self._buf = bytearray()
-        self._owed = 0                                 # bytes already stood in for by silence
+        self._owed = 0                                 # bytes already stood in for by silence, or to be left out
+        self._lead = 0                                 # so many more bytes the microphone was found to be ahead
+        self._came = True                              # what was waited for has come
         self._live = False
         self._retry = 0.0
 
@@ -99,17 +102,29 @@ class Speakers:
                 if self._proc is not proc:
                     break
                 if not self._live:
-                    self._buf.clear()
-                    self._owed, self._live, self.fresh = 0, True, True
+                    self._buf[:] = bytes(max(0, -self._lead))
+                    self._owed, self._live, self.fresh = max(0, self._lead), True, True
                 skip = min(self._owed, len(raw))
                 self._owed -= skip
                 self._buf += raw[skip:]
                 if len(self._buf) > self.MOST:         # it would never line up again: start over, and keep it bounded
+                    print("dive-voice: the microphone is read over 5 s late; the echo filter starts anew", file=sys.stderr, flush=True)
                     self._buf.clear()
                     self._owed, self.fresh = 0, True
         proc.wait()
         if self._proc is proc:
             self._proc, self._live = None, False
+
+    def shift(self, n: int):
+        """From here on everything comes `n` samples earlier, or later if that is less than 0."""
+        with self._lock:
+            self._lead += n * 2
+            if n < 0:
+                self._buf[:0] = bytes(-n * 2)
+            else:
+                gone = min(n * 2, len(self._buf))
+                del self._buf[:gone]
+                self._owed += n * 2 - gone
 
     def take(self, n: int) -> np.ndarray | None:
         """The next `n` samples, or None when nothing is being recorded."""
@@ -125,9 +140,14 @@ class Speakers:
                     print(f"dive-voice: {exc}; a playing video will drown you out", file=sys.stderr)
         elif self._proc:
             self.stop()
+        # The microphone may be the quicker one of the two; it waits, but not for one that brings nothing.
+        end = now + self.WAIT
+        while self._live and len(self._buf) < n * 2 and self._came and time.monotonic() < end:
+            time.sleep(0.004)
         with self._lock:
             if not self._live:
                 return None
+            self._came = len(self._buf) >= n * 2
             raw = bytes(self._buf[:n * 2])
             del self._buf[:n * 2]
             self._owed += n * 2 - len(raw)
@@ -136,7 +156,7 @@ class Speakers:
 
 class Mic:
     """Feeds ('audio', block, wall_time) into `events`, without what the computer itself is playing, and ('ears', ...)
-    when what can be told from it changes. Off means the recorder process is gone, not just ignored."""
+    before it when what can be told of it has changed. Off means the recorder process is gone, not just ignored."""
     RETRY = 2.0
 
     def __init__(self, events: queue.Queue):
@@ -145,7 +165,7 @@ class Mic:
         self.on.set()
         self.speakers = Speakers()
         self.echo = Echo()
-        self._told = (True, False)
+        self._told = (True, False, None)
         self._proc: subprocess.Popen | None = None
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -169,10 +189,14 @@ class Mic:
                 self.speakers.fresh = False
                 self.echo.restart()
             block = self.echo.clean(block, played)
-        ears = (self.echo.near, self.echo.settled) if played is not None else (True, False)
+            if self.echo.shift:
+                print(f"dive-voice: what is played and what is heard were {self.echo.shift / SR * 1000:.0f} ms from where they belong", file=sys.stderr, flush=True)
+                self.speakers.shift(self.echo.shift)
+                self.echo.restart()
+        ears = (self.echo.near, self.echo.settled, self.echo.over) if played is not None else (True, False, None)
         if ears != self._told:
             self._told = ears
-            self.events.put(("ears", *ears))
+            self.events.put(("ears", ears, None))
         return block
 
     def _run(self):
@@ -326,9 +350,9 @@ class Engine:
                         if session.near and (session.settled or not session.ducked):
                             link.send({"t": "sound", "sound": sound})
                 elif kind == "ears":
-                    if b != session.settled:           # the core trusts words heard over a video only then
-                        link.send({"t": "clear", "on": b})
-                    session.near, session.settled = a, b
+                    if a[1] != session.settled:        # the core trusts words heard over a video only then
+                        link.send({"t": "clear", "on": a[1]})
+                    session.near, session.settled, session.over = a
                 elif kind == "result":
                     session.on_result(a, b)
                 elif kind == "error":
