@@ -108,6 +108,8 @@ pub struct App {
     pub hold: Hold,
     /// The window the work is in, with those there were when it was last seen in front.
     bench: Mutex<Option<Bench>>,
+    /// The window that the action going on went to by itself, whatever was in front.
+    went: AtomicU64,
     /// Tabs of the user's browser that have been in front, and what they showed.
     tabs: Mutex<Vec<(a11y::Ref, String)>>,
     me: Weak<App>,
@@ -122,8 +124,9 @@ struct Bench {
     at: Instant,
     /// The user went to another window during an action that couldn't have brought it up.
     gone: bool,
-    /// It came to the front with an action that wasn't meant to go to another window. That may have been its doing, or the user's.
-    odd: bool,
+    /// The window the work was in before, if this one came to the front with an action that wasn't meant to go to another. That may have been its doing, or
+    /// the user's.
+    odd: Option<(u64, String)>,
 }
 
 /// Whether this can't bring another program's window to the front: what presses nothing but keys that write or move about, and what only moves the pointer.
@@ -367,6 +370,7 @@ impl App {
             areas: Default::default(),
             hold: Default::default(),
             bench: Default::default(),
+            went: AtomicU64::new(0),
             tabs: Default::default(),
             browser: Default::default(),
             desk,
@@ -971,6 +975,14 @@ impl App {
             if matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "scroll" | "drag" | "hover" | "tab" | "back" | "forward" | "media" | "wait" | "read") {
                 self.back_to_work().await;
             }
+            self.went.store(0, Ordering::SeqCst);
+            if matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "drag") {
+                self.known_front().await?;
+            }
+            let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
+            if let Some(p) = at {
+                self.went.store(self.window_at(p).await, Ordering::SeqCst);
+            }
             let r = self.act_inner(a).await;
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
@@ -997,6 +1009,7 @@ impl App {
     /// Brings a window to the front, with the pointer on its title, so that it is seen who did it.
     async fn raise(&self, id: u64) -> Result<bool> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        self.went.store(id, Ordering::SeqCst);
         let r = d.focus_window(id).await?;
         if let Some(w) = self.windows().await.iter().find(|w| w["id"] == id) {
             let n = |k: &str| w[k].as_f64().unwrap_or(0.0);
@@ -1019,9 +1032,48 @@ impl App {
         if let Some(w) = front(&all) {
             let mut b = self.bench.lock().unwrap();
             let other = b.as_ref().is_some_and(|b| w["pid"].as_u64() != Some(b.pid) && w["id"].as_u64().is_some_and(|id| b.all.contains(&id)));
-            let odd = !meant && (other || b.as_ref().is_some_and(|b| b.odd && w["id"].as_u64() == Some(b.id)));
+            let odd = match b.as_ref() {
+                Some(b) if !meant && !self.went_to(w) && (other || w["id"].as_u64() == Some(b.id)) => b.odd.clone().or_else(|| other.then(|| (b.id, b.title.clone()))),
+                _ => None,
+            };
             *b = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
+    }
+
+    fn went_to(&self, w: &Value) -> bool {
+        w["id"].as_u64().is_some_and(|id| id != 0 && id == self.went.load(Ordering::SeqCst))
+    }
+
+    /// The uppermost window at a place on the screen, 0 if there is none.
+    async fn window_at(&self, (x, y): (f64, f64)) -> u64 {
+        let n = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0);
+        let all = self.windows().await;
+        let here = front(&all).map(|w| &w["workspace"]);
+        let shown = |w: &&Value| w["minimized"] != true && here.is_none_or(|h| w["workspace"] == *h || w["workspace"] == -1);
+        let there = |w: &&Value| (0.0..n(w, "w")).contains(&(x - n(w, "x"))) && (0.0..n(w, "h")).contains(&(y - n(w, "y")));
+        all.iter().filter(shown).filter(there).max_by_key(|w| w["z"].as_i64()).and_then(|w| w["id"].as_u64()).unwrap_or(0)
+    }
+
+    /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
+    /// after that is meant for it.
+    async fn known_front(&self) -> Result<()> {
+        let all = self.windows().await;
+        let mut b = self.bench.lock().unwrap();
+        let (Some(b), Some(now)) = (b.as_mut(), front(&all)) else { return Ok(()) };
+        let (id, pid) = (now["id"].as_u64().unwrap_or(0), now["pid"].as_u64().unwrap_or(0));
+        let was = if self.went_to(now) {
+            None
+        } else if id == b.id {
+            b.odd.take().map(|o| o.1)
+        } else if pid != b.pid && b.all.contains(&id) {
+            (b.id, b.pid) = (id, pid);
+            Some(std::mem::replace(&mut b.title, s(now, "title").into()))
+        } else {
+            None
+        };
+        let Some(was) = was else { return Ok(()) };
+        let now = s(now, "title");
+        bail!("\"{now}\" is in front now instead of \"{was}\", by the last step or by the user, so this was not done. To go on in \"{was}\": open('{}') first. If the last step was to lead to \"{now}\", do this again", was.replace('\'', "\\'"))
     }
 
     /// Whether another program's window that was there before is in front now. After an action that `stays`, that was the user.
@@ -1029,7 +1081,7 @@ impl App {
         let all = self.windows().await;
         let mut b = self.bench.lock().unwrap();
         let (Some(b), Some(now)) = (b.as_mut(), front(&all)) else { return false };
-        let gone = now["pid"].as_u64() != Some(b.pid) && now["id"].as_u64().is_some_and(|id| b.all.contains(&id));
+        let gone = !self.went_to(now) && now["pid"].as_u64() != Some(b.pid) && now["id"].as_u64().is_some_and(|id| b.all.contains(&id));
         b.gone |= gone;
         gone
     }
@@ -1048,7 +1100,11 @@ impl App {
     pub async fn back_to_work(&self) {
         let Some(d) = &self.desk else { return };
         let all = self.windows().await;
-        let work = self.bench.lock().unwrap().as_ref().map(|b| b.id);
+        let (work, before) = self.bench.lock().unwrap().as_ref().map(|b| (b.id, b.odd.as_ref().map(|o| o.0))).unzip();
+        // The user is back where the work was before they went elsewhere.
+        if let Some(before) = before.flatten() && front(&all).is_some_and(|w| w["id"].as_u64() == Some(before)) {
+            return self.works_here().await;
+        }
         if work.is_none() || front(&all).is_some_and(|w| w["id"].as_u64() == work) {
             return;
         }
@@ -1953,6 +2009,10 @@ impl App {
             let _h = self.hands.lock().await;
             if let Some(n) = &n {
                 self.bring(n).await;
+            }
+            // It may have come up while the field was looked for.
+            self.known_front().await?;
+            if let Some(n) = &n {
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
                         // Browsers let only the keyboard in.
@@ -2005,10 +2065,7 @@ impl App {
             let w = self.windows().await;
             let whose = front(&w).map(|f| format!(" in {}", s(f, "app"))).unwrap_or_default();
             let into = if field.is_empty() { "typed where the keyboard was".into() } else { format!("typed into \"{field}\"") };
-            // Emptying a field to be rid of a stray word would take what the user has written there along.
-            let odd = on.is_empty() && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.odd);
-            let astray = if odd { ". The window before was another one: if this wasn't meant for here, take back just that with key('ctrl+z'), and leave the rest of what is there alone" } else { "" };
-            return Ok(format!("{into}{whose}{}{astray}", if enter { " and pressed Enter" } else { "" }));
+            return Ok(format!("{into}{whose}{}", if enter { " and pressed Enter" } else { "" }));
         }
         let b = self.browser().await?;
         b.ready(Duration::from_millis(wait)).await;
@@ -2104,6 +2161,9 @@ impl App {
             }
         }
         let _h = self.hands.lock().await;
+        if desk {
+            self.known_front().await?;
+        }
         for _ in 0..times.max(1) {
             match &self.desk {
                 Some(d) if desk => d.key(chord).await?,

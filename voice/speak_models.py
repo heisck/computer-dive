@@ -28,8 +28,8 @@ FILES = {                                              # name: (bytes, sha256)
     "LICENSE": (None, None),
     "THIRD_PARTY_NOTICES.md": (None, None),
 }
-# Neuphonic's page wants an account that has agreed to the licence.
-FROM = "https://huggingface.co/neuphonic/neutts-mini-1/resolve/0d00c58515ae2063ef41a9781a64005a0bab6ed0/"
+# Unchanged copies of Neuphonic's files, whose own page (neuphonic/neutts-mini-1) asks for an account.
+FROM = "https://huggingface.co/heisck/computer-dive-voice/resolve/c266a4b3d7f7b0632a2710dbe20338729a27cc32/"
 
 
 def folder() -> Path:
@@ -45,11 +45,6 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
     """Gets what isn't there yet. A broken-off download goes on where it was."""
     to, base = to or folder(), base or os.environ.get("DIVE_SPEAK_FROM") or FROM
     to.mkdir(parents=True, exist_ok=True)
-    headers = {}
-    if base.startswith("https://huggingface.co/"):
-        from huggingface_hub import get_token
-        if token := get_token():
-            headers["Authorization"] = f"Bearer {token}"
     for name, (size, digest) in FILES.items():
         at, part = to / name, to / f"{name}.part"
         if at.exists():
@@ -58,16 +53,12 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
         if size is None or have >= size:               # nothing to go on from
             part.unlink(missing_ok=True)
             have = 0
-        ask = urllib.request.Request(base + name, headers={**headers, **({"Range": f"bytes={have}-"} if have else {})})
-        # The token is for this address only, not for the one it forwards to.
-        opener = urllib.request.build_opener(_Forward)
+        ask = urllib.request.Request(base + name, headers={"Range": f"bytes={have}-"} if have else {})
         try:
-            with opener.open(ask, timeout=30) as r, open(part, "ab" if r.status == 206 else "wb") as f:
+            with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if r.status == 206 else "wb") as f:
                 while block := r.read(1 << 18):
                     f.write(block)
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                sys.exit("The voice is had from https://huggingface.co/neuphonic/neutts-mini-1: agree to its licence there, run `hf auth login`, then this again.")
             sys.exit(f"{name}: {urllib.parse.urlsplit(base).hostname} answered {exc.code} {exc.reason}")
         except (OSError, http.client.HTTPException) as exc:
             sys.exit(f"The connection broke at {name} ({exc}). Run this again, it goes on from there.")
@@ -75,14 +66,6 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
             part.unlink()
             sys.exit(f"{name} came damaged; run this again")
         part.replace(at)
-
-
-class _Forward(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new and new.host != req.host:
-            new.remove_header("Authorization")
-        return new
 
 
 class NeuTTS:

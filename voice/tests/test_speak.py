@@ -254,6 +254,6 @@ def test_fetching_goes_on_where_it_broke_off_and_takes_nothing_damaged(tmp_path,
     with pytest.raises(SystemExit, match="damaged"):
         speak_models.fetch(tmp_path, base)
     assert not list(tmp_path.iterdir())
-    with pytest.raises(SystemExit, match="licence"):
+    with pytest.raises(SystemExit, match="answered 403"):
         speak_models.fetch(tmp_path, base + "shut/")
     server.shutdown()

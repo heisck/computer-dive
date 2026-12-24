@@ -48,8 +48,9 @@ machine compiles the runtime for about a minute), and again after each reconnect
 
 `dive_speak.py` is a process of its own, which the core starts when an answer is to be said aloud. NeuTTS Mini 1 by Neuphonic makes the sound
 (`speak_models.py`; 128 MB in `stt/speak`, [measured](../docs/MEASUREMENTS.md)). Its licence, the NeuTTS Open License 1.1, lets everyone use it and pass it
-on with the licence text, except companies with a million dollars of yearly revenue or more in their business. Neuphonic hands the files only to a Hugging Face
-account that agreed to it; `DIVE_SPEAK_FROM` names another address that has them. Its usage reports are switched off.
+on with the licence text, except companies with a million dollars of yearly revenue or more in their business. They come from
+[a copy of Neuphonic's files](https://huggingface.co/heisck/computer-dive-voice) that needs no account; `DIVE_SPEAK_FROM` names another address that has them. Its
+usage reports are switched off.
 
 ```sh
 stt/.venv/bin/python voice/dive_speak.py --fetch                        # gets the model
