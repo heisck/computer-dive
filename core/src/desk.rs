@@ -36,6 +36,8 @@ pub struct Desk {
     held: AtomicBool,
     /// Where something was last pointed at on purpose: the wheel is for what is there.
     pub aim: Mutex<Option<(f64, f64)>>,
+    /// Our last click, and where.
+    tapped: Mutex<Option<(Instant, (f64, f64))>>,
     /// While the user has the mouse themselves.
     pub hold: Hold,
     /// When we last pressed a key that GNOME may not have come to yet.
@@ -149,7 +151,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -307,7 +309,21 @@ impl Desk {
         }
     }
 
+    /// Lets the double-click time go by if our last click was here, so that the next one doesn't select a word or a line.
+    pub async fn apart(&self, x: f64, y: f64) {
+        let last = *self.tapped.lock().unwrap();
+        if let Some((t, at)) = last && (at.0 - x).hypot(at.1 - y) < 10.0 {
+            tokio::time::sleep(Duration::from_millis(450).saturating_sub(t.elapsed())).await;
+        }
+    }
+
     pub async fn click(&self, x: f64, y: f64, button: &str, count: u32) -> Result<()> {
+        let r = self.click_now(x, y, button, count).await;
+        *self.tapped.lock().unwrap() = Some((Instant::now(), (x, y)));
+        r
+    }
+
+    async fn click_now(&self, x: f64, y: f64, button: &str, count: u32) -> Result<()> {
         let s = self.size();
         let at = (x.clamp(0.0, s.0 as f64 - 1.0), y.clamp(0.0, s.1 as f64 - 1.0));
         *self.aim.lock().unwrap() = None;

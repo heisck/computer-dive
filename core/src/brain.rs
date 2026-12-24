@@ -504,9 +504,13 @@ impl Brain {
             };
             let ((mut screen, this), small) = tokio::join!(look, sketch);
             seen = small;
-            // A page that was still loading has changed since, and where the text says little it takes a sharp one.
-            if seen.is_some() && (t0.elapsed().as_millis() > 400 || self.app.blind.load(Ordering::Relaxed) || self.app.pictorial.load(Ordering::Relaxed)) {
-                seen = self.app.screenshot(None).await.ok().or(seen);
+            // Where the text says little it takes a sharp one. After a slow look the page may have changed since, which a small one shows as well.
+            if seen.is_some() {
+                if self.app.blind.load(Ordering::Relaxed) || self.app.pictorial.load(Ordering::Relaxed) {
+                    seen = self.app.screenshot(None).await.ok().or(seen);
+                } else if t0.elapsed().as_millis() > 400 {
+                    seen = self.app.sketch().await.ok().or(seen);
+                }
             }
             if !this.is_empty() {
                 screen += &format!("\n({this})");

@@ -1423,14 +1423,15 @@ impl App {
                 if text.is_empty() {
                     bail!("nothing to paste: give `text`, or let a script before it return some");
                 }
-                if !target.is_empty() {
-                    self.click(&target, "left", 1, wait, None).await?;
-                }
-                if self.here().await == Place::Desk {
-                    return self.type_in("", text, false, false, wait).await;
+                // A field that has the keyboard isn't clicked: that would move its caret, and twice in one place selects.
+                if self.here().await == Place::Desk || target.starts_with('d') && target[1..].parse::<u32>().is_ok() {
+                    return self.type_in(&target, text, false, false, wait).await.map(|r| r.replacen("typed", "pasted", 1));
                 }
                 let b = self.browser().await?;
                 b.ready(Duration::from_millis(wait)).await;
+                if !target.is_empty() && !(self.point(&target).is_none() && b.eval(&format!("__dive.holds({})", json!(target))).await.is_ok_and(|v| v == true)) {
+                    self.click(&target, "left", 1, wait, None).await?;
+                }
                 if target.is_empty()
                     && let Some(p) = b.eval("__dive.canvas()").await?.as_array()
                 {
@@ -2020,7 +2021,10 @@ impl App {
 
     async fn type_in(&self, on: &str, text: &str, enter: bool, clear: bool, wait: u64) -> Result<String> {
         // At a place: what is there gets the keyboard first, as for anybody else.
-        let on = if self.point(on).is_some() {
+        let on = if let Some((x, y)) = self.point(on) {
+            if let Some(d) = &self.desk {
+                d.apart(x, y).await;
+            }
             self.click(on, "left", 1, wait, None).await?;
             ""
         } else {

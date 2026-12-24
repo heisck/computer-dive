@@ -413,6 +413,7 @@
     if (rich && html && document.execCommand("insertHTML", false, text)) return "taken";
     return rich || /^(textarea|input)$/.test(el.localName) ? "insert" : "nowhere";
   };
+  const holds = (on) => { const el = (find(on, { field: true }) ?? find(on))?.el; return !!el && el === deepActive(); };
   const prose = (on) => { const el = find(on, { field: true })?.el || find(on)?.el; return el ? (el.localName === "textarea" || el.isContentEditable) && !value(el).trim() : null; };
   const scroll = (by, to, on) => {
     if (to != null) { if (/^(top|start)$/i.test(to)) scrollTo({ top: 0 }); else if (/^(bottom|end)$/i.test(to)) scrollTo({ top: 1e9 }); else { const f = find(to); let el = f?.el; if (!el) { const n = norm(to); for (const [e] of walk(document.body)) { let t = ""; for (const c of e.childNodes) if (c.nodeType === 3) t += c.data; if (norm(t).includes(n)) { el = e; break; } } } if (!el) return null; el.scrollIntoView({ block: "center" }); return true; } return true; }
@@ -469,5 +470,5 @@
   const names = () => { const o = []; for (const { el, b } of collect(false)) { const n = name(el); if (n && n.length < 40 && !o.includes(n) && hittable(el, b)) o.push(n); if (o.length >= 60) break; } return o; };
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, names, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, names, origin, focused: () => document.hasFocus() };
 })();

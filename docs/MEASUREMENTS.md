@@ -68,7 +68,7 @@ doesn't change Claude's image token count, only the upload size. Sample line: `c
 - Chrome did not appear in the tree (its accessibility is off unless forced), so browsers go through CDP.
 
 What a picture costs Sonnet 5.6, counted by the API as the difference to the same request without one (2026-12-24): 451 tokens at 768×432, 703 at 960×540, 1,708 at 1536×864, 2,694 at 1920×1080;
-WebP, JPEG and PNG the same. That is ⌈w/28⌉ × ⌈h/28⌉ + 3, not w×h/750. The one of 960×540 is what Dive sends.
+WebP, JPEG and PNG the same. That is ⌈w/28⌉ × ⌈h/28⌉ + 3, not w×h/750. Dive sends half the width of the desktop as programs count it: 768×432 on this screen (1920×1080 at 125%), 960×540 at 100%; 1536×864 only where the text says little (until 2026-12-24 also whenever the first look took over 0.4 s, which a busy laptop made common).
 
 ## 5. Acting
 
@@ -667,7 +667,52 @@ for Haiku 5.5 and `between_tools` for Sonnet 5.5; the service then counted 0 thi
 **Two bugs of ours seen on the way, corrected since** (`tests/unasked.py`): `type('Hours', '4')` in a number field in Chrome made 44 of it in 3 of the first 4 runs, whatever the model: Chrome said yes to the value and took it a moment
 later, by when it was typed a second time. And a date it can't take is now an error that says how to write it. The three wrong `form`s of Haiku were that.
 
-Not run: drawing, flag, files, terminal, code, slides and the real sites. Two sessions did not come up on the busy laptop ("no frame captured") and were run again.
+After both corrections `form`, `hall`, `mail` and `shopping` once more, on a calmer laptop: Haiku high without thinking 2 of 4, then 4 of 4 right (10, 2, 9, 10 s and 14, 7, 8, 14 s); Sonnet 5.6 low 4 of 4 (16, 8, 10, 9 s).
+
+Not run: drawing, flag, files, terminal, code, slides and the real sites. Three sessions did not come up on the busy laptop ("no frame captured") and were run again.
+
+## 26. Is the picture alone enough? (2026-12-24, `bench/seen.py`, Sonnet 5.6 low, 1920×1080 at 125%, load 10 to 28)
+
+Whole jobs of `tests/varied.py`, the variants one after the other on each job. The window they ask about is in front, but for "shopping". Right is what is in the file or page afterwards.
+**a** text and picture, as it is; **b** only a picture of 960×540; **c** only one of 1536×864; **d** a picture and the names of what can be pressed or typed in, no other text. Also b and c were told which windows and tabs
+are open behind, which no picture shows, and how to get text in a program (`read`, `see`). Names still work in all of them. Middle, and from a quarter to three quarters of the jobs:
+
+| | a | b | c | d |
+|---|--:|--:|--:|--:|
+| Nine jobs once: right | 9 | 9 | 9 | 8 |
+| turns / thought before acting in / failed steps, all nine | 20 / 10 / 2 | 27 / 17 / 6 | 24 / 13 / 2 | 23 / 12 / 3 |
+| 13 jobs (four of them twice): right | 13 | – | 13 | 12 |
+| turns / thought in / for, all 13 | 28 / 14 / 19 s | – | 35 / 20 / 24 s | 35 / 18 / 22 s |
+| first act | 2.4 s (2.3–2.9) | 3.0 (2.4–3.3) of 9 | 3.6 (2.3–5.7) | 3.0 (2.4–3.8) |
+| whole job | 6.8 s (3.7–9.7) | 9.6 (4.9–14.5) of 9 | 8.2 (6.2–11.6) | 10.0 (5.6–12.0) |
+| first token, all turns | 1198 ms (1060–1429) | 1063 (1024–1174) of 9 | 1193 (1131–1389) | 1162 (1036–1400) |
+| new tokens a job | 4059 (1944–5216) | 2805 (1851–4371) of 9 | 4238 (3997–7061) | 5815 (3149–7611) |
+| read from the cache a job | 15646 | 14518 of 9 | 15507 | 25946 |
+| written a job | 321 (111–429) | 248 (203–561) of 9 | 284 (232–332) | 334 (210–420) |
+
+Turns (seconds) of each job; two figures are two rounds:
+
+| | a | b | c | d |
+|---|--:|--:|--:|--:|
+| small print (10 px) | 1 (3), 1 (3) | 1 (4) | 2 (6), 2 (6) | 2 (8), 1 (4) |
+| below the visible part of a page | 1 (4) | 1 (3) | 1 (5) | 1 (3) |
+| Wikipedia in Firefox | 2 (7) | 3 (10) | 3 (12) | 3 (12) |
+| a form, details in another tab | 3 (8), 3 (10) | 5 (15) | 3 (7), 3 (9) | 3 (10), 3 (12) |
+| Files | 3 (10), 2 (7) | 2 (10) | 2 (11), 2 (8) | 4 (11), 3 (10) |
+| LibreOffice sheet | 4 (20) | 7 (40) | 6 (26) | 4 (13) |
+| icons without words | 2 (7) | 2 (5) | 1 (2) | 2 (5) |
+| seats, only drawn | 1 (3) | 2 (6) | 2 (6) | 2 (6) |
+| shopping, two windows behind a third | 3 (12), 2 (7) | 4 (15) | 4 (15), 4 (12) | 2 (8, wrong), 5 (17) |
+
+- Job by job, c took more turns than a in 7 of 13, as many in 4 and fewer in 2; b more in 5 of 9, fewer in 1; d more in 6 of 13, fewer in 1. The times lie within the spread, and so few jobs prove no difference. But nothing speaks for leaving the text out.
+- It saves next to nothing: with the same picture the text added 119 to 520 tokens to the first message (seats, icons, form, small print) and about 1,550 where a whole sheet was told of, the large picture is 1,708. The first token came no sooner without the text (1193 against 1198 ms);
+  only the small picture alone was 0.1 s quicker, and it lost that again in turns.
+- What is lost: letters too small for the picture and what the page says are first read in a program, which is a turn; names no picture shows (a date's "Month", "Day" and "Year" fields; the sheet's boxes, where b typed a cell's name into the font box).
+- Typed or pressed in the wrong place: only that font box. All variants found things by name that were further down, and hit icons and seats by place.
+- The one wrong result isn't about seeing: `click('d18')`, a key, then `paste(text, 'd18')` put the text in place of the list's last line, twice of two: the second press on the same spot counted as a double click. Corrected since: a field that has the keyboard isn't clicked again (`tests/paste.py`).
+- Before the window was brought in front, one more round with another window over it: small print, all four right, 2, 3, 3 and 2 turns.
+
+So the text stays. The switch is in commit 861091d only (`DIVE_SEE`), which `bench/seen.py` needs. Not measured: an idle computer, long conversations, other models, VS Code, a drawing.
 
 ## Not measured yet
 
