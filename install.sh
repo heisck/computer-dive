@@ -148,7 +148,7 @@ mv "$new" "$app"
 [ -z "$link" ] || ln -sfn "$app/dive" "$bin/dive"
 
 if [ -n "$voice" ]; then
-  say "Setting up speech, which runs on this computer (about 1 GB the first time)"
+  say "Setting up speech, which runs on this computer (about 0.8 GB the first time, 1.2 GB more without a graphics chip)"
   PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$app/stt/uv
   mkdir -p "$app/stt"
   if ! command -v uv >/dev/null; then
@@ -156,8 +156,10 @@ if [ -n "$voice" ]; then
   fi
   py=$app/stt/.venv/bin/python
   [ -x "$py" ] || uv venv -q --python 3.12 "$app/stt/.venv"
-  grep -v '^pytest' "$app/voice/requirements.txt" | uv pip install -q --python "$py" --torch-backend cpu -r -
-  (cd "$app/voice" && "$py" -c 'import dive_stt as s; s.SileroVad(); s.Phonon()') || die "the speech model doesn't start; try again, or --no-voice"
+  grep -Ev '^(pytest|soundfile)' "$app/voice/requirements.txt" | uv pip install -q --python "$py" -r -
+  # 3: no graphics chip, or a slow one. Then the other model is the quicker one.
+  "$py" "$app/voice/dive_stt.py" 2>/dev/null || { [ $? = 3 ] && uv pip install -q --python "$py" --torch-backend cpu -r "$app/voice/requirements-cpu.txt" && "$py" "$app/voice/dive_stt.py"; } ||
+    die "the speech model doesn't start; try again, or --no-voice"
 fi
 
 mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"
