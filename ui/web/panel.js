@@ -150,6 +150,7 @@
       if (m.anchor.settle || moved) arrive();
     }
     if (m.pointer) Pointer.like(m.pointer);
+    if (m.colors) { Pointer.dye(m.colors.cursor); bead.dress(m.colors); }
     if (m.density) { density = m.density; bead.scale(density, m.grain); }
     if ('measure' in m) { measure = !!m.measure; if (measure) report(); }
     // The window was just swapped for one that can (or can no longer) take keys.

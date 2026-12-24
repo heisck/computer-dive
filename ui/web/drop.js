@@ -7,7 +7,7 @@
   const { outline, MIDDLE } = Pointer;
   const LEAN = Math.atan2(7.5, 18.6); // from straight down to the way its body lies
 
-  const INK = '#141519', RING = 68;
+  const RING = 68;
   const side = () => 2 * Math.ceil(30 * Pointer.unit); // how large the cursor's sprite is, with room for it to turn and stretch
   const RIPPLES = [{ after: 0, lasts: 420, r: 21, wide: 2 }, { after: 70, lasts: 510, r: 30, wide: 1.25 }];
 
@@ -90,8 +90,10 @@
     scale(density) {
       this.sprite.width = this.sprite.height = side();
       this.sprite.scale(density); this.ripple.scale(density);
-      if (this.out && !this.raf) this.draw(); // standing still, nothing else would
+      this.again();
     }
+    /** Its look has changed: standing still, nothing else would draw it anew. */
+    again() { if (this.out && !this.raf) this.draw(); }
 
     wake() {
       if (this.raf) return;
@@ -126,10 +128,10 @@
         if (u < 0) continue;
         const size = 0.15 + 0.85 * (1 - (1 - u) ** 4), ring = r * size;
         g.globalAlpha = 0.95 * (1 - (1 - (1 - u) ** 4));
-        for (const [colour, width] of [['#fff', (wide + 3) * size], [INK, wide * size]]) {
+        for (const [colour, width] of [[Pointer.look.rim, (wide + 3) * size], [Pointer.look.body, wide * size]]) {
           g.beginPath();
           g.arc(0, 0, ring - (wide * size) / 2, 0, Math.PI * 2);
-          g.strokeStyle = /** @type {string} */ (colour); g.lineWidth = /** @type {number} */ (width);
+          g.strokeStyle = Pointer.css(colour); g.lineWidth = /** @type {number} */ (width);
           g.stroke();
         }
       }
@@ -161,8 +163,8 @@
         g.scale(Pointer.unit, Pointer.unit);
         for (const [tip, base] of [[-4, 2.1], [12, 5.9]]) {
           g.beginPath(); g.moveTo(30.5, tip); g.lineTo(35, base); g.lineTo(26, base); g.closePath();
-          g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.6; g.stroke();
-          g.fillStyle = INK; g.fill();
+          g.strokeStyle = Pointer.css(Pointer.look.rim, 0.9); g.lineWidth = 1.6; g.stroke();
+          g.fillStyle = Pointer.css(Pointer.look.body); g.fill();
         }
       }
     }

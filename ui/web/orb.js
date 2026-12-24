@@ -11,9 +11,8 @@
   const mix = (a, b, t) => a + (b - a) * t;
   const step = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
   const Pointer = /** @type {any} */ (window).Pointer;
-  // The liquid from its shadowed side to its lit side: the colour of the cursor, and the blue of work in progress.
-  const SMOKE = { deep: [6, 7, 9], body: [20, 21, 25], lit: [70, 74, 84] };
-  const BLUE = { deep: [10, 26, 150], body: [34, 78, 255], lit: [128, 190, 255] };
+  // The liquid from its shadowed side to its lit side, unless the user wants another colour. It starts out in the cursor's.
+  const BLUE = { ...Pointer.shades('#224eff', 0.5), deep: [10, 26, 150], lit: [128, 190, 255] };
   const { MIDDLE } = Pointer; // of the cursor, from its tip: what lies in the middle of the bead
   const LARGEST = 1; // of the cursor's units, for a user with a huge pointer: it still has to fit
   // The cursor's outline for the liquid that starts as it, in its own units from its tip, drawn in by as much as its corners are
@@ -80,6 +79,9 @@
       this.arrow = document.createElement('canvas'); // the resting cursor, drawn once for each scale
       this.mode = 'idle';
       this.unit = 0; // pixels for one of the cursor's units
+      this.liquor = BLUE; // the liquid's colour
+      /** @type {number[] | null} */
+      this.tint = null; // the glass's own; clear without one
       this.under = false; // the compositor draws the glass under this page
       // How much of each state shows now; they glide, so one shape turns into the next.
       this.talk = 0; this.work = 0; this.dim = 0;
@@ -102,8 +104,17 @@
       this.canvas.style.width = this.canvas.style.height = `${this.size}px`;
       this.image = this.ctx.createImageData(n, n);
       this.raw = new Uint8ClampedArray(n * n * 4);
-      this.arrow.width = this.arrow.height = n;
-      const g = /** @type {CanvasRenderingContext2D} */ (this.arrow.getContext('2d')), k = (n / this.size) * unit;
+      this.dress();
+    }
+
+    /** In the colours that hold now. @param {{orb?: string, liquid?: string}} [colours] new ones; the cursor's is Pointer's */
+    dress(colours) {
+      if (colours) {
+        this.liquor = colours.liquid ? Pointer.shades(colours.liquid, 0.5) : BLUE;
+        this.tint = colours.orb ? Pointer.shades(colours.orb, 0).body : null;
+      }
+      const n = this.arrow.width = this.arrow.height = this.canvas.width; // empties it too
+      const g = /** @type {CanvasRenderingContext2D} */ (this.arrow.getContext('2d')), k = (n / this.size) * this.unit;
       g.setTransform(k, 0, 0, k, n / 2 - k * MIDDLE[0], n / 2 - k * MIDDLE[1]);
       Pointer.paint(g, Pointer.outline(0), 0);
       this.glass();
@@ -140,6 +151,14 @@
       if (moving && !(calm.matches && this.talk === talk && this.work === work)) this.raf = requestAnimationFrame((t) => this.tick(t));
     }
 
+    /** The glass at `r` from the middle, with its own colour under what light does to it. @param {number} r @param {number[]} lit R, G, B, A */
+    stained(r, [R, G, B, A]) {
+      if (!this.tint) return [R, G, B, A];
+      const much = (0.34 + 0.3 * step(0.45, 0.95, r)) * (1 - A); // deeper towards the rim, where there is more of it to look through
+      const [tR, tG, tB] = this.tint;
+      return [R + tR * much, G + tG * much, B + tB * much, A + much];
+    }
+
     // Everything about a point of the bead (radius 1) that is the same in every frame.
     glass() {
       const n = this.canvas.width, px = 2 / n, half = this.size / 2;
@@ -159,7 +178,7 @@
           i: (j * n + c) * 4, gx, gy, rho, point: pointer((gx * half) / this.unit, (gy * half) / this.unit) * (this.unit / half), waves: [2, 3, 5].flatMap((k) => [Math.sin(a * k), Math.cos(a * k)]),
           dx: 1 / (bent(c + 1, j)[0] - gx), dy: 1 / (bent(c, j + 1)[1] - gy),
           // Deep inside the liquid, away from any surface, only its height changes its colour.
-          light: clamp(0.66 - gy * 0.22), cover, glass: this.under ? [0, 0, 0, 0] : clear(x, y, r, half, lx, ly),
+          light: clamp(0.66 - gy * 0.22), cover, glass: this.stained(r, this.under ? [0, 0, 0, 0] : clear(x, y, r, half, lx, ly)),
         });
       }
       const row = (/** @type {(p: any) => number} */ f) => Float32Array.from(all, f), four = (/** @type {(p: any, k: number) => number} */ f) => [0, 1, 2, 3].map((k) => row((p) => f(p, k)));
@@ -324,10 +343,10 @@
       const apart = !calm.matches && !arrow && !!this.apart?.can(), red = apart ? 2 : 0, blue = 2 - red;
       const out = apart ? this.raw : this.image.data;
       const [lx, ly, lz] = LIGHT, px = 2 / this.canvas.width, edge = 1 / (px * 1.1 * 1.6), half = this.size / 2;
-      // The cursor's white rim and the dark line around it stay with the liquid, so it shows on anything.
+      // The cursor's rim and the line around it stay with the liquid, so it shows on anything.
       const rim = 1.7 / half, line = rim + 0.9 / half;
-      const blueness = step(ROUNDED, 0.85, much), [mR, mG, mB] = SMOKE.body.map((v, k) => mix(v, BLUE.body[k], blueness));
-      const [lR, lG, lB] = SMOKE.lit.map((v, k) => mix(v, BLUE.lit[k], blueness)), [dR, dG, dB] = SMOKE.deep.map((v, k) => mix(v, BLUE.deep[k], blueness));
+      const turned = step(ROUNDED, 0.85, much), now = (/** @type {string} */ side) => Pointer.look[side].map((v, k) => mix(v, this.liquor[side][k], turned));
+      const [mR, mG, mB] = now('body'), [lR, lG, lB] = now('lit'), [dR, dG, dB] = now('deep'), [rR, rG, rB] = now('rim'), [eR, eG, eB] = now('line');
       const [sR, sG, sB, sA] = glass, sunken = Math.pow(lz, 9) * 0.55;
       for (let k = 0; k < n; k++) {
         const i = at[k];
@@ -336,9 +355,9 @@
         const d = far[k];
         if (liquid > 0 && d < line + 0.06) {
           let over = clamp(0.5 - (d - line) * edge) * liquid * 0.36;
-          R = 14 * over + R * (1 - over); G = 16 * over + G * (1 - over); B = 22 * over + B * (1 - over); A = over + A * (1 - over);
+          R = eR * over + R * (1 - over); G = eG * over + G * (1 - over); B = eB * over + B * (1 - over); A = over + A * (1 - over);
           over = clamp(0.5 - (d - rim) * edge) * liquid * 0.94;
-          R = 255 * over + R * (1 - over); G = 255 * over + G * (1 - over); B = 255 * over + B * (1 - over); A = over + A * (1 - over);
+          R = rR * over + R * (1 - over); G = rG * over + G * (1 - over); B = rB * over + B * (1 - over); A = over + A * (1 - over);
           let wet = 0.5 - d * edge;
           if (wet > 0) {
             wet = (wet > 1 ? 1 : wet) * liquid;

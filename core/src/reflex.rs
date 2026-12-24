@@ -42,7 +42,7 @@ pub fn colour(s: &str) -> Option<[u8; 3]> {
         let v: Vec<u8> = h.chars().filter_map(|c| c.to_digit(16)).map(|d| (d * 17) as u8).collect();
         return v.try_into().ok();
     }
-    if h.len() != 6 {
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let n = u32::from_str_radix(h, 16).ok()?;

@@ -90,7 +90,7 @@ def main():
         def bead():
             """What is in the bead is there: its blue liquid, or the resting cursor, dark with a white rim."""
             x, y = (int(v) for v in layout("orb"))
-            seen = [d.pixel(x + i, y + j) for i in range(-10, 14, 2) for j in range(-10, 14, 2)]
+            seen = [d.pixel(x + i, y + j) for i in range(-10, 11) for j in range(-10, 11)]
             blue = sum(p[2] > 150 and p[2] > p[0] + 60 for p in seen)
             body, rim = sum(max(p) < 80 for p in seen), sum(min(p) > 225 for p in seen)
             return blue or (body if rim > 3 else 0)
@@ -118,6 +118,15 @@ def main():
         core.send("cursor", x=800, y=600, ms=0, act="move")
         d.pump(0.7)
         check("cursor moves, and leaves nothing behind", d.pixel(504, 510) == before and max(d.pixel(804, 610)) < 110)
+        def red():
+            p = d.pixel(804, 610)
+            return p[0] > 150 and p[0] > max(p[1:]) + 60
+        core.send("colors", cursor="#e5484d", orb="#18a058", liquid="javascript:1")
+        d.wait(red, 2, "the cursor never turned red")
+        with open(os.path.join(os.environ["XDG_CONFIG_HOME"], "computer-dive", "ui.json")) as file:
+            check("its colours are remembered, but for what is no colour", json.load(file)["colors"] == {"cursor": "#e5484d", "orb": "#18a058"})
+        core.send("colors", cursor="", orb="")
+        d.wait(lambda: not red(), 2, "the cursor never turned black again")
         core.send("state", mode="listening")
         for _ in range(20):
             core.send("level", v=0.8)

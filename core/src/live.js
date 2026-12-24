@@ -63,6 +63,7 @@
     listen: (rule, o) => { host("listen", { rule: rule ?? "", until: o?.until }); },
     called: (name) => { host("called", { name }); },
     speech: (on) => host("speech", { on: on !== "off" && on !== false }),
+    colors: (o) => host("colors", typeof o === "string" ? { orb: o, liquid: o, cursor: o } : { ...o }),
     voice: (name) => host("voice", { name: name ?? "" }),
     clone: () => host("clone"),
     remember: (text, instead) => { host("remember", { text: words(text ?? ""), instead }); },
