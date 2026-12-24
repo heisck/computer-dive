@@ -67,6 +67,18 @@ a, e = v.say("no the blue ones"); time.sleep(.8); check("nor does what nobody ca
 a, e = v.say("sort the shirts by colour please"); until(lambda: new(a)); time.sleep(.5); check("until it turns out to belong to something", any("perhaps meant for you" in t and "no the blue ones" in t for t in new(a)), new(a))
 a, e = v.say("write how many there are"); until(lambda: any("how many" in t for t in new(a))); time.sleep(.6); check("and only once", not any("blue ones" in t for t in new(a)), new(a))
 
+# Heard better at the end: that takes the place of what went before, and nothing of the other words is left.
+def misheard(first, rest, whole, gap=0.0):
+    time.sleep(.8); v.utt += 1; a = T(); v.send(t="partial", utt=v.utt, text=first); time.sleep(.2); v.send(t="clause", utt=v.utt, text=first, final=False); time.sleep(gap)
+    v.send(t="clause", utt=v.utt, text=rest, final=True, whole=whole); return a
+a = misheard("find me the wiki PDA page now", "about Kumasi", "find me the Wikipedia page about Kumasi", 1.2); until(lambda: any("Wikipedia" in t for t in new(a)), 4); time.sleep(.5)
+check("a sentence heard better at its end reaches the model as that, once", sum("find me the Wikipedia page about Kumasi" in t for t in new(a)) == 1 and not any(t.startswith("about Kumasi") for t in new(a)), new(a))
+a = misheard("the neighbour throws a", "", "sort the drawings by date please", .6); until(lambda: new(a), 4); time.sleep(.5)
+check("also when its beginning seemed not meant for us", any("sort the drawings by date please" in t for t in new(a)) and not any("neighbour" in t.split("Heard shortly before")[0] for t in new(a)), new(a))
+time.sleep(.6); v.utt += 1; a = T(); v.send(t="partial", utt=v.utt, text="write the second half begins", behind=True); v.send(t="clause", utt=v.utt, text="write the second half begins", final=True, behind=True); until(lambda: [1 for at, _ in judged if at >= a], 4); time.sleep(.3)
+check("the listener is told that words were much quieter", any("much quieter" in j for at, j in judged if at >= a), [j[:200] for at, j in judged if at >= a][:1])
+a, e = v.say("sort these by size please"); time.sleep(.5); check("and only of those", not any("much quieter" in j for at, j in judged if at >= a), len([1 for at, _ in judged if at >= a]))
+
 a, e = v.say("now the second one"); last = judged[-1][1]; print("   the listener is told:", *last.splitlines(), sep="\n      ")
 check("the listener is told what was said and shown, without verdicts", all(x in last for x in ('heard: "sort the shirts', 'heard: "the neighbour', 'it showed: "Four of them."', '\nNow: "now the second one"')) and "not to the assistant" not in last and last.count("second one") == 1)
 sys.path.insert(0, str(REPO / "tests")); from hearing import message

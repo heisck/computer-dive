@@ -406,10 +406,11 @@
     if (!q) return lines.join("\n").slice(0, 6000);
     const w = norm(q).split(" ").filter((x) => x.length > 2 || /\d/.test(x)), hits = [];
     lines.forEach((l, i) => { const n = " " + norm(l); let s = w.filter((x) => n.includes(" " + x)).length / (w.length || 1); if (s) hits.push([s + (/\d/.test(l) ? 0.1 : 0) + (l.length < 60 ? 0.1 : 0), i]); });
+    if (hits.length && lines.join("\n").length <= 2000) return lines.join("\n");   // short: whole, as in matching.rs
     hits.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
     const take = new Set(); let size = 0;
     for (const [, i] of hits) { if (size > 1800) break; for (let j = i; j <= i + (lines[i].length < 60 ? 3 : 0) && j < lines.length; j++) if (!take.has(j)) { take.add(j); size += Math.min(400, lines[j].length); } }
-    let prev = -2; return [...take].sort((a, b) => a - b).map((i) => { const gap = i !== prev + 1 && prev >= 0 ? "…\n" : ""; prev = i; return gap + clean(lines[i], 400); }).join("\n");
+    let prev = -2; return [...take].sort((a, b) => a - b).map((i) => { const gap = i !== prev + 1 && prev >= 0 ? "…\n" : ""; prev = i; return gap + clean(lines[i], 400); }).join("\n") + (take.size ? "\n(only the lines about that; there is more here, which read() gives)" : "");
   };
   const readSoon = (q, ms) => until(() => read(q), ms);
   const names = () => { const o = []; for (const { el, b } of collect(false)) { const n = name(el); if (n && n.length < 40 && !o.includes(n) && hittable(el, b)) o.push(n); if (o.length >= 60) break; } return o; };

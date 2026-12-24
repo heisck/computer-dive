@@ -22,7 +22,7 @@ log, ui = [], []; w = c.connect("ctl"); w.write('{"t":"watch"}\n'); w.flush()
 def reader(f, to):
     for l in f: to.append((T(), json.loads(l)))
 for f, to in ((w, log), (c.ui, ui)): threading.Thread(target=reader, args=(f, to), daemon=True).start()
-chrome = subprocess.Popen([run / "launch", "https://en.wikipedia.org/wiki/Accra", "https://jspaint.app"], env={**os.environ, "HOME": str(home)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+chrome = subprocess.Popen([run / "launch", "https://en.wikipedia.org/wiki/Accra"], env={**os.environ, "HOME": str(home)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def soon(ok, secs=20):
     end = time.time() + secs
     while time.time() < end:
@@ -31,6 +31,8 @@ def soon(ok, secs=20):
 def front(): return next((x for x in windows() if x["focused"]), {"title": "", "app": ""})
 assert soon(lambda: "Accra" in front()["title"] or "Paint" in front()["title"], 40), windows()
 soon(lambda: any(m["t"] == "level" for _, m in ui), 60)   # the speech model loads
+# Their drawing has been open for a while: it is not still loading when they speak of it.
+subprocess.run([run / "launch", "https://jspaint.app"], env={**os.environ, "HOME": str(home)}, capture_output=True, timeout=20); assert soon(lambda: "untitled - Paint" in front()["title"], 90), windows()
 def other(title): return subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/odd.py"), title], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def by_hand(part): sh("gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(next(x for x in windows() if part in x["title"])["id"]))
 def busy(): return c.ask({"t": "busy"})[0]["busy"]
@@ -60,9 +62,11 @@ def job(name, clip, secs):
         elif busy(): check(f"{name}: comes back to the front when the user has gone elsewhere", False, front()["title"])
     done = free(secs); stop.set(); shot(f"{name}-2"); inf = [m["text"] for a, m in ui if a > t and m["t"] == "goal"]
     check(f"{name}: comes to an end", bool(done), f"{T() - t:.0f} s", inf)
-    check(f"{name}: in the window there is", len(chromes()) == len(had) and "Paint" in front()["title"], chromes(), front()["title"]); n = tabs(); check(f"{name}: in the tab there is", n == 2, n, c.look()["r"].split("\n")[0])
+    acts = [a for a, m in ui if a > t and m["t"] == "cursor" and m.get("act") not in (None, "idle")]; away = [(round(a - t, 1), w) for a in acts[1:] for w in [next((w for b, w in behind if b > a + .3), "Paint")] if "Paint" not in w]
+    check(f"{name}: every step is taken in the paint window, in front", len(acts) > 0 and not away, len(acts), "steps", away[:4]); stages = [a - t for a, m in ui if a > t and m["t"] == "cursor"]; print("    seen at", [round(s, 1) for s in stages][:40])
+    check(f"{name}: no other browser window", len(chromes()) == len(had), chromes()); by_hand("Paint"); time.sleep(.5); shot(f"{name}-3"); n = tabs(); check(f"{name}: in the tab there is", n == 2, n, c.look()["r"].split("\n")[0])
 if "draw" in parts:
-    job("board", "board", 150); time.sleep(2); by_hand("Notes to self"); time.sleep(2); job("alive", "alive", 150); by_hand("Notes to self")
+    job("board", "board", 150); time.sleep(2); soon(lambda: not busy(), 5); by_hand("Notes to self"); time.sleep(2); job("alive", "alive", 150); by_hand("Notes to self")
 if "name" in parts:
     t = speak("rule"); soon(lambda: kinds(t, "turn"), 30); free(30); soon(lambda: False, 32)
     t = speak("bare"); soon(lambda: False, 7); check("without the name it is left", "Kumasi" not in front()["title"], heard(t - 6))

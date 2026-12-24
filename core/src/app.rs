@@ -111,10 +111,32 @@ pub struct App {
 
 struct Bench {
     id: u64,
+    pid: u64,
     title: String,
     /// All windows there were.
     all: Vec<u64>,
     at: Instant,
+    /// The user went to another window during an action that couldn't have brought it up.
+    gone: bool,
+}
+
+/// Whether this can't bring another program's window to the front: what presses nothing but keys that write or move about, and what only moves the pointer.
+fn stays(a: &Value) -> bool {
+    match s(a, "do") {
+        "drag" | "hover" | "scroll" => true,
+        "type" | "paste" => a["enter"] != true,
+        "key" => {
+            let k = [s(a, "text"), s(a, "on")].into_iter().find(|k| !k.is_empty()).unwrap_or_default().to_lowercase();
+            !["alt", "super", "meta", "enter", "return", "space", "print"].iter().any(|x| k.split('+').any(|p| p.trim() == *x))
+        }
+        _ => false,
+    }
+}
+
+/// What there is where something asked for isn't, so that nobody has to ask again: it was often called by another word than the page has.
+fn instead(all: &str) -> String {
+    let all = all.trim();
+    if all.is_empty() { ", which has no text that can be read".into() } else { format!("; it says:\n<page>\n{}\n</page>\n", crate::prompt::outside(&clip(all, 1500))) }
 }
 
 /// What an action does may take this long to bring another window to the front.
@@ -858,7 +880,7 @@ impl App {
             }
             let r = self.act_inner(a).await;
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
-            if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") {
+            if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
                 self.works_here().await;
             }
             r
@@ -879,6 +901,17 @@ impl App {
         }
     }
 
+    /// Brings a window to the front, with the pointer on its title, so that it is seen who did it.
+    async fn raise(&self, id: u64) -> Result<bool> {
+        let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
+        let r = d.focus_window(id).await?;
+        if let Some(w) = self.windows().await.iter().find(|w| w["id"] == id) {
+            let n = |k: &str| w[k].as_f64().unwrap_or(0.0);
+            self.cursor(n("x") + n("w") / 2.0, n("y") + 18.0, "click");
+        }
+        Ok(r)
+    }
+
     /// The window in front is the one the work is in.
     pub async fn works_here(&self) {
         if self.desk.is_none() {
@@ -886,22 +919,39 @@ impl App {
         }
         let all = self.windows().await;
         if let Some(w) = front(&all) {
-            *self.bench.lock().unwrap() = Some(Bench { id: w["id"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now() });
+            *self.bench.lock().unwrap() = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false });
         }
     }
 
-    /// The window the work was in, if the user has gone to another since. One that is new, or of the same app, came from the work itself.
-    fn left(&self, all: &[Value]) -> Option<(u64, String)> {
+    /// Whether another program's window that was there before is in front now. After an action that `stays`, that was the user.
+    async fn gone_elsewhere(&self) -> bool {
+        let all = self.windows().await;
+        let mut b = self.bench.lock().unwrap();
+        let (Some(b), Some(now)) = (b.as_mut(), front(&all)) else { return false };
+        let gone = now["pid"].as_u64() != Some(b.pid) && now["id"].as_u64().is_some_and(|id| b.all.contains(&id));
+        b.gone |= gone;
+        gone
+    }
+
+    /// The window the work was in, if the user has gone to another since. One that is new, or of the same app, came from the work itself, and so may one that
+    /// comes up right after an action, unless keyboard or mouse were used since: `idle` ago.
+    fn left(&self, all: &[Value], idle: Option<Duration>) -> Option<(u64, String)> {
         let b = self.bench.lock().unwrap();
         let (b, now) = (b.as_ref()?, front(all)?);
-        let was = all.iter().find(|w| w["id"] == b.id)?;
-        (now["id"] != b.id && now["pid"] != was["pid"] && now["id"].as_u64().is_some_and(|id| b.all.contains(&id)) && b.at.elapsed() > LATE).then(|| (b.id, b.title.clone()))
+        // A dialog it was in may be closed by now: then the window that it belonged to.
+        let was = all.iter().find(|w| w["id"] == b.id).or_else(|| all.iter().filter(|w| w["pid"] == b.pid && w["w"] != 0).max_by_key(|w| w["z"].as_i64()))?;
+        (now["pid"] != was["pid"] && now["id"].as_u64().is_some_and(|id| b.all.contains(&id)) && (b.gone || b.at.elapsed() > LATE || idle.is_some_and(|t| t + Duration::from_millis(40) < b.at.elapsed()))).then(|| (was["id"].as_u64().unwrap_or(b.id), if was["id"] == b.id { b.title.clone() } else { s(was, "title").into() }))
     }
 
     /// Brings the window the work is in to the front again, so that it goes on there and is seen. Not in the middle of a word the user is typing elsewhere.
     pub async fn back_to_work(&self) {
         let Some(d) = &self.desk else { return };
-        let Some((id, _)) = self.left(&self.windows().await) else { return };
+        let all = self.windows().await;
+        let work = self.bench.lock().unwrap().as_ref().map(|b| b.id);
+        if work.is_none() || front(&all).is_some_and(|w| w["id"].as_u64() == work) {
+            return;
+        }
+        let Some((id, _)) = self.left(&all, d.idle().await) else { return };
         let end = Instant::now() + Duration::from_secs(4);
         while Instant::now() < end && d.idle().await.is_some_and(|t| t < BUSY) {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1048,7 +1098,8 @@ impl App {
                 let q = if text.is_empty() { &target } else { text };
                 if self.here().await == Place::Desk {
                     // A page is read whole, whatever of it is in view.
-                    let seen = match self.looked().await {
+                    let a = self.looked().await;
+                    let seen = match &a {
                         Some(a) => Self::on_page(a, q).await.or_else(|| Some(a.read(q)).filter(|t| !t.is_empty())),
                         None => None,
                     };
@@ -1058,7 +1109,11 @@ impl App {
                         None => {
                             let page = async { self.browser_ready()?.eval(&format!("__dive.read({})", json!(q))).await.ok()?.as_str().map(str::to_string) };
                             let t = tokio::time::timeout(Duration::from_millis(800), page).await.ok().flatten().filter(|t| !t.is_empty());
-                            t.ok_or_else(|| anyhow!("nothing about \"{q}\" in this window, nor on the page in the browser"))?
+                            match (t, a) {
+                                (Some(t), _) => t,
+                                (None, Some(a)) => bail!("nothing about \"{q}\" in this window, nor on the page in the browser{}", instead(&Self::on_page(a, "").await.unwrap_or_else(|| a.read("")))),
+                                (None, None) => bail!("nothing about \"{q}\": this window can't be read"),
+                            }
                         }
                     };
                     return Ok(format!("<page>\n{}\n</page>", crate::prompt::outside(&t.chars().take(6000).collect::<String>())));
@@ -1084,7 +1139,10 @@ impl App {
                 };
                 match v.as_str().filter(|t| !t.is_empty()) {
                     Some(t) => Ok(format!("<page>\n{}\n</page>", crate::prompt::outside(t))),
-                    None => bail!("nothing about \"{q}\" on this page"),
+                    None => {
+                        let all = b.eval("__dive.read('')").await.ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+                        bail!("nothing about \"{q}\" on this page{}", instead(&all))
+                    }
                 }
             }
             "screenshot" => self.save_shot().await,
@@ -1285,6 +1343,22 @@ impl App {
             return self.open_app(name, file, new).await;
         }
         let file = matching::file(t);
+        // A file that a window shows, though its name could be an address: "notes.md", "main.py".
+        if !new && !own && file.is_none() && matching::url(t).is_some() && self.desk.is_some() && let Some(w) = self.windows().await.iter().find(|w| matching::holds_file(s(w, "title"), t)) {
+            self.in_front(w["id"].as_u64()).await?;
+            return Ok(format!("\"{}\" is in front", s(w, "title")));
+        }
+        // Else what is open already may be called so.
+        if !new && file.is_none() && matching::url(t).is_none() && matching::site(t).is_none() && app.is_none() && self.desk.is_some() {
+            let all = self.windows().await;
+            if let Some(w) = all.iter().find(|w| matching::about(s(w, "title"), t)) {
+                self.in_front(w["id"].as_u64()).await?;
+                return Ok(format!("\"{}\" is in front", s(w, "title")));
+            }
+            if self.their_tabs(&all).await.iter().any(|x| matching::about(x, t)) {
+                return self.their_tab("", t).await;
+            }
+        }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
             // The app that is for this kind of file, which may already be open.
             let o = tokio::process::Command::new("xdg-open").arg(f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await?;
@@ -1295,7 +1369,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(600)).await;
             return Ok(format!("opened {}", f.display()));
         }
-        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app or site called \"{t}\"; give the full address"))?;
+        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site or open window called \"{t}\"; give the full address, or a file's whole path"))?;
         if let Some(q) = gate::address(&url, |h| self.hosts.lock().unwrap().contains(h)) {
             self.confirm(q, &url).await?;
         }
@@ -1322,7 +1396,7 @@ impl App {
         // One that is open already comes to the front, as from the dock; launching it again can leave it behind.
         let mine = apps::windows(&at, name).into_iter().filter(|_| !new).max_by_key(|w| w["z"].as_i64()).map(id);
         let shown = match (&self.desk, mine) {
-            (Some(d), Some(w)) => d.focus_window(w).await.unwrap_or(false),
+            (Some(_), Some(w)) => self.raise(w).await.unwrap_or(false),
             _ => false,
         };
         let by_shell = match (&self.desk, file.file_name().and_then(|n| n.to_str())) {
@@ -1357,12 +1431,12 @@ impl App {
                 bail!("{name} {} did not come to the front within {} s; in front is {now}", if shown { "is open but" } else { "was started but" }, patience.as_secs());
             }
             // GNOME may open the window behind the current one; bring it forward.
-            if let Some(d) = &self.desk
+            if self.desk.is_some()
                 && let Some(w) = all.iter().filter(|w| w["w"] != 0).map(id).find(|i| !before.contains(i)).or(own.first().copied().filter(|_| !new))
                 && raised != w
             {
                 raised = w;
-                let _ = d.focus_window(w).await;
+                let _ = self.raise(w).await;
             }
         };
         // Until it has something to show, so that the next step doesn't come too early.
@@ -1379,14 +1453,16 @@ impl App {
 
     /// Brings the browser out from behind another app's window, so that what was opened there is what is seen and used.
     async fn browser_front(&self, b: &Browser) {
-        let Some(d) = &self.desk else { return };
+        if self.desk.is_none() {
+            return;
+        }
         let w: Vec<_> = self.windows().await.into_iter().filter(|w| b.owns(w)).collect();
         if w.iter().any(|w| w["focused"] == true) {
             return;
         }
         let title = b.active().map(|t| t.title).unwrap_or_default();
         let Some(id) = w.iter().find(|w| !title.is_empty() && s(w, "title").starts_with(&title)).or(w.first()).and_then(|w| w["id"].as_u64()) else { return };
-        if d.focus_window(id).await.is_ok() {
+        if self.raise(id).await.is_ok() {
             for _ in 0..15 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 if self.windows().await.iter().any(|w| w["id"] == id && w["focused"] == true) {
@@ -1676,8 +1752,8 @@ impl App {
 
     /// Brings the window a control is in to the front: what is worked on is to be seen.
     async fn bring(&self, n: &a11y::Node) {
-        if let (Some(id), Some(d)) = (n.behind, &self.desk) {
-            let _ = d.focus_window(id).await;
+        if let Some(id) = n.behind {
+            let _ = self.raise(id).await;
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
     }
@@ -1703,7 +1779,11 @@ impl App {
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
         let (Some(b), Some(d)) = (n.area, &self.desk) else {
+            let writes = matches!(n.role, "textbox" | "terminal");
             if a.focus(n).await && button == "left" {
+                if writes {
+                    return Ok(format!("\"{}\" has the keyboard", n.name));
+                }
                 self.desk.as_ref().unwrap().key("Enter").await?;
                 return Ok(format!("pressed \"{}\" with the keyboard", n.name));
             }
@@ -1767,9 +1847,27 @@ impl App {
                 self.bring(n).await;
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
-                        bail!("\"{field}\" did not take {v}; it is at {}", n.value);
+                        // Browsers let only the keyboard in.
+                        a.focus(n).await;
+                        d.write(text.trim(), false).await?;
+                        if !a.comes_to(n, v).await {
+                            bail!("\"{field}\" did not take {v}; it is at {}", n.value);
+                        }
                     }
                     return Ok(format!("\"{field}\" is at {v}"));
+                }
+                // A date in one go, into its day, month and year in the order they stand in.
+                if n.role == "spinner" && let Some(date) = matching::date(text) && let Some(parts) = a.date_parts(n) {
+                    a.focus(&parts[0].0).await;
+                    for (p, i) in &parts {
+                        for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
+                            d.key(&c.to_string()).await?;
+                        }
+                        if !a.comes_to(p, date[*i].into()).await {
+                            bail!("\"{}\" did not take {}", p.name, date[*i]);
+                        }
+                    }
+                    return Ok(format!("\"{field}\" and what belongs to it are at {}", text.trim()));
                 }
                 if clear && !on.is_empty() && n.role == "textbox" && a.set_text(n, text).await {
                     a.focus(n).await;
@@ -1919,7 +2017,7 @@ impl App {
             let title = b.active()?.title;
             let w = self.windows().await.into_iter().find(|w| !title.is_empty() && s(w, "title").starts_with(&title)).and_then(|w| w["id"].as_u64());
             if let Some(id) = w {
-                d.focus_window(id).await?;
+                self.raise(id).await?;
                 tokio::time::sleep(Duration::from_millis(60)).await;
             }
             if b.eval("document.hasFocus()").await? != true {
@@ -2071,6 +2169,22 @@ impl App {
         self.look_at(who, full, max, None).await
     }
 
+    /// The other windows, and the tabs of the user's browser, which nothing else tells of while another window covers them.
+    pub async fn also_open(&self) -> String {
+        let all = self.windows().await;
+        let mut out = vec![];
+        for w in all.iter().filter(|w| w["focused"] != true && w["w"] != 0 && !s(w, "title").is_empty()).take(12) {
+            let hidden = if w["minimized"] == true { ", minimized" } else { "" };
+            out.push(format!("{} \"{}\"{hidden}", s(w, "app"), clip(s(w, "title"), 60)));
+        }
+        let tabs = tokio::time::timeout(Duration::from_millis(900), self.their_tabs(&all)).await.unwrap_or_default();
+        let mut t = if out.is_empty() { String::new() } else { format!("\n(Also open, behind this: {}. open('its title') brings one to the front.)", out.join("; ")) };
+        if !tabs.is_empty() {
+            t += &format!("\n(Tabs in their browser: {}. tab('words of its title') goes to one, from any window.)", tabs.iter().take(20).map(|t| format!("\"{}\"", clip(t, 40))).collect::<Vec<_>>().join(", "));
+        }
+        t
+    }
+
     /// What the user's mouse is on and what they have selected, for when they say "this". Empty when there is nothing to tell.
     pub async fn pointed(&self) -> String {
         let Some(b) = self.browser_ready() else { return String::new() };
@@ -2143,7 +2257,7 @@ impl App {
                         head += &format!(" [tab {} of {}: {}]", p.tab + 1, p.tabs.len(), all.join(" | "));
                     }
                     self.seen_tab(p);
-                    if let Some((_, w)) = (who == "lead").then(|| self.left(&w)).flatten() {
+                    if let Some((_, w)) = (who == "lead").then(|| self.left(&w, None)).flatten() {
                         head += &format!(" [what you were working in is behind this: \"{}\"]", clip(&w, 60));
                     }
                     if let Some((long, above)) = p.screens.filter(|s| s.0 > 1.2) {

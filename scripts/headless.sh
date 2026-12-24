@@ -55,6 +55,8 @@ dbus-run-session -- bash -c '
   a11y=${a11y#??}; gdbus wait --address "${a11y%???}" --timeout 5 org.a11y.atspi.Registry
   # The pointer starts in the top-left corner, so the first move would open the overview.
   gsettings set org.gnome.desktop.interface enable-hot-corners false
+  # Files starts the search index, which would go through all of the real home.
+  gsettings set org.freedesktop.Tracker3.Miner.Files index-recursive-directories "[]" 2>/dev/null; gsettings set org.freedesktop.Tracker3.Miner.Files index-single-directories "[]" 2>/dev/null
   gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
   # Its volume control crashes later on if it has to look for the sound server twice.
   wait $p7

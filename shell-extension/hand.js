@@ -18,6 +18,14 @@ const HELD_MS = 5000;
 const DRAG_MS = 60;
 /** From one place to the next along a drawn line, which has many. */
 const STEP_MS = 6;
+/** At a corner it stays for longer than a frame: apps only hear where the pointer is once in each, and would cut the corner. */
+const CORNER_MS = 24;
+/** Whether the way turns there by more than some 20°. @param {[number, number][]} path @param {number} i */
+const corner = (path, i) => {
+    const [[ax, ay], [bx, by], [cx, cy]] = [path[i - 1], path[i], path[i + 1]];
+    const long = Math.hypot(bx - ax, by - ay) * Math.hypot(cx - bx, cy - by);
+    return long > 0 && ((bx - ax) * (cx - bx) + (by - ay) * (cy - by)) / long < 0.94;
+};
 /** The user has let go of the mouse, more or less, once it has been still for this long. */
 const STILL_MS = 80;
 /** No trip there and back takes this long, unless the screen was just locked or the like. */
@@ -504,15 +512,22 @@ export class Hand {
                 return false;
             // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
             const time = path.length > 13 ? STEP_MS * path.length : DRAG_MS;
-            const start = now(), whole = time * 1000 * path.length / (path.length + 1);
+            let start = now();
+            const whole = time * 1000 * path.length / (path.length + 1);
             for (let i = 0; i < path.length - 1;) {
                 await sleep(5);
                 if (!this._device)
                     return true;
                 if (this._spoilt)
                     return false;
-                i = Math.max(i + 1, Math.min(path.length - 1, Math.floor((now() - start) / whole * path.length)));
+                const due = Math.max(i + 1, Math.min(path.length - 1, Math.floor((now() - start) / whole * path.length)));
+                while (++i < due && !corner(path, i));
                 this._to(...path[i]);
+                if (i < path.length - 1 && corner(path, i)) {
+                    await sleep(CORNER_MS);
+                    // It goes on from here, not from where it would have been.
+                    start = now() - i / path.length * whole;
+                }
             }
             await sleep(5);
             // The user may have moved it meanwhile, and it is to be let go at the very place.

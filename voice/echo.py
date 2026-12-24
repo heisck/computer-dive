@@ -22,7 +22,7 @@ class Echo:
     def __init__(self):
         bins = STEP + 1
         self._h = np.zeros((PARTS, bins), complex)
-        self._spread = np.full((PARTS, bins), 10.0)
+        self._spread = np.full((PARTS, bins), 0.1)   # more, and the first second comes out louder than it went in
         self._x = np.zeros((PARTS, bins), complex)
         self._last = np.zeros(2 * STEP)
         self._noise = np.zeros(bins)

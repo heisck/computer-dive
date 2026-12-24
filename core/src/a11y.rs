@@ -227,6 +227,35 @@ impl Desktop {
         tokio::time::timeout(Duration::from_millis(400), r).await.is_ok_and(|r| r.is_ok()) && self.number(&n.at, "CurrentValue").await.is_some_and(|x| (x - v).abs() < 1e-6 * v.abs().max(1.0))
     }
 
+    /// Whether a number field gets to `v` shortly.
+    pub async fn comes_to(&self, n: &Node, v: f64) -> bool {
+        let end = Instant::now() + Duration::from_millis(500);
+        loop {
+            if self.number(&n.at, "CurrentValue").await == Some(v) {
+                return true;
+            }
+            if Instant::now() > end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    /// The three fields of a date that `n` is one of, as they stand on the screen, each with what it is: 0 the year, 1 the month, 2 the day. Told by how far
+    /// they go, whatever language they are named in.
+    pub fn date_parts(&self, n: &Node) -> Option<Vec<(Node, usize)>> {
+        let l = self.last.lock().unwrap();
+        let what = |n: &Node| {
+            let hi: f64 = n.value.rsplit_once(" to ")?.1.trim_end_matches(')').parse().ok()?;
+            (n.role == "spinner").then_some(if hi == 12.0 { 1 } else if (28.0..32.0).contains(&hi) { 2 } else if hi >= 9999.0 { 0 } else { return None })
+        };
+        let at = l.iter().position(|x| x.id == n.id)?;
+        (at.saturating_sub(2)..=at).filter_map(|i| l.get(i..i + 3)).find_map(|p| {
+            let kinds: Vec<usize> = p.iter().filter_map(what).collect();
+            (kinds.len() == 3 && (0..3).all(|k| kinds.contains(&k))).then(|| p.iter().cloned().zip(kinds).collect())
+        })
+    }
+
     /// Any window by its app's name or its title, the one in use or not.
     async fn window(&self, which: &str) -> Result<(Ref, Ref, String, String)> {
         let all = join_all(self.apps().await?.into_iter().map(|a| a.0).map(|app| async move {
@@ -837,6 +866,9 @@ impl Desktop {
         // A control's number isn't something it says.
         let count: Vec<usize> = l.iter().map(|t| hits(&matching::norm(t.split_once(' ').map_or(t, |x| x.1)))).collect();
         // Lines with every word when there are any, else those with some.
+        if words.is_empty() || count.iter().any(|n| *n > 0) && l.iter().map(|t| t.chars().count() + 1).sum::<usize>() <= matching::WHOLE {
+            return l.join("\n");
+        }
         let least = if count.contains(&words.len()) { words.len() } else { 1 };
         let found = l.iter().zip(count).filter(|(_, n)| *n >= least).map(|(t, _)| t);
         found.take(120).map(String::as_str).collect::<Vec<_>>().join("\n")
@@ -996,6 +1028,13 @@ impl Desktop {
         self.call::<_, bool>(tab, "org.a11y.atspi.Action", "DoAction", &(0i32,)).await.unwrap_or(false)
     }
 
+    /// Where something is in its window now.
+    pub async fn place(&self, at: &Ref) -> Option<[f64; 4]> {
+        let b = self.extents(at.clone()).await?;
+        let k = f64::from_bits(self.dense.load(Ordering::Relaxed)).max(1.0);
+        (b.2 > 0 && b.3 > 0).then(|| [b.0, b.1, b.2, b.3].map(|v| v as f64 / k))
+    }
+
     /// Where the address stands in the window last looked at.
     pub fn bar(&self) -> Option<(Ref, [f64; 4])> {
         self.page.lock().unwrap().bar.clone()
@@ -1013,6 +1052,27 @@ impl Desktop {
 
     /// The tabs of all windows of a browser, front windows or not: (tab, title, the title of its window).
     pub async fn all_tabs(&self, pid: u32) -> Vec<(Ref, String, String)> {
+        let end = Instant::now() + Duration::from_millis(800);
+        loop {
+            let all = self.tabs_told(pid).await;
+            // One that nobody has asked anything yet needs a moment to say it.
+            if !all.is_empty() || Instant::now() > end || !self.rouse_all(pid).await {
+                return all;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }
+
+    /// Whether the program is one that only tells what it shows after being asked, which is done here.
+    pub async fn rouse_all(&self, pid: u32) -> bool {
+        let mut any = false;
+        for (app, _) in self.apps().await.unwrap_or_default().into_iter().filter(|a| a.1 == pid) {
+            any |= self.kit(&app).await == "Chromium" && self.call::<_, HashMap<String, String>>(&app, ACC, "GetAttributes", &()).await.is_ok();
+        }
+        any
+    }
+
+    async fn tabs_told(&self, pid: u32) -> Vec<(Ref, String, String)> {
         let mut out = vec![];
         for (app, _) in self.apps().await.unwrap_or_default().into_iter().filter(|a| a.1 == pid) {
             for frame in self.call::<_, Vec<Ref>>(&app, ACC, "GetChildren", &()).await.unwrap_or_default() {
@@ -1038,10 +1098,15 @@ impl Desktop {
         true
     }
 
-    /// Presses a control through its own action, with no pointer involved.
+    /// Presses a control through its own action, with no pointer involved. False where it has none for that: GTK also lists what its menus and keys do,
+    /// "buffer.delete-line" first of all in a text, "listitem.scroll-to" for a file. Such names have a dot, "click" and "press" don't.
     pub async fn press(&self, n: &Node) -> Result<bool> {
-        let r: Result<bool> = self.call(&n.at, "org.a11y.atspi.Action", "DoAction", &(0i32,)).await;
-        Ok(r.unwrap_or(false))
+        if matches!(n.role, "textbox" | "terminal") {
+            return Ok(false);
+        }
+        let all: Vec<(String, String, String)> = self.call(&n.at, "org.a11y.atspi.Action", "GetActions", &()).await.unwrap_or_default();
+        let Some(i) = all.iter().position(|a| !a.0.contains('.')) else { return Ok(false) };
+        Ok(self.call::<_, bool>(&n.at, "org.a11y.atspi.Action", "DoAction", &(i as i32,)).await.unwrap_or(false))
     }
 
     pub async fn focus(&self, n: &Node) -> bool {

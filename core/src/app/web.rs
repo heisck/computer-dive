@@ -144,7 +144,7 @@ impl App {
             // The address of a tab the user has opened themselves is only known once it is in front.
             for (tab, title, window) in sure.into_iter().take(1).chain(likely.into_iter().take(2)) {
                 self.point_at_bar(a);
-                a.show_tab(&tab).await;
+                self.show_tab(a, &tab).await;
                 let w = mine.iter().find(|w| s(w, "title") == window).or(mine.first()).map(id);
                 self.in_front(w.filter(|w| Some(*w) != own(&all))).await?;
                 if self.until(1500, |now| now.front() == Some(&tab) && !now.url.is_empty()).await && (home.is_some() || self.shown_is(&host).await) {
@@ -179,7 +179,7 @@ impl App {
             b.go(url)?;
             if let ([w], None) = (&mine[..], here) {
                 // The only one it can come up in.
-                let _ = d.focus_window(id(w)).await;
+                let _ = self.raise(id(w)).await;
             }
         }
         // Until the page has come: another document, with an address.
@@ -195,7 +195,7 @@ impl App {
             let shown = front(&now).map(id);
             if let Some(w) = changed.filter(|_| !same).map(|w| id(w)).filter(|w| Some(*w) != shown && raised != *w) {
                 raised = w;
-                let _ = d.focus_window(w).await;
+                let _ = self.raise(w).await;
                 continue;
             }
             if its.iter().any(|w| Some(id(w)) == shown) {
@@ -272,6 +272,16 @@ impl App {
         d.key(chord).await
     }
 
+    /// The titles of the tabs in the user's browser while another window is in front. With the browser in front the look itself tells them.
+    pub(super) async fn their_tabs(&self, all: &[Value]) -> Vec<String> {
+        let (Ok(a), Some(b)) = (self.reader(), theirs().await) else { return vec![] };
+        let its = apps::windows(all, &b.name);
+        match its.first().and_then(|w| w["pid"].as_u64()) {
+            Some(pid) if its.iter().all(|w| w["focused"] != true) => a.all_tabs(pid as u32).await.into_iter().map(|t| t.1).collect(),
+            _ => vec![],
+        }
+    }
+
     /// Remembers what the tab in front shows, so that it is gone on with there when its address is wanted again.
     pub(super) fn seen_tab(&self, p: &a11y::Page) {
         if let Some(t) = p.front().filter(|_| p.url.starts_with("http")) {
@@ -294,6 +304,15 @@ impl App {
         self.tabs.lock().unwrap().iter().rev().filter(|t| again(url, &t.1)).map(|t| t.0.clone()).collect()
     }
 
+    /// Puts a tab at the front of its window, with the pointer on it.
+    async fn show_tab(&self, a: &a11y::Desktop, tab: &a11y::Ref) {
+        if let (Some(b), Some(w)) = (a.place(tab).await, front(&self.windows().await)) {
+            let n = |k: &str| w[k].as_f64().unwrap_or(0.0);
+            self.cursor(n("x") + b[0] + (b[2] / 2.0).min(70.0), n("y") + b[1] + b[3] / 2.0, "click");
+        }
+        a.show_tab(tab).await;
+    }
+
     fn point_at_bar(&self, a: &a11y::Desktop) {
         if let Some((_, b)) = a.bar() {
             self.cursor(b[0] + 60.0_f64.min(b[2] / 2.0), b[1] + b[3] / 2.0, "click");
@@ -302,15 +321,20 @@ impl App {
 
     /// Brings a window to the front and waits until it is there.
     pub(super) async fn in_front(&self, w: Option<u64>) -> Result<()> {
-        let (Some(w), Some(d)) = (w, &self.desk) else { return Ok(()) };
-        d.focus_window(w).await?;
+        let Some(w) = w.filter(|_| self.desk.is_some()) else { return Ok(()) };
+        self.raise(w).await?;
         for _ in 0..60 {
             if front(&self.windows().await).map(id) == Some(w) {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
-        bail!("the browser's window did not come to the front")
+        // One with a dialog open doesn't come up itself, the dialog does.
+        let all = self.windows().await;
+        if let (Some(f), Some(w)) = (front(&all), all.iter().find(|x| x["id"] == w)) && f["pid"] == w["pid"] {
+            return Ok(());
+        }
+        bail!("that window did not come to the front")
     }
 
     /// The browser in use with its tabs, its window brought to the front if another is.
@@ -324,7 +348,13 @@ impl App {
         let w = apps::windows(&all, &b.name).into_iter().max_by_key(|w| w["z"].as_i64()).map(id).ok_or_else(|| anyhow!("no window of {} is open", b.name))?;
         self.in_front(Some(w)).await?;
         let all = self.windows().await;
-        let p = a.page(&all).await.filter(|p| p.browser()).ok_or_else(|| anyhow!("{} doesn't tell its tabs; use key('ctrl+Tab') and a picture", b.name))?;
+        let mut p = a.page(&all).await.filter(|p| p.browser());
+        if p.is_none() && let Some(pid) = front(&all).and_then(|w| w["pid"].as_u64()) {
+            // It may never have been asked.
+            a.all_tabs(pid as u32).await;
+            p = a.page(&all).await.filter(|p| p.browser());
+        }
+        let p = p.ok_or_else(|| anyhow!("{} doesn't tell its tabs; use key('ctrl+Tab') and a picture", b.name))?;
         Ok((all, p))
     }
 
@@ -375,7 +405,7 @@ impl App {
                     t
                 }
             };
-            a.show_tab(&tab).await;
+            self.show_tab(a, &tab).await;
             if !self.until(1500, |now| now.front() == Some(&tab)).await {
                 bail!("the tab \"{title}\" did not come to the front");
             }

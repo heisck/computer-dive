@@ -120,6 +120,10 @@ pub struct Brain {
     hinted: tokio::sync::Notify,
     /// Counts up whenever the model begins to think and whenever something comes of it.
     thought: AtomicU64,
+    /// Its turn is being ended only to be asked anew.
+    again: AtomicBool,
+    /// It has been asked and has begun on nothing yet.
+    musing_only: AtomicBool,
     /// The label says that it is thinking.
     musing: AtomicBool,
     coaching: AtomicBool,
@@ -225,6 +229,8 @@ impl Brain {
             hinted: Default::default(),
             thought: Default::default(),
             musing: Default::default(),
+            musing_only: Default::default(),
+            again: Default::default(),
             coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
         })
@@ -333,11 +339,52 @@ impl Brain {
         jobs.drain(..old);
     }
 
+    /// The rest of the sentence that began the job has come, and the model has done no more than think about its beginning. "Draw a chessboard" and
+    /// "in the paint tab" are two different jobs, and it would only hear of the second after it had done the first: so it is asked anew, for the whole.
+    async fn anew(&self, rest: &str) -> Option<String> {
+        let begun = self.goal.lock().unwrap().as_ref().filter(|g| g.unfinished).map(|g| g.text.clone())?;
+        self.restart(format!("{begun} {rest}")).await
+    }
+
+    /// Takes back a request that the model has only been thinking about, for `whole` to be asked in its place. None if it has done something already.
+    async fn restart(&self, whole: String) -> Option<String> {
+        if !self.musing_only.load(Ordering::SeqCst) || !self.working() || self.halting.load(Ordering::SeqCst) || !self.open.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.again.store(true, Ordering::SeqCst);
+        self.halting.store(true, Ordering::SeqCst);
+        self.cancel().await;
+        let mut busy = self.busy.subscribe();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), busy.wait_for(|b| !b)).await;
+        self.halting.store(false, Ordering::SeqCst);
+        self.again.store(false, Ordering::SeqCst);
+        self.history.lock().unwrap().pop();
+        let _ = self.log.send(json!({"t": "anew", "text": whole}));
+        Some(whole)
+    }
+
+    /// The sentence the model has the beginning of was heard better at its end: `whole` is all of it.
+    pub async fn reheard(self: &Arc<Self>, whole: &str) -> Result<()> {
+        if let Some(w) = self.restart(whole.into()).await {
+            return self.put(&w, false, None).await;
+        }
+        if let Some(g) = self.goal.lock().unwrap().as_mut().filter(|g| g.unfinished) {
+            (g.text, g.unfinished) = (whole.into(), false);
+        }
+        self.put(&format!("(Part of that sentence was misheard. All of it, heard better: \"{whole}\" Go by this from here on, and put right what you did because of the other words.)"), false, None).await
+    }
+
     /// `unfinished` = the user is still talking.
     pub async fn ask(self: &Arc<Self>, text: &str, unfinished: bool) -> Result<()> {
+        let whole = if text.starts_with('(') { None } else { self.anew(text).await };
+        self.put(text, unfinished, whole).await
+    }
+
+    async fn put(self: &Arc<Self>, text: &str, unfinished: bool, whole: Option<String>) -> Result<()> {
         let t0 = Instant::now();
         // Not the user's words but ours about something that happened.
         let ours = text.starts_with('(');
+        let text = whole.as_deref().unwrap_or(text);
         if self.halting.load(Ordering::SeqCst) {
             // Halted work ends within a few milliseconds; what comes next starts clean, with a fresh screen.
             let mut busy = self.busy.subscribe();
@@ -419,10 +466,12 @@ impl Brain {
             self.busy.send_replace(true);
             self.app.show(json!({"t": "state", "mode": "thinking"}));
             self.thinks();
+            self.musing_only.store(true, Ordering::SeqCst);
             self.app.watch_screen();
             let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
             // The model goes by this look, so that is where it works from here on.
             self.app.works_here().await;
+            screen += &self.app.also_open().await;
             let this = if ours { String::new() } else { self.app.pointed().await };
             if !this.is_empty() {
                 screen += &format!("\n({this})");
@@ -715,8 +764,14 @@ impl Brain {
             // Something added just as a turn ended gets a turn of its own from the CLI.
             "system" if m["subtype"] == "init" && self.working() => {
                 self.open.store(true, Ordering::SeqCst);
-                let mut t = self.turn.lock().unwrap();
-                t.told = t.asks;
+                {
+                    let mut t = self.turn.lock().unwrap();
+                    t.told = t.asks;
+                }
+                // Halted before the CLI had begun, when it has nothing to halt yet and forgets that it was told to.
+                if self.halting.load(Ordering::SeqCst) {
+                    self.cancel().await;
+                }
             }
             "system" if m["subtype"] == "init" => {
                 self.open.store(true, Ordering::SeqCst);
@@ -897,6 +952,7 @@ impl Brain {
 
     /// Something has come of it: the label is what the job is after again.
     fn thought(&self) {
+        self.musing_only.store(false, Ordering::SeqCst);
         self.thought.fetch_add(1, Ordering::SeqCst);
         if self.musing.swap(false, Ordering::SeqCst) {
             let label = self.goal.lock().unwrap().as_ref().map(|g| g.label.clone()).unwrap_or_default();
@@ -911,6 +967,12 @@ impl Brain {
         self.app.unwatch();
         self.hints.lock().unwrap().clear();
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
+        if halted && self.again.load(Ordering::SeqCst) {
+            // Nobody stopped it: the same is asked again right away, with the rest of the sentence.
+            *self.goal.lock().unwrap() = None;
+            self.busy.send_replace(false);
+            return;
+        }
         self.busy.send_replace(false);
         let text = t.text.trim().trim_matches('`').to_string();
         let answer: String = if text == "-" { String::new() } else { text.chars().take(200).collect() };

@@ -99,14 +99,32 @@ pub fn site(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether all words of `what` are in `text`. A short one, like X, has to be a word by itself.
+/// Whether all words of `what` are in `text`. A short one, like X, has to be a word by itself. A dash or dot between them is no word: "Weaving - Wikipedia".
 pub fn about(text: &str, what: &str) -> bool {
     let (has, what) = (text.to_lowercase(), what.to_lowercase());
     let words: Vec<&str> = has.split(|c: char| !c.is_alphanumeric()).collect();
-    what.split_whitespace().all(|x| words.contains(&x) || x.chars().count() > 3 && has.contains(x))
+    let mut asked = what.split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).peekable();
+    asked.peek().is_some() && asked.all(|x| words.contains(&x) || x.chars().count() > 3 && has.contains(x))
 }
 
-/// The lines that fit `q` best with what follows them, or the text from its start without a `q`; like `read` in agent.js.
+/// Whether a window called `title` is of the file `name`: programs write it out, "sales.ods — LibreOffice Calc", some after a mark for changes.
+pub fn holds_file(title: &str, name: &str) -> bool {
+    let (title, name) = (title.to_lowercase(), name.trim().to_lowercase());
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "-_./".contains(c));
+    name.contains('.') && title.match_indices(&name).any(|(i, m)| !part(title[..i].chars().next_back()) && !part(title[i + m.len()..].chars().next()))
+}
+
+/// What a name ends in when it is a file's and never an address.
+const FILES: [&str; 34] = [
+    "txt", "odt", "ods", "odp", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "tsv", "rtf", "pdf", "epub", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp3", "wav", "ogg", "flac", "webm", "mkv", "html", "htm", "css", "js", "json", "xml", "log",
+];
+
+/// As much text as is given whole when something in it is asked about. What an excerpt leaves out is taken for not being there.
+pub const WHOLE: usize = 2000;
+/// Said below an excerpt.
+pub const MORE: &str = "(only the lines about that; there is more here, which read() gives)";
+
+/// The lines that fit `q` best with what follows them, or the text from its start without a `q`, and all of it when it is short; like `read` in agent.js.
 pub fn pick(lines: &[String], q: &str) -> String {
     let short = |l: &str, n: usize| if l.chars().count() > n { l.chars().take(n - 1).chain(['…']).collect() } else { l.to_string() };
     let q = norm(q);
@@ -121,6 +139,9 @@ pub fn pick(lines: &[String], q: &str) -> String {
         if hit > 0.0 {
             hits.push((hit + if l.chars().any(|c| c.is_ascii_digit()) { 0.1 } else { 0.0 } + if l.chars().count() < 60 { 0.1 } else { 0.0 }, i));
         }
+    }
+    if !hits.is_empty() && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() <= WHOLE {
+        return lines.join("\n");
     }
     hits.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let (mut take, mut size) = (std::collections::BTreeSet::new(), 0);
@@ -141,7 +162,7 @@ pub fn pick(lines: &[String], q: &str) -> String {
         out += &short(&lines[i], 400);
         was = Some(i);
     }
-    out
+    if out.is_empty() { out } else { format!("{out}\n{MORE}") }
 }
 
 /// Turns what the user or model wrote into a web address, if it is one.
@@ -156,8 +177,15 @@ pub fn url(s: &str) -> Option<String> {
     let host = s.split(['/', '?', '#']).next().unwrap_or("");
     let bare = host.split(':').next().unwrap_or("");
     let tld = bare.rsplit('.').next().unwrap_or("");
-    let ok = !s.contains(' ') && (bare == "localhost" || (bare.contains('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())));
+    let ok = !s.contains(' ') && !FILES.contains(&tld.to_lowercase().as_str()) && (bare == "localhost" || (bare.contains('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())));
     ok.then(|| if bare == "localhost" { format!("http://{s}") } else { format!("https://{s}") })
+}
+
+/// Year, month and day of a date written like 2027-03-14.
+pub fn date(s: &str) -> Option<[u32; 3]> {
+    let p: Vec<u32> = s.trim().split('-').map(str::parse).collect::<Result<_, _>>().ok()?;
+    let d: [u32; 3] = p.try_into().ok()?;
+    ((1000..10000).contains(&d[0]) && (1..13).contains(&d[1]) && (1..32).contains(&d[2])).then_some(d)
 }
 
 /// A file or folder that is there, from its path.
@@ -194,10 +222,15 @@ mod tests {
     #[test]
     fn reading() {
         let l: Vec<String> = ["Shop", "Red shoes", "In stock", "GHS 40", "Free returns", "About us", "Blue hats", "Sold out"].map(Into::into).to_vec();
-        assert_eq!(pick(&l, "red shoes"), "Red shoes\nIn stock\nGHS 40\nFree returns");
+        assert_eq!(pick(&l, "red shoes"), l.join("\n"), "a short text whole");
+        let long: Vec<String> = l.iter().cloned().chain((0..99).map(|i| format!("Something else entirely, line {i}"))).collect();
+        assert_eq!(pick(&long, "red shoes"), format!("Red shoes\nIn stock\nGHS 40\nFree returns\n{MORE}"));
         assert_eq!(pick(&l, ""), l.join("\n"));
         assert_eq!(pick(&l, "green"), "");
         assert!(about("A song - YouTube", "youtube song") && !about("Example", "x") && about("Home / X", "x"));
+        assert!(about("Weaving - Wikipedia — Mozilla Firefox", "Weaving - Wikipedia") && about("notes.txt (~/Documents) - Text Editor", "notes.txt") && !about("Inbox", "-"));
+        assert!(holds_file("notes.md - Visual Studio Code", "notes.md") && holds_file("*Notes.md (~/x) - Text Editor", "notes.md") && holds_file("● a.py - code", "a.py"));
+        assert!(!holds_file("old-notes.md - code", "notes.md") && !holds_file("notes.md.bak", "notes.md") && !holds_file("www.chess.com", "chess.com") && !holds_file("Notes", "notes"));
     }
     #[test]
     fn addresses() {
@@ -205,8 +238,11 @@ mod tests {
         assert_eq!(url("localhost:3000").as_deref(), Some("http://localhost:3000"));
         assert_eq!(url("hello world"), None);
         assert_eq!(url("notes"), None);
+        assert_eq!((url("sales.ods"), url("Letter.TXT")), (None, None));
+        assert_eq!(url("example.com/a.pdf").as_deref(), Some("https://example.com/a.pdf"));
         assert_eq!(file("/nothing/here"), None);
         assert_eq!(url("version 2.5"), None);
+        assert_eq!((date(" 2027-03-14"), date("14-03-2027"), date("2027-13-01"), date("12")), (Some([2027, 3, 14]), None, None, None));
         assert_eq!(site("Gmail"), Some("https://mail.google.com/"));
         assert_eq!(encode("a b&c"), "a+b%26c");
     }
