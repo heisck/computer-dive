@@ -9,7 +9,9 @@ class Core:
         assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"
         chrome = sorted(pathlib.Path(os.environ.get("REAL_HOME", os.environ["HOME"]), ".cache/ms-playwright").glob("chromium-*/chrome-linux64/chrome"))[-1]
         self.dir = os.path.join(os.environ["XDG_RUNTIME_DIR"], "computer-dive")
-        e = {**os.environ, "DIVE_BROWSER": str(chrome), "DIVE_START_URL": url, "DIVE_HOME": str(REPO), "DIVE_DRY": "1", "DIVE_WEB": "own", **(env or {})}
+        # Another version, for a comparison, goes with the scripts of its own tree.
+        repo = next((d for d in BIN.parents if (d / "eyes/dive_eyes.py").exists()), REPO)
+        e = {**os.environ, "DIVE_BROWSER": str(chrome), "DIVE_START_URL": url, "DIVE_HOME": str(repo), "DIVE_DRY": "1", "DIVE_WEB": "own", **(env or {})}
         if (e.get("DIVE_PROVIDER") == "gemini" or "gemini" in args) and e.get("REAL_DBUS"):
             # Only `agy` is given the real bus, for its keyring; the core and everything else stay on the private one.
             shim = pathlib.Path(self.dir).parent / "shim"; shim.mkdir(exist_ok=True)
@@ -35,5 +37,14 @@ class Core:
     def say(self, text, limit=None): return self.ask({"t": "text", "text": text}, limit=limit)
     def ui_send(self, m): self.ui.write(json.dumps(m) + "\n"); self.ui.flush()
     def close(self): self.p.terminate(); self.p.wait(10)
+
+def office(kind, body):
+    """A LibreOffice document as one plain file, which opens without a question first."""
+    ns = " ".join(f'xmlns:{n}="urn:oasis:names:tc:opendocument:xmlns:{n}:1.0"' for n in ("office", "text", "table"))
+    return f'<?xml version="1.0"?><office:document {ns} office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.{kind}"><office:body>{body}</office:body></office:document>'
+def report(lines): return office("text", "<office:text>" + "".join(f"<text:p>{t}</text:p>" for t in lines) + "</office:text>")
+def sheet(rows):
+    cell = lambda c: f'<table:table-cell office:value-type="float" office:value="{c}"><text:p>{c}</text:p></table:table-cell>' if isinstance(c, (int, float)) else f'<table:table-cell office:value-type="string"><text:p>{c}</text:p></table:table-cell>'
+    return office("spreadsheet", '<office:spreadsheet><table:table table:name="Sales">' + "".join("<table:table-row>" + "".join(map(cell, r)) + "</table:table-row>" for r in rows) + "</table:table></office:spreadsheet>")
 
 def pct(v, p): v = sorted(v); return v[min(len(v) - 1, int(len(v) * p))]

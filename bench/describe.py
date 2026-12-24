@@ -31,14 +31,22 @@ def keep(case):
     c.ask({"t": "shot", "path": str(out / f"{how}-{case}.jpg")})  # the screen is being looked at during a request
     ms = [c.look()["ms"] for _ in range(4)]; l = c.look()["r"]; c.ask({"t": "shot", "path": str(out / f"{how}-{case}.jpg")})
     (out / f"{how}-{case}.txt").write_text(f"{pct(ms, .5):.0f} ms, {len(l)} letters, {l.count(chr(10))} lines\n{l}\n"); print(case, f"{pct(ms, .5):.0f} ms, {len(l)} letters", l.split("\n")[0][:110], flush=True)
-if how == "apps":
-    alone = lambda cmd: subprocess.Popen(["env", "-i", *[f"{k}={v}" for k, v in {**os.environ, "HOME": str(home), "GTK_A11Y": "atspi"}.items() if k not in ("REAL_HOME", "REAL_DBUS")], *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+alone = lambda cmd: subprocess.Popen(["env", "-i", *[f"{k}={v}" for k, v in {**os.environ, "HOME": str(home), "GTK_A11Y": "atspi"}.items() if k not in ("REAL_HOME", "REAL_DBUS")], *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+def programs():
+    """What to start for each case, with something of its own to show."""
     work = home / "Project"; work.mkdir(); (work / "main.py").write_text("import sys\n\ndef greet(name):\n    return f'Hello {name}'\n\nprint(greet(sys.argv[1]))\n"); (work / "notes.md").write_text("# Notes\nBuy rice\n"); (work / "Pictures").mkdir()
-    CASES = {"settings": ["gnome-control-center", "display"], "files": ["nautilus", str(work)], "editor": ["gnome-text-editor", str(work / "notes.md")],
+    lo = ["libreoffice", f"-env:UserInstallation=file://{run}/lo", "--norestore", "--nologo"]
+    long = "The market opened at six and by noon most of the yam had gone. Traders from the north brought onions, and the rain held off until four. "
+    (work / "report.fodt").write_text(report(["Market report", *(f"{n}. {long * 3}" for n in range(1, 25))]))
+    items = "Yam Rice Beans Onions Pepper Tomatoes Plantain Cassava Maize Okra Garlic Ginger".split()
+    (work / "sales.fods").write_text(sheet([["Item", "Price", "Sold", "Town", "Seller"], *([t, 3 + n * 1.5, 40 - n, ["Accra", "Tamale", "Kumasi"][n % 3], ["Ama", "Kofi"][n % 2]] for n, t in enumerate(items))]))
+    return {"settings": ["gnome-control-center", "display"], "files": ["nautilus", str(work)], "editor": ["gnome-text-editor", str(work / "notes.md")],
+        "writer": [*lo, str(work / "report.fodt")], "calc": [*lo, str(work / "sales.fods")],
         "vscode": ["code", "--user-data-dir", str(run / "code"), "--extensions-dir", str(run / "ext"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes", "--password-store=basic", str(work), str(work / "main.py")]}
-    for case, cmd in CASES.items():
+if how == "apps":
+    for case, cmd in programs().items():
         if only and case not in only: continue
-        p = alone(cmd); settle(6 if case == "vscode" else 2, 6); go("window('maximize')"); time.sleep(1); keep(case); go("window('close')"); time.sleep(.6)
+        p = alone(cmd); settle(6 if case in ("vscode", "writer", "calc") else 2, 6); go("window('maximize')"); time.sleep(1); keep(case); go("window('close')"); time.sleep(.6)
 else:
     for n, (case, url) in enumerate((k, v) for k, v in PAGES.items() if not only or k in only):
         go(f"open({json.dumps(url)}{', {own: true}' if how == 'own' else ''})" + ("; window('maximize')" if n == 0 else "")); settle(2.5 if n == 0 else 1, float(os.environ.get("WAIT", 9)))
