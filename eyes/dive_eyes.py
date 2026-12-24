@@ -1,6 +1,6 @@
 """Copies live screen frames from PipeWire into shared memory for the core.
 Usage: dive_eyes.py <pipewire node id> <shared file>. Prints one line (the frame number) per frame.
-A line `off` on its input ends the capture and is answered with 0; `on <node id>` begins it anew, in a fifth of the time a fresh start of all this takes.
+A line `off` on its input ends the capture and is answered with 0; `on <node id>` begins it anew, without the time that starting all this takes.
 Layout: 8 u64 words (sequence, width, height, 0, time of slot 0..2 in µs, 0), then 3 frame slots of width*height*4 BGRx."""
 import ctypes, mmap, os, select, struct, sys, time
 import gi
