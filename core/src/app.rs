@@ -1044,6 +1044,14 @@ impl App {
                 self.went.store(self.window_at(p).await, Ordering::SeqCst);
             }
             let r = self.act_inner(a).await;
+            // A window that was clicked on comes to the front a moment later on a busy desktop; until then it would seem that the user went there.
+            let went = self.went.load(Ordering::SeqCst);
+            if at.is_some() && r.is_ok() && went != 0 && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.id != went) {
+                let end = Instant::now() + Duration::from_millis(400);
+                while Instant::now() < end && !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+            }
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
                 self.works_in(matches!(s(a, "do"), "open" | "tab" | "window" | "script" | "system")).await;

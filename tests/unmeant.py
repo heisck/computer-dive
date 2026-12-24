@@ -30,7 +30,7 @@ for gap in ("", "wait(400); ", ""):
 long = "the quick brown fox jumps over the lazy dog " * 4
 for code in (f"for(let i=0;i<60;i++) type('', '{long}'); key('Return')", "for(let i=0;i<60;i++) key('x', 50); key('Return')"):
     # What is on its way just as they get there still arrives: a few letters, never the Enter.
-    go("open('Slow thing'); wait(300)"); r = meanwhile(code); check(f"the user goes there in the middle of {code[:40]}…: the rest is not for their window, and it is said how far it came", theirs().startswith(had) and len(theirs()) < len(had) + 5 and "FAILED" in r and "pressed Return" not in r, r[-500:], theirs()); had = theirs()
+    go("open('Slow thing'); wait(300)"); r = meanwhile(code); check(f"the user goes there in the middle of {code[:40]}…: the rest is not for their window, and it is said how far it came, or it went on in its own", theirs().startswith(had) and len(theirs()) < len(had) + 5 and ("pressed Return" not in r if "FAILED" in r else title("Slow thing")["focused"]), r[-500:], theirs()); had = theirs()
 go("open('Slow thing'); wait(300)"); threading.Thread(target=away).start(); time.sleep(1.2); r = go("window('maximize'); wait(300)"); ws = [title(n)["w"] for n in ("Slow thing", "Notes to self")]
 check("the user is elsewhere: window('maximize') is for the window the work is in", ws[0] > 1200 > ws[1], r, ws); go("window('left', 'Slow thing'); wait(300)")
 go("open('Slow thing'); wait(300)"); meanwhile("click('Think'); click('Carry on')"); time.sleep(.3); subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(title("Slow thing")["id"])], capture_output=True)
