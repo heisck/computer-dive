@@ -9,6 +9,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
 import Mtk from 'gi://Mtk';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {BLUR, GLASS} from './shader.js';
 
@@ -87,6 +88,11 @@ class Lens {
     _again = 0;
     _asked = 0;
     _gone = false;
+    left = 0;
+    top = 0;
+    _set = '';
+    /** @type {any} */
+    _blurred = null;
 
     /** @param {any} shared @param {{radius: number, tone: number, frost: number, half: number[], unit: number}} shape */
     constructor(shared, shape) {
@@ -110,101 +116,81 @@ class Lens {
         const w = actor.width, h = actor.height;
         const box = boxOn(target, w, h);
         const extents = actor.get_transformed_extents();
-        if (box.width < 1 || box.height < 1 || !extents.size.width || !this._blit(context, target, box, extents))
+        if (box.width < 1 || box.height < 1 || !extents.size.width)
             return;
-        const pipeline = this._pipeline, copy = this._copy;
+        const copy = this._blit(context, target, box, extents);
+        if (!copy)
+            return;
+        const pipeline = this._pipeline;
         const frost = this.shape.frost;
         const blurred = frost > 0 ? this._blur() : copy;
-        pipeline.set_layer_texture(0, copy.texture);
-        pipeline.set_layer_texture(1, blurred.texture);
-        const set = (/** @type {string} */ name, /** @type {number[]} */ ...values) => {
-            const at = pipeline.get_uniform_location(name);
-            if (values.length === 1)
-                pipeline.set_uniform_1f(at, values[0]);
-            else
-                pipeline.set_uniform_float(at, values.length, 1, values);
-        };
         const unit = this.shape.unit; // the actor's units for one of the window's
         const [halfW, halfH] = [this.shape.half[0] * unit, this.shape.half[1] * unit];
         const radius = Math.min(this.shape.radius * unit, halfW, halfH);
         const least = Math.min(halfW, halfH) / unit;
-        set('u_uv0', (box.x - Math.floor(box.x)) / copy.width, (box.y - Math.floor(box.y)) / copy.height);
-        set('u_uvk', box.width / w / copy.width, box.height / h / copy.height);
-        set('u_box', w, h);
-        set('u_half', halfW, halfH);
-        set('u_shape', radius, Math.min(Math.max(11, least * 0.72), 24) * unit, Math.min(least * 0.82, 22) * unit, box.width / w);
-        set('u_look', this.shape.tone, frost, actor.get_paint_opacity() / 255);
+        const values = [
+            (box.x - this.left) / copy.width, (box.y - this.top) / copy.height,
+            box.width / w / copy.width, box.height / h / copy.height,
+            w, h, halfW, halfH,
+            radius, Math.min(Math.max(11, least * 0.72), 24) * unit, Math.min(least * 0.82, 22) * unit, box.width / w,
+            this.shape.tone, frost, actor.get_paint_opacity() / 255,
+        ];
+        const key = values.join();
+        if (key !== this._set || blurred !== this._blurred) {
+            this._set = key;
+            this._blurred = blurred;
+            pipeline.set_layer_texture(0, copy.texture);
+            pipeline.set_layer_texture(1, blurred.texture);
+            let i = 0;
+            for (const [at, size] of this._shared.uniforms) {
+                pipeline.set_uniform_float(at, size, 1, values.slice(i, i + size));
+                i += size;
+            }
+        }
         const draw = Clutter.PipelineNode.new(pipeline);
         draw.add_texture_rectangle(new Clutter.ActorBox({x1: 0, y1: 0, x2: w, y2: h}), 0, 0, 1, 1);
         node.add_child(draw);
     }
 
-    /** Brings the copy of what is behind up to date; false while there is nothing to show yet. */
+    /**
+     * Brings the copy of what is behind up to date; null while there is nothing to show yet. Only the glass itself is copied,
+     * not the room around it for its shadow: nothing else is ever looked through. And in one go: this runs in every frame.
+     */
     _blit(context, target, box, extents) {
-        const left = Math.floor(box.x), top = Math.floor(box.y);
-        const width = Math.ceil(box.x + box.width) - left, height = Math.ceil(box.y + box.height) - top;
+        const view = this._shared.views.get(target) ?? this._shared.viewOf(target);
+        const screen = view ?? {x: 0, y: 0, width: global.stage.width, height: global.stage.height};
+        const {x: ex, y: ey} = extents.origin, {width: ew, height: eh} = extents.size;
+        // A pixel of the stage in from its sides, so that what our page draws anew over it covers all of it.
+        const m = MARGIN * ew / this.actor.width + 1;
+        const x1 = Math.max(Math.ceil(ex + m), screen.x), y1 = Math.max(Math.ceil(ey + m), screen.y);
+        const x2 = Math.min(Math.floor(ex + ew - m), screen.x + screen.width), y2 = Math.min(Math.floor(ey + eh - m), screen.y + screen.height);
+        if (x2 <= x1 || y2 <= y1)
+            return null;
+        const kx = box.width / ew, ky = box.height / eh;
+        const left = Math.max(0, Math.ceil(box.x + (x1 - ex) * kx)), top = Math.max(0, Math.ceil(box.y + (y1 - ey) * ky));
+        const width = Math.min(target.get_width(), Math.floor(box.x + (x2 - ex) * kx)) - left;
+        const height = Math.min(target.get_height(), Math.floor(box.y + (y2 - ey) * ky)) - top;
+        if (width < 1 || height < 1)
+            return null;
         const from = `${left} ${top} ${width} ${height}`;
         if (!this._copy || this._copy.width !== width || this._copy.height !== height) {
             this._copy = canvas(this._shared.cogl, width, height);
             this._small = [];
             this._from = '';
         }
+        this.left = left;
+        this.top = top;
         // Only what the screen has drawn anew this time is sure to be what is behind, without our own glass or what lies on it.
         const region = context.get_redraw_clip();
-        const m = MARGIN * extents.size.width / this.actor.width;
-        // A rectangle of the stage, as much of it as is on the screen this is painted for: nothing outside is ever drawn.
-        const view = global.stage.peek_stage_views().find((/** @type {any} */ v) => v.get_framebuffer() === target);
-        const screen = new Mtk.Rectangle({x: 0, y: 0, width: global.stage.width, height: global.stage.height});
-        view?.get_layout(screen);
-        const onStage = (/** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ x2, /** @type {number} */ y2) => {
-            const [x, y] = [Math.max(x1, screen.x), Math.max(y1, screen.y)];
-            return new Mtk.Rectangle({x, y, width: Math.max(0, Math.min(x2, screen.x + screen.width) - x), height: Math.max(0, Math.min(y2, screen.y + screen.height) - y)});
-        };
-        const {x: ex, y: ey} = extents.origin, {width: ew, height: eh} = extents.size;
-        const whole = onStage(Math.floor(ex), Math.floor(ey), Math.ceil(ex + ew), Math.ceil(ey + eh));
-        // The glass itself, without the room around it for its shadow: all that is ever looked through.
-        const glass = onStage(Math.ceil(ex + m + 1), Math.ceil(ey + m + 1), Math.floor(ex + ew - m - 1), Math.floor(ey + eh - m - 1));
-        if (!whole.width || !whole.height)
-            return false;
-        const covered = (/** @type {any} */ r) => !region || !r.width || !r.height || region.contains_rectangle(r) === Mtk.RegionOverlap.IN;
-        const take = (x1, y1, x2, y2) => {
-            const [a, b] = [Math.max(x1, left, 0), Math.max(y1, top, 0)];
-            const [c, d] = [Math.min(x2, left + width, target.get_width()), Math.min(y2, top + height, target.get_height())];
-            if (c > a && d > b)
-                target.blit(this._copy.buffer, a, b, a - left, b - top, c - a, d - b);
-        };
-        if (covered(whole)) {
-            take(left, top, left + width, top + height);
+        const covered = region ? region.contains_rectangle(new Mtk.Rectangle({x: x1, y: y1, width: x2 - x1, height: y2 - y1})) : Mtk.RegionOverlap.IN;
+        if (covered === Mtk.RegionOverlap.IN) {
+            target.blit(this._copy.buffer, left, top, 0, 0, width, height);
             this._settle(from);
-            return true;
-        }
-        // The clip is in the stage's units. Its rectangles can't be read from here (Mtk.Region.get_rectangle crashes the
-        // shell), so the box of the lens is halved and halved again where the clip covers only some of it.
-        const kx = box.width / extents.size.width, ky = box.height / extents.size.height;
-        const px = (/** @type {number} */ sx) => box.x + (sx - extents.origin.x) * kx;
-        const py = (/** @type {number} */ sy) => box.y + (sy - extents.origin.y) * ky;
-        const part = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {number} */ h) => {
-            const covered = region.contains_rectangle(new Mtk.Rectangle({x, y, width: w, height: h}));
-            if (covered === Mtk.RegionOverlap.IN) {
-                take(Math.ceil(px(x)), Math.ceil(py(y)), Math.floor(px(x + w)), Math.floor(py(y + h)));
-            } else if (covered === Mtk.RegionOverlap.PART && (w > 6 || h > 6)) {
-                const [a, b] = [Math.ceil(w / 2), Math.ceil(h / 2)];
-                part(x, y, a, b);
-                if (w > a)
-                    part(x + a, y, w - a, b);
-                if (h > b)
-                    part(x, y + b, a, h - b);
-                if (w > a && h > b)
-                    part(x + a, y + b, w - a, h - b);
-            }
-        };
-        part(whole.x, whole.y, whole.width, whole.height);
-        // What bends into view from outside this part must be drawn too: once more, all of it, unless all the glass was drawn anyway.
-        if (covered(glass))
-            this._settle(from);
-        else
+        } else if (covered === Mtk.RegionOverlap.PART || this._from !== from) {
+            // Something under it changed in part, or it has moved: once more, with all of it drawn.
             this._redraw();
-        return this._from !== '';
+        }
+        return this._from !== '' ? this._copy : null;
     }
 
     _settle(from) {
@@ -283,7 +269,7 @@ class Pane {
     /** @param {any} shared @param {number} width of the window, in its own units @param {Shape[]} shapes */
     set(shared, width, shapes) {
         this.width = width;
-        const kept = new Map();
+        const kept = new Map(), fresh = [];
         for (const {id, x, y, w, h, radius, tone} of shapes) {
             const shape = {radius, tone, frost: tone ? 1 : 0, half: [w / 2, h / 2], unit: 1};
             let lens = this.lenses.get(id);
@@ -293,10 +279,8 @@ class Pane {
             } else {
                 lens = new Lens(shared, shape);
                 // It unfolds as the page's own things do. The bead has its own way of coming (pose).
-                if (tone) {
-                    lens.actor.set({scale_x: 0.9, scale_y: 0.9, opacity: 0});
-                    lens.actor.ease({scale_x: 1, scale_y: 1, opacity: 255, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
-                }
+                if (tone)
+                    fresh.push(lens);
             }
             lens.at = [x, y, w, h];
             kept.set(id, lens);
@@ -304,6 +288,11 @@ class Pane {
         this.lenses.forEach(lens => lens.fade());
         this.lenses = kept;
         this.follow();
+        // Only once they are on the stage, or they don't move at all.
+        for (const lens of this.window ? fresh : []) {
+            lens.actor.set({scale_x: 0.9, scale_y: 0.9, opacity: 0});
+            lens.actor.ease({scale_x: 1, scale_y: 1, opacity: 255, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+        }
     }
 
     /** Finds its window, if it has a new one, and puts the lenses under it. */
@@ -318,7 +307,7 @@ class Pane {
                 const meta = found.meta_window;
                 this._signals = [
                     ...['position-changed', 'size-changed'].map(what => [meta, meta.connect(what, () => this.place())]),
-                    ...['position', 'size', 'visible'].map(what => [found, found.connect(`notify::${what}`, () => this.place())]),
+                    [found, found.connect('notify::visible', () => this.place())],
                     [found, found.connect('destroy', () => {
                         this.window = null;
                         this._signals = [];
@@ -335,7 +324,8 @@ class Pane {
         // While it is between two windows (typing swaps the bead's) the glass stays where it was.
         if (!window || !this.width)
             return;
-        const parent = window.get_parent(), factor = window.width / this.width;
+        // From the window, not its actor: that one is moved only later.
+        const parent = window.get_parent(), rect = window.meta_window.get_buffer_rect(), factor = rect.width / this.width;
         this.lenses.forEach(lens => {
             const [x, y] = lens.at, [w, h] = lens.at.slice(2);
             const actor = lens.actor;
@@ -348,7 +338,7 @@ class Pane {
                     parent.set_child_below_sibling(actor, window);
             }
             lens.shape.unit = factor;
-            actor.set_position(window.x + (x - MARGIN) * factor, window.y + (y - MARGIN) * factor);
+            actor.set_position(rect.x + (x - MARGIN) * factor, rect.y + (y - MARGIN) * factor);
             actor.set_size((w + 2 * MARGIN) * factor, (h + 2 * MARGIN) * factor);
             actor.visible = window.visible;
         });
@@ -386,11 +376,13 @@ export class Glass {
     /** @type {any} */
     _shared = null;
     _pending = 0;
+    _monitors = 0;
     /** @type {number[]} */
     _signals = [];
 
     constructor() {
         this._signals = [global.display.connect('window-created', () => this._later()), global.display.connect('restacked', () => this._later())];
+        this._monitors = Main.layoutManager.connect('monitors-changed', () => this._shared?.views.clear());
     }
 
     _later() {
@@ -432,7 +424,27 @@ export class Glass {
 
     _make() {
         const cogl = global.stage.get_context().get_backend().get_cogl_context();
-        return {cogl, pipeline: pipelineOf(GLASS, cogl), blur: pipelineOf(BLUR, cogl)};
+        const pipeline = pipelineOf(GLASS, cogl);
+        /** Where each screen lies on the stage, by what it is painted into. @type {Map<any, any>} */
+        const views = new Map();
+        return {
+            cogl, pipeline, blur: pipelineOf(BLUR, cogl), views,
+            // In the order the values are given in (Lens.paint), each with how many numbers it takes.
+            uniforms: [['u_uv0', 2], ['u_uvk', 2], ['u_box', 2], ['u_half', 2], ['u_shape', 4], ['u_look', 3]].map(
+                ([name, size]) => [pipeline.get_uniform_location(name), size]),
+            viewOf: (/** @type {any} */ framebuffer) => {
+                const view = global.stage.peek_stage_views().find((/** @type {any} */ v) => v.get_framebuffer() === framebuffer);
+                const layout = new Mtk.Rectangle();
+                view?.get_layout(layout);
+                const found = view ? {x: layout.x, y: layout.y, width: layout.width, height: layout.height} : null;
+                // Not for ever: a screenshot is painted into a framebuffer of its own.
+                if (views.size > 8)
+                    views.clear();
+                if (found)
+                    views.set(framebuffer, found);
+                return found;
+            },
+        };
     }
 
     /**
@@ -470,6 +482,7 @@ export class Glass {
         if (this._pending)
             GLib.source_remove(this._pending);
         this._signals.forEach(id => global.display.disconnect(id));
+        Main.layoutManager.disconnect(this._monitors);
         this._panes.forEach(pane => pane.destroy());
         this._panes.clear();
         this._shared = null;
