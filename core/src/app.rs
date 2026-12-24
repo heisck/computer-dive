@@ -1117,10 +1117,14 @@ impl App {
     /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
     /// after that is meant for it. Gives the window in front.
     async fn known_front(&self) -> Result<u64> {
+        let mut all = vec![];
         if let Some(d) = &self.desk {
             d.keys_there().await;
+            all = match d.windows_in(Duration::from_secs(3)).await {
+                Err(e) if e.is::<tokio::time::error::Elapsed>() => bail!("the desktop is too busy to say which window is in front, so this was not done"),
+                all => all.unwrap_or_default(),
+            };
         }
-        let all = self.windows().await;
         let mut b = self.bench.lock().unwrap();
         let Some(now) = front(&all) else { return Ok(0) };
         let (id, pid) = (now["id"].as_u64().unwrap_or(0), now["pid"].as_u64().unwrap_or(0));

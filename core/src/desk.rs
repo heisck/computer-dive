@@ -375,7 +375,7 @@ impl Desk {
     pub async fn keys_there(&self) {
         let Some(at) = self.keyed.lock().unwrap().take() else { return };
         // GNOME counts the time since it last handled a key, ours too.
-        while at.elapsed() < Duration::from_millis(300) && self.idle().await.is_some_and(|t| t > at.elapsed()) {
+        while at.elapsed() < Duration::from_secs(1) && self.idle().await.is_some_and(|t| t > at.elapsed()) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
@@ -511,8 +511,13 @@ impl Desk {
     }
 
     pub async fn windows(&self) -> Result<Vec<Value>> {
+        self.windows_in(Duration::from_millis(300)).await
+    }
+
+    /// The windows, once a busy desktop gets round to saying which there are.
+    pub async fn windows_in(&self, wait: Duration) -> Result<Vec<Value>> {
         let r = tokio::time::timeout(
-            Duration::from_millis(300),
+            wait,
             self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "GetWindows", &()),
         )
         .await??;
