@@ -1,7 +1,8 @@
 """Words, the commit rule, clause splitting and end-of-utterance rules. Pure Python: no model, no audio.
 
-Commit rule (local agreement): a word becomes `stable` once two decodes in a row give it at the same place, and is
-never changed again. Punctuation is kept beside the word as a hint for splitting, never inside `stable`.
+Commit rule (local agreement): a word becomes `stable` once two decodes in a row give it at the same place. Until it has been
+sent, a later decode that heard more of the sentence may still read it differently; what was sent is put right at the end of
+the utterance. Punctuation is kept beside the word as a hint for splitting, never inside `stable`.
 """
 from __future__ import annotations
 
@@ -48,26 +49,28 @@ class Committer:
 
     def __init__(self, hold_s: float = 0.3, span_s: float = 0.35):
         self.hold_s, self.span_s = hold_s, span_s
-        self.words: list[Word] = []     # committed, append-only
+        self.words: list[Word] = []     # committed; those already sent never change
         self.tail: list[Word] = []      # latest unconfirmed words
+        self.newest: tuple[float, list[Word]] = (0.0, [])  # (where its audio began, the newest hypothesis)
         self._past: list[tuple[float, list[Word]]] = []   # (audio_end, hypothesis)
 
     def all(self) -> list[Word]:
         return self.words + self.tail
 
-    def _split(self, hyp: list[Word], *, newest: bool) -> list[Word]:
-        """The part of a hypothesis that comes after the committed words (it may start before or after them)."""
-        if not self.words:
+    @staticmethod
+    def _after(hyp: list[Word], words: list[Word], *, newest: bool = False) -> list[Word]:
+        """The part of a hypothesis that comes after `words` (it may start before or after them)."""
+        if not words:
             return hyp
-        last = self.words[-1]
-        for k in range(min(3, len(self.words)), 0, -1):
-            want = [w.norm for w in self.words[-k:]]
+        last = words[-1]
+        for k in range(min(3, len(words)), 0, -1):
+            want = [w.norm for w in words[-k:]]
             found = [j for j in range(k, len(hyp) + 1)
                      if [w.norm for w in hyp[j - k:j]] == want and abs(hyp[j - 1].start - last.start) < 0.5]
             if found:
                 best = min(found, key=lambda j: abs(hyp[j - 1].start - last.start))
                 if newest:
-                    for mine, new in zip(self.words[-k:], hyp[best - k:best]):
+                    for mine, new in zip(words[-k:], hyp[best - k:best]):
                         # punctuation is only judged once the following audio is known: take the newest reading,
                         # except at the very end of a decode, where the model always adds a full stop.
                         if new is not hyp[-1]:
@@ -76,12 +79,23 @@ class Committer:
         # the last committed word was re-read differently: go by time (one decoder frame is 0.08 s)
         return [w for w in hyp if w.start > last.start + 0.04]
 
-    def update(self, hyp: list[Word], audio_end: float, *, quiet_tail: bool = False) -> None:
+    def update(self, hyp: list[Word], audio_end: float, *, quiet_tail: bool = False, sent: int = 0, since: float = 0.0) -> None:
+        """`since`: where the decoded audio began, less a margin in which words are cut off; the first `sent` words are out already."""
         if not hyp and self.tail:
             return                      # the model sometimes returns nothing: that does not unsay what it heard
-        tail = self._split(hyp, newest=True)
+        if self.words:
+            hyp = [w for w in hyp if w.start >= since]
+        self.newest = (since, hyp)
+        fixed = max(sent, sum(w.start < since for w in self.words))
+        if fixed < len(self.words):
+            # The rest was read with less to go by than this decode had.
+            again, last = self._after(hyp, self.words[:fixed]), self.words[-1].start
+            n = sum(w.start <= last + 0.04 for w in again)
+            if n:
+                self.words[fixed:] = again[:n]
+        tail = self._after(hyp, self.words, newest=True)
         older = [h for t, h in self._past if t <= audio_end - self.span_s]
-        prev = self._split(older[-1], newest=False) if older else []
+        prev = self._after(older[-1], self.words) if older else []
         if quiet_tail and not older:
             prev = self.tail
         n = 0
@@ -101,12 +115,19 @@ class Committer:
         rest = self.all()[n:]
         self.words, self.tail = rest[:max(0, done - n)], rest[max(0, done - n):]
         self._past = [(t, [w for w in h if w.start >= at]) for t, h in self._past]
+        self.newest = (max(at, self.newest[0]), [w for w in self.newest[1] if w.start >= at])
         return out
 
     def flush(self) -> None:
         """End of utterance: everything heard is final."""
         self.words += self.tail
         self.tail = []
+
+    def reread(self) -> list[Word]:
+        """The whole utterance with everything as the newest decode has it, the words already sent included."""
+        since, hyp = self.newest
+        before = [w for w in self.words if w.start < since]
+        return before + self._after(hyp, before) if hyp else self.words
 
 
 # ------------------------------------------------------------------ clause rules

@@ -100,7 +100,7 @@ def test_decode_window_stays_bounded():
         session.feed(block)
         if session._busy:
             session.on_result(type("J", (), {"utt": session.utt, "start": 0, "end": session.pos})(), [])
-    assert max(sizes) <= (10.0 + 0.4) * SR
+    assert max(sizes) <= (Session(None, None, None, None).cfg.max_window_s + 0.4) * SR
 
 
 def test_level_rate():
@@ -248,3 +248,43 @@ def test_words_sent_before_their_pause_counted_are_not_sent_again():
     session._turns(3.0)
     session.finish()
     assert [(c["utt"], c["text"], c["final"]) for c in of(out, "clause")] == [(1, "", True), (2, "music", True)]
+
+
+def readings(script, speech, total_s, better_from, better):
+    """As `run`, but decodes that hear past `better_from` seconds read some words differently: {wrong: right}."""
+    audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in speech:
+        audio[int(a * SR):int(b * SR)] = 0.3
+    out, jobs = [], []
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR)
+    for i in range(0, len(audio), BLOCK):
+        session.feed(audio[i:i + BLOCK])
+        while jobs:
+            job = jobs.pop()
+            lo, hi = job.start / SR, job.end / SR
+            session.on_result(job, [make_word(better.get(w, w) if hi > better_from else w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi])
+    session.finish()
+    return out
+
+
+PINT = [("Open", 0.5, 0.7), ("pint", 0.8, 1.2), ("and", 1.3, 1.4), ("draw", 1.5, 1.7), ("a", 1.8, 1.9), ("house", 2.0, 2.6)]
+
+
+def test_a_word_not_yet_sent_is_put_right_by_a_later_decode():
+    clauses = of(readings(PINT, [(0.5, 2.6)], 4.0, 1.5, {"pint": "paint"}), "clause")
+    assert [c["text"] for c in clauses] == ["Open paint", "draw a house"] and not any("whole" in c for c in clauses)
+
+
+def test_what_was_sent_is_put_right_at_the_end():
+    clauses = of(readings(PINT, [(0.5, 2.6)], 4.0, 2.63, {"pint": "paint"}), "clause")
+    assert [(c["text"], c.get("whole")) for c in clauses] == [("Open pint", None), ("draw a house", "Open paint and draw a house")]
+
+
+def test_the_context_shrinks_on_a_slow_machine_and_comes_back():
+    session = Session(lambda m: None, lambda f: 1.0, lambda job: None, lambda: 0.0)
+    for _ in range(6):
+        session._timed(3.0, 5.0)
+    assert session._context == session.cfg.least_context_s
+    for _ in range(9):
+        session._timed(0.2, 5.0)
+    assert session._context == session.cfg.left_context_s
