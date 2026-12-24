@@ -20,6 +20,7 @@ mod live;
 mod matching;
 mod mcp;
 mod paths;
+mod picture;
 mod place;
 mod prompt;
 mod record;

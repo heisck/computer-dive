@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Stands in for the Claude CLI, to time everything around the model: it answers at once with the program FAKE_CLAUDE/asks.json has for the request, runs it
-through the real tool server, and notes in FAKE_CLAUDE/log when each request came and what it would have to be sent with."""
-import json, os, pathlib, subprocess, sys, time
+through the real tool server, and notes in FAKE_CLAUDE/log when each request came and what it would have to be sent with. The last picture it was given is kept as FAKE_CLAUDE/picture."""
+import base64, json, os, pathlib, subprocess, sys, time
 at = pathlib.Path(os.environ["FAKE_CLAUDE"]); args = sys.argv[1:]
 if args[:2] == ["auth", "status"]: print('{"loggedIn": true}'); sys.exit()
 opt = lambda n: args[args.index(n) + 1] if n in args else ""
@@ -20,7 +20,9 @@ if opt("--mcp-config"):
     s = json.loads(pathlib.Path(opt("--mcp-config")).read_text())["mcpServers"]["pc"]
     pc = subprocess.Popen([s["command"], *s["args"]], env={**os.environ, **s["env"]}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "0"}}); rpc("notifications/initialized", {}, False); system += len(json.dumps(rpc("tools/list", {})))
-def parts(content): return [("text", len(content.encode()))] if isinstance(content, str) else [(b["type"], len(b.get("text", "").encode()) or len(b.get("data") or b.get("source", {}).get("data", ""))) for b in content]
+def parts(content):
+    if isinstance(content, list) and (p := [b.get("data") or b["source"]["data"] for b in content if b["type"] == "image"]): (at / "picture").write_bytes(base64.b64decode(p[-1]))
+    return [("text", len(content.encode()))] if isinstance(content, str) else [(b["type"], len(b.get("text", "").encode()) or len(b.get("data") or b.get("source", {}).get("data", ""))) for b in content]
 def start():
     n = {k: sum(x[1] for x in talk if x[0] == k) for k in ("text", "image")}; pictures = sum(x[0] == "image" for x in talk)
     note(sent="step", text=n["text"], image=n["image"], pictures=pictures, whole=system + n["text"] + n["image"])

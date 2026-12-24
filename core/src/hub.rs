@@ -260,6 +260,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             let _ = h.voice.send(json!({"t": "sounds", "want": *want.borrow_and_update()}));
         }
     });
+    tokio::spawn(hub.app.clone().keep_eyes(hub.brain.busy.subscribe()));
     crate::speech::Speech::start(&hub.app, sock.clone(), token.clone(), hub.voice.clone());
     if !flag("--no-voice") {
         let h = hub.clone();
@@ -421,12 +422,15 @@ impl Hub {
                 let utt = m["utt"].as_u64().unwrap_or(0) + 1;
                 self.said(utt, &text, false, false);
                 self.about(utt, |s| (s.behind, s.plain) = (m["behind"] == true, crate::speech::plain(&m)));
-                self.app.expect_work(self.brain.busy.subscribe());
+                self.app.expect_work();
                 tokio::spawn(async move { tokio::join!(h.listen(utt, &text, true), h.predict(text.clone())) });
             }
             ("voice", "level" | "vad") => {
                 if m["t"] == "vad" {
                     self.voiced.store(m["speaking"] == true, Ordering::Relaxed);
+                    if m["speaking"] == true {
+                        self.app.expect_work();
+                    }
                 }
                 if m["t"] == "vad" && m["speaking"] == true && !*self.brain.busy.borrow() {
                     self.app.show(json!({"t": "state", "mode": "listening"}));
@@ -485,7 +489,11 @@ impl Hub {
                 self.app.show(json!({"t": "state", "mode": "idle"}));
                 let _ = tx.send(json!({"t": "end"}));
             }
-            ("ui", "ui_bounds") => *self.app.ours.lock().unwrap() = serde_json::from_value(m["rects"].clone()).unwrap_or_default(),
+            ("ui", "ui_bounds") => {
+                *self.app.ours.lock().unwrap() = serde_json::from_value(m["rects"].clone()).unwrap_or_default();
+                *self.app.bead.lock().unwrap() = serde_json::from_value(m["bead"].clone()).unwrap_or_default();
+            }
+            ("ui", "typing") => self.app.expect_work(),
             ("ui", "note") => self.app.noted(m["n"].as_u64().unwrap_or(0), serde_json::from_value(m["box"].clone()).unwrap_or_default()),
             ("ui", "mic") => {
                 self.muted.store(m["on"] == false, Ordering::Relaxed);

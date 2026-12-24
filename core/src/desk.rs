@@ -40,7 +40,10 @@ pub struct Desk {
     pub hold: Hold,
     /// When we last pressed a key that GNOME may not have come to yet.
     keyed: Mutex<Option<Instant>>,
-    frames: tokio::sync::Mutex<Option<Arc<Frames>>>,
+    frames: tokio::sync::Mutex<Eyes>,
+    /// When somebody last needed to see the screen, and word of it.
+    used: Mutex<Option<Instant>>,
+    pub looked: tokio::sync::Notify,
     /// What we have put on the clipboard, by type. None until the first time.
     clip: tokio::sync::Mutex<Option<Arc<Clip>>>,
 }
@@ -146,7 +149,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -547,50 +550,79 @@ impl Desk {
 
     pub async fn frames(&self) -> Result<Arc<Frames>> {
         let mut g = self.frames.lock().await;
+        self.needed();
         // The capture ends by itself when the screen changes size.
-        if let Some(f) = g.as_ref().filter(|f| f.seq.has_changed().is_ok()) {
-            return Ok(f.clone());
+        if g.open.as_ref().is_none_or(|f| !f.lives()) {
+            g.open = None;
+            let node = self.session().await?.node;
+            let ready = match g.ready.take() {
+                Some(mut f) => f.again(node).await.then_some(f),
+                None => None,
+            };
+            g.open = Some(Arc::new(match ready { Some(f) => f, None => Frames::start(node).await? }));
         }
-        *g = None;
-        Ok(g.insert(Frames::start(self.session().await?.node).await?).clone())
+        self.looked.notify_one();
+        g.open.clone().ok_or_else(|| anyhow!("no screen capture"))
     }
 
     /// The frames if they are already coming in; never waits for them.
     pub fn frames_now(&self) -> Option<Arc<Frames>> {
-        self.frames.try_lock().ok()?.clone().filter(|f| f.seq.has_changed().is_ok())
+        self.frames.try_lock().ok()?.open.clone().filter(|f| f.lives())
     }
 
-    /// Stops the capture, unless a reflex program is using it: copying every frame costs a few percent of a core.
+    /// The screen is wanted, now and for a while.
+    pub fn needed(&self) {
+        *self.used.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// How long nobody has needed to see the screen.
+    pub fn unneeded(&self) -> Duration {
+        self.used.lock().unwrap().map_or(Duration::MAX, |t| t.elapsed())
+    }
+
+    /// Ends the capture, unless a reflex program is using it: copying every frame costs a good part of a core while a film plays.
+    /// What took the time to start stays at the ready.
     pub async fn rest(&self) {
         let mut g = self.frames.lock().await;
-        if g.as_ref().is_some_and(|f| Arc::strong_count(f) == 1) {
-            *g = None;
+        match g.open.take().map(Arc::try_unwrap) {
+            Some(Ok(mut f)) => g.ready = f.shut().await.then_some(f),
+            Some(Err(f)) => g.open = Some(f),
+            None => {}
         }
     }
+}
+
+/// The capture of the screen: going on, or at the ready.
+#[derive(Default)]
+struct Eyes {
+    open: Option<Arc<Frames>>,
+    ready: Option<Frames>,
 }
 
 /// Newest screen frame in shared memory, written by `eyes/dive_eyes.py`.
 pub struct Frames {
     map: memmap2::MmapRaw,
+    /// The number of the newest frame; 0 while it is at rest.
     pub seq: watch::Receiver<u64>,
+    say: tokio::process::ChildStdin,
     _child: tokio::process::Child,
 }
 
 const HEAD: usize = 64;
 
 impl Frames {
-    async fn start(node: u32) -> Result<Arc<Frames>> {
+    async fn start(node: u32) -> Result<Frames> {
         let path = crate::paths::runtime().join(format!("frames-{}", std::process::id()));
         let script = crate::paths::repo().join("eyes/dive_eyes.py");
         let mut child = tokio::process::Command::new("/usr/bin/python3")
             .arg(script)
             .arg(node.to_string())
             .arg(&path)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (mut lines, say) = (BufReader::new(child.stdout.take().unwrap()).lines(), child.stdin.take().unwrap());
         let first = tokio::time::timeout(Duration::from_secs(8), lines.next_line()).await.context("screen capture did not start")??;
         let Some(first) = first else { bail!("screen capture failed") };
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
@@ -604,7 +636,25 @@ impl Frames {
                 }
             }
         });
-        Ok(Arc::new(Frames { map, seq, _child: child }))
+        Ok(Frames { map, seq, say, _child: child })
+    }
+
+    fn lives(&self) -> bool {
+        self.seq.has_changed().is_ok()
+    }
+
+    /// Ends the capture; false if it can't be begun again.
+    async fn shut(&mut self) -> bool {
+        self.lives() && self.say.write_all(b"off\n").await.is_ok() && self.comes(Duration::from_secs(1), |n| n == 0).await
+    }
+
+    /// Begins it again, and returns once there is a frame.
+    async fn again(&mut self, node: u32) -> bool {
+        self.lives() && self.say.write_all(format!("on {node}\n").as_bytes()).await.is_ok() && self.comes(Duration::from_secs(3), |n| n > 0).await
+    }
+
+    async fn comes(&mut self, within: Duration, what: impl Fn(u64) -> bool) -> bool {
+        matches!(tokio::time::timeout(within, self.seq.wait_for(|n| what(*n))).await, Ok(Ok(_)))
     }
 
     /// Copies the newest frame out. Returns (width, height, capture time in µs since boot, BGRx bytes).

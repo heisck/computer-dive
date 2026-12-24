@@ -76,7 +76,7 @@ different ids stay until erased or their `ttl` passes.
 
 ## ui → core
 `{"t":"text","text"}` typed request · `{"t":"stop"}` cancel everything · `{"t":"mic","on"}` · `{"t":"quit"}` · `{"t":"clone","do"}` a button of that panel ·
-`{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]]}`
+`{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]],"bead":[[x,y,w,h]]}` (`bead`: those of `rects` that are the icon) · `{"t":"typing"}` the input was opened
 where the bead, the answer and widgets are now, so the core knows when to send `pass` ·
 `{"t":"note","n","box"}` where answer `n` is, so the next one knows whether it was read and what is under it.
 A takeover by `esc` ends the job. One by `mouse` changes nothing where our extension is loaded: the agent and the user each have their pointer. Without it,

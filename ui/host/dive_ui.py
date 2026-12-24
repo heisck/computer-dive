@@ -58,7 +58,7 @@ ROUTES = {"cursor": ("answer",), "predict": ("overlay",), "draw": ("overlay",), 
           "widget": ("overlay",), "widget_close": ("overlay",), "state": ("overlay", "answer", "panel"), "say": ("answer",),
           "say_delta": ("answer",), "say_move": ("answer",), "level": ("panel",), "goal": ("panel",), "clone": ("panel",), "clone_level": ("panel",), "vad": ("answer", "panel")}
 # What each page is allowed to say to the core. The overlay hosts model-made widgets, so it may only report their events.
-MAY_SEND = {"panel": {"text", "stop", "mic", "quit", "clone"}, "overlay": {"widget_event"}, "answer": {"note"}}
+MAY_SEND = {"panel": {"text", "typing", "stop", "mic", "quit", "clone"}, "overlay": {"widget_event"}, "answer": {"note"}}
 # Which sprites each page may show, for the same reason: the overlay none.
 SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring"}}
 # The names the Shell extension knows our windows by, to lay glass under them.
@@ -463,7 +463,7 @@ class App:
 
     def report_bounds(self):
         # So the core can refuse to click inside our own windows.
-        self.core and self.core.send({"t": "ui_bounds", "rects": self.desktop_rects()})
+        self.core and self.core.send({"t": "ui_bounds", "rects": self.desktop_rects(), "bead": self.desktop_rects("panel")})
 
     # -- dragging and theme --------------------------------------------------------------------------------------------
     def drag(self, message):
@@ -527,9 +527,9 @@ class App:
             return False
         self.passing = GLib.timeout_add(max(50, min(int(ms), 2000)), back)
 
-    def desktop_rects(self):
+    def desktop_rects(self, *only):
         rects = []
-        for page in self.pages.values():
+        for page in (p for p in self.pages.values() if not only or p.name in only):
             _, x, y = page.window.get_window().get_origin()
             rects += [[round(x / self.scale + r[0]), round(y / self.scale + r[1]), r[2], r[3]] for r in page.rects]
         return rects

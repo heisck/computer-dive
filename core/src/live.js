@@ -53,7 +53,7 @@
     },
     page: (fn, ...args) => host("page", { code: typeof fn === "function" ? `return await (${fn})(...${JSON.stringify(args)})` : /\breturn\b/.test(fn) ? fn : `return (${fn}\n)` }),
     run: (command) => host("run", { command }),
-    picture: (area) => { host("picture", { area }); },
+    picture: (area) => { host("picture", { area: area?.past ? undefined : area, past: area?.past }); },
     room: () => host("room"),
     draw: (s, o) => host("draw", { shapes: [s].flat(), o: { ...o, ttl: o?.ms } }),
     erase: (id) => { host("erase", { id }); },
