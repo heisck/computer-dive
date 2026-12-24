@@ -164,7 +164,7 @@ def score(said, got, t0):
     """Each utterance belongs to the clip that was being said when its first words were: late ones are not taken for the next clip's."""
     when, words = {}, {}
     for t, m in got:
-        if m["t"] == "clause":
+        if m["t"] == "clause" and not m.get("behind"):       # somebody else, says the voice process
             words.setdefault(m["utt"], []).append((t, m))
             if m["text"]:
                 when.setdefault(m["utt"], t - m["lag_ms"] / 1000 - t0)

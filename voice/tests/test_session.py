@@ -1,19 +1,21 @@
 """The session with a scripted recogniser and an energy VAD: no model needed."""
 import numpy as np
 
-from dive_session import FRAME, SR, Session
+from dive_session import FRAME, SR, Job, Session
 from dive_text import make_word
 
 BLOCK = 320
 
 
-def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=(), keep=None):
-    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; cuts: [(at_s, utt)] when the core asks for one."""
+def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=(), keep=None, behind=()):
+    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; behind: the same, 20 dB lower; cuts: [(at_s, utt)] when the core asks for one."""
     audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in behind:
+        audio[int(a * SR):int(b * SR)] = 0.03
     for a, b in speech:
         audio[int(a * SR):int(b * SR)] = 0.3
     out, jobs = [], []
-    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR,
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.01), jobs.append, lambda: session.pos / SR,
                       gate=gate, keep=keep)
     session.ducked, session.doing = ducked, doing
     for i in range(0, len(audio), BLOCK):
@@ -95,6 +97,39 @@ def test_each_utterance_can_be_kept():
     assert len(kept) == 2
 
 
+OPEN = [("Open", 3.0, 3.3), ("the", 3.4, 3.5), ("paint", 3.6, 3.9), ("tab.", 4.0, 4.3)]
+
+
+def said(out):
+    """[(whether it was marked as somebody behind, the words)] for each utterance"""
+    utts = {}
+    for c in of(out, "clause"):
+        utts.setdefault((c["utt"], c.get("behind", False)), []).append(c["text"])
+    return [(b, " ".join(t).strip()) for (_, b), t in utts.items()]
+
+
+def test_a_television_before_and_after_is_told_apart():
+    before = [("and", 0.5, 0.8), ("now", 1.0, 1.3), ("the", 1.5, 1.7), ("weather", 1.9, 2.6)]
+    after = [("rain", 5.0, 5.4), ("is", 5.6, 5.8), ("coming", 6.0, 6.5), ("tonight", 6.7, 7.4)]
+    out = run(before + OPEN + after, [(3.0, 4.3)], 9.0, behind=[(0.5, 7.5)])
+    assert (False, "Open the paint tab") in said(out)
+    assert not any(not b and ("weather" in t or "rain" in t or "tonight" in t) for b, t in said(out))
+
+
+def test_a_quiet_voice_alone_is_not_behind_anybody():
+    assert said(run(OPEN, [], 6.0, behind=[(3.0, 4.3)])) == [(False, "Open the paint tab")]
+
+
+def test_ones_own_quiet_ending_is_kept():
+    out = run(OPEN, [(3.0, 3.95)], 6.0, behind=[(3.95, 4.3)])
+    assert said(out) == [(False, "Open the paint tab")]
+
+
+def test_quiet_long_after_a_loud_one_is_not_behind():
+    later = [(w, a + 40, b + 40) for w, a, b in OPEN]
+    assert said(run(OPEN + later, [(3.0, 4.3)], 46.0, behind=[(43.0, 44.3)])) == [(False, "Open the paint tab")] * 2
+
+
 def test_noise_and_fillers_send_nothing():
     assert of(run([], [(0.5, 1.5)], 3.0), "clause") == []
     assert of(run([], [], 2.0), "vad") == []
@@ -109,7 +144,7 @@ def test_decode_window_stays_bounded():
     for _ in range(30 * 50):                       # 30 s of steady noise that never yields a word
         session.feed(block)
         if session._busy:
-            session.on_result(type("J", (), {"utt": session.utt, "start": 0, "end": session.pos})(), [])
+            session.on_result(Job(session.utt, block, 0, session.pos), [])
     assert max(sizes) <= (Session(None, None, None, None).cfg.max_window_s + 0.4) * SR
 
 
@@ -266,7 +301,7 @@ def readings(script, speech, total_s, better_from, better):
     for a, b in speech:
         audio[int(a * SR):int(b * SR)] = 0.3
     out, jobs = [], []
-    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR)
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.01), jobs.append, lambda: session.pos / SR)
     for i in range(0, len(audio), BLOCK):
         session.feed(audio[i:i + BLOCK])
         while jobs:
