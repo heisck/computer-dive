@@ -447,6 +447,21 @@ answers said to their end without becoming a request (a scrap was twice handed o
 It fell silent a median 2.5 s after they began (0.9 to 4.7 s, and twice 6.4 and 6.6 s at load 25; "stop": 0.9 to 2.2 s).
 What is slow is the recogniser and the listener. The echo filter takes out nothing in the first second (it adds 6 dB) and 11 dB after five; a smaller start value would do better (`voice/echo.py`).
 
+## 21. The user's clicks while Dive has the pointer (2026-12-24, private headless GNOME, 50 clicks a round, load 9 to 26)
+
+| | before | after |
+|---|---|---|
+| while Dive drags, same machine and moment, 14 rounds each | 4 rounds with clicks nobody made, 1 with one missing | none too many, 1 of 700 missing |
+| while Dive points, GNOME held up by 0 to 25 ms on purpose | one missing in 4 of 8 rounds | none in 22 rounds |
+
+Our own button was looked at 2 ms after letting go; on a busy computer it was still down and was taken for the user's. The one still missing fell
+between two clicks 36 ms apart. A press that begins and ends while our button is down is told to nobody and can't be given back.
+
+## 22. Work of many kinds (2026-12-24, `tests/varied.py`, Sonnet 5.6 low, 1920×1080 at 125%)
+
+Eleven jobs in programs that were already open, behind another window; what is really in the file or page afterwards counts. Twice on the same build:
+22 of 22 right, first step after 1.9 to 4.5 s, whole jobs 4 to 46 s. In one of the 22 a word also went into another window.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
