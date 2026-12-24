@@ -127,7 +127,7 @@
     }
     const piece = (el, b, text, name, what) => { const a = around(el, known, num); if (pieces.length < 600) pieces.push({ area: b.map((v) => Math.round(v) || 0), text, name, what, row: a.row, cells: a.cells, flow: a.flow, groups: a.groups, top: a.top }); };
     const held = (el) => { for (let p = el; p; p = over(p)) if (set.has(p)) return true; return false; };
-    let drawn = 0;
+    let drawn = 0; const sheets = [];
     if (text) for (const [el, ox, oy, cs] of walk(document.body || document.documentElement, 0, 0, true)) {
       if (!cs) {
         const p = el.parentElement, t = clean(el.data, 300); if (!p || held(p) || getComputedStyle(p).visibility === "hidden" || folded(p)) continue;
@@ -141,11 +141,14 @@
         if (/^(progress|meter|progressbar)$/.test(k + r) || k === "progress" || r === "meter") { const v = el.value ?? el.ariaValueNow, m = el.max ?? el.ariaValueMax; if (v != null) piece(el, b, `${name(el) || "progress"}: ${v}${m ? ` (0 to ${m})` : ""}`, "", "Words"); }
         else if (/^(td|th)$/.test(k) || /cell/.test(r)) { if (!el.innerText.trim() && !el.querySelector("img,svg,input,button,a,canvas")) piece(el, b, "", "", "Gap"); }
         else {
-          const n = clean(el.getAttribute("alt") || el.getAttribute("aria-label") || "", 80), big = b[2] >= 90 && b[3] >= 60; if ((b[2] < 24 || b[3] < 24) && !(n && k === "img" && !el.naturalWidth) || k !== "canvas" && !n && !big) continue;
+          const n = clean(el.getAttribute("alt") || el.getAttribute("aria-label") || "", 80), big = b[2] >= 90 && b[3] >= 60; if ((b[2] < 24 || b[3] < 24) && !(n && k === "img" && !el.naturalWidth) || k !== "canvas" && !n && !big || k === "canvas" && sheets.some((s) => s[1] === n && s[0].every((v, i) => Math.abs(v - b[i]) <= 5))) continue;
+          if (k === "canvas") sheets.push([b, n]);
           if (k === "canvas" || k === "video" || !n) drawn += Math.min(b[2], innerWidth) * Math.min(b[3], innerHeight);
           piece(el, b, `(${k === "canvas" || k === "video" ? k : "picture"}${big ? ` ${Math.round(b[2])}×${Math.round(b[3])}` : ""}${n && " " + n})`, n, "Words");
         }
       }
+      // Only drawn, but with a hint that says what it is.
+      else if (el.title && !el.textContent.trim() && !el.querySelector("img,svg,canvas,video,input,button,a,[title]") && cs.visibility !== "hidden" && !held(el) && !folded(el)) { const b = box(el, ox, oy), n = clean(el.title, 80); if (b[2] >= 12 && b[3] >= 12 && onScreen(b)) piece(el, b, `(picture ${n})`, n, "Words"); }
       let t = ""; for (const c of el.childNodes) if (c.nodeType === 3) t += c.data; t = clean(t, 140);
       if (t.length < 2 || cs.visibility === "hidden" || folded(el)) continue;
       const b = box(el, ox, oy); if (!onScreen(b)) continue;
