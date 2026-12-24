@@ -3,7 +3,7 @@
 (() => {
   /** Every id used here is in this page's HTML. @returns {any} */
   const $ = (id) => document.getElementById(id);
-  const dock = $('dock'), orb = $('orb'), goal = $('goal'), ask = $('ask'), input = $('input'), mic = $('mic');
+  const dock = $('dock'), orb = $('orb'), goal = $('goal'), ask = $('ask'), clone = $('clone'), input = $('input'), mic = $('mic');
   const Dive = window.dive;
   const Sprite = /** @type {any} */ (window).Sprite;
   const s = { mode: 'idle', connected: true, mic: true, typing: false };
@@ -153,7 +153,7 @@
   let sent = '';
   function bounds() {
     bead.scale(density);
-    const rects = [orb, goal, ask].filter((el) => !el.hidden).map((el) => {
+    const rects = [orb, goal, ask, clone].filter((el) => !el.hidden).map((el) => {
       // offset* ignores the animations' transforms, so the rect is right from the first frame
       const x = el.offsetLeft + dock.offsetLeft, y = el.offsetTop + dock.offsetTop;
       return [x, y, el.offsetWidth, el.offsetHeight];
@@ -170,7 +170,7 @@
     clearTimeout(reporting);
     reporting = setTimeout(() => {
       const at = {};
-      for (const id of ['orb', 'mic', 'input', 'quit']) {
+      for (const id of ['orb', 'mic', 'input', 'quit', 'clone-rec', 'clone-listen', 'clone-use', 'clone-delete', 'clone-close']) {
         const r = $(id).getBoundingClientRect();
         if (r.width) at[id] = [r.x + r.width / 2, r.y + r.height / 2];
       }
@@ -178,7 +178,7 @@
     }, 200);
   }
   const watch = new ResizeObserver(bounds);
-  for (const el of [orb, goal, ask, dock]) watch.observe(el);
+  for (const el of [orb, goal, ask, clone, dock]) watch.observe(el);
   addEventListener('resize', bounds);
   arrive();
   render();

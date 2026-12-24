@@ -5,4 +5,5 @@ torch==2.16.0
 numpy==2.5.5
 soundfile==0.14.0
 onnxruntime==1.32.0
+neutts==2.0.1
 pytest==9.2.0

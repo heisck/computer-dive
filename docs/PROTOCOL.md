@@ -2,7 +2,7 @@
 
 `dive` (Rust, `core/`) is the hub. Every other part connects to its Unix socket and speaks JSON lines (one object per line,
 `t` is the message type). Socket: `$DIVE_SOCK`, else `$XDG_RUNTIME_DIR/computer-dive/core.sock` (mode 0600).
-The first line from a client is `{"t":"hello","role":"voice"|"ui"|"mcp"|"ctl","token":"…"}`; the token is in `$DIVE_TOKEN`
+The first line from a client is `{"t":"hello","role":"voice"|"ui"|"speak"|"mcp"|"ctl","token":"…"}`; the token is in `$DIVE_TOKEN`
 for parts the core starts. Unknown message types and fields are ignored, so parts can be upgraded separately.
 Screen coordinates are logical pixels of the whole desktop, origin top-left. Times are milliseconds.
 
@@ -22,6 +22,25 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 `{"t":"cut","utt":n}` this utterance is meant for us and can be begun on: send what is certain of it now, as a `clause` with `cut` ·
 `{"t":"sounds","want":[…]}` the sounds to listen for, on connecting and whenever it changes; while it is empty none of that runs.
 
+## core → speak (`voice/dive_speak.py`)
+Answers said aloud. Off unless the user asks for it; the core starts the process when an answer is about to need it, and it ends itself after 5 idle minutes.
+`{"t":"speak","text","start"?,"end"?}` the next piece of an answer as it is written; what may be said of it, and where it is parted, is decided there ·
+`{"t":"hush"}` silence at once, and nothing more of what was given so far ·
+`{"t":"voice","name"}` · `{"t":"clone","do":"open"|"record"|"stop"|"play"|"use"|"delete"|"close"}` the panel for the user's own voice.
+
+## speak → core
+| `t` | Fields | Meaning |
+|---|---|---|
+| `ready` | `voices`, `detail` | On connecting, and whenever the voices change. `mine` is the user's own. |
+| `saying` | `text` | This word (or a few) begins to be heard now. The core ignores it when the microphone brings it back at that time. |
+| `quiet` | | The answer is over, or was hushed. |
+| `voice` | `name` | The user took this one in the panel; the core remembers it. |
+| `clone` / `clone_level` | as to the UI | Passed on to the panel. While `state` is `recording` or `playing`, the core switches the voice part's microphone off. |
+| `error` | `detail` | |
+
+Its sound is played as the client `computer-dive-speech`, not `computer-dive`, so that the core sees it as something the computer plays and the echo
+filter takes it out of the microphone like a video's.
+
 ## core → ui
 | `t` | Fields |
 |---|---|
@@ -40,6 +59,8 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `goal` | `text` — two or three words under the bead for what a longer job is after; empty takes them away. While the model thinks for long it says so there |
 | `level` | `v` — moves the ripple while the mode is `listening` |
 | `vad` | `speaking` — `false` ends `listening` |
+| `clone` | `state`: `ready`\|`recording`\|`recorded`\|`playing`\|`making`\|`done`\|empty (closed), `text` to read out, `have` (there is a voice of theirs), `why` (what was wrong with the last try) — the panel for the user's own voice |
+| `clone_level` | `v` (0–1) — how loud they are while they record |
 | `pass` | `ms` — our windows let the pointer through for this long: the agent is about to click what lies under them |
 
 The UI is one round bead that never opens up. What it does shows inside it (idle, listening, working for `thinking` and `acting`), and it never shows the transcript
@@ -53,7 +74,7 @@ in as if drawn by the cursor (a small shape in under 250 ms). Ink is blue unless
 different ids stay until erased or their `ttl` passes.
 
 ## ui → core
-`{"t":"text","text"}` typed request · `{"t":"stop"}` cancel everything · `{"t":"mic","on"}` · `{"t":"quit"}` ·
+`{"t":"text","text"}` typed request · `{"t":"stop"}` cancel everything · `{"t":"mic","on"}` · `{"t":"quit"}` · `{"t":"clone","do"}` a button of that panel ·
 `{"t":"takeover","by":"mouse"|"esc"}` · `{"t":"widget_event","id","data"}` · `{"t":"ui_bounds","rects":[[x,y,w,h]]}`
 where the bead, the answer and widgets are now, so the core knows when to send `pass` ·
 `{"t":"note","n","box"}` where answer `n` is, so the next one knows whether it was read and what is under it.

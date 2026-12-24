@@ -11,7 +11,7 @@ Needs GNOME 51 on Wayland, Chrome or Chromium, and an AI (see below).
 curl -fsSL https://raw.githubusercontent.com/heisck/computer-dive/main/install.sh | sh
 ```
 
-It goes into `~/.local/lib/computer-dive` for you alone, checks the download against its checksum, sets up speech (about 1 GB, runs on this computer), and adds
+It goes into `~/.local/lib/computer-dive` for you alone, checks the download against its checksum, sets up speech (about 1 GB, and 140 MB for its own voice; both run on this computer), and adds
 an icon, the GNOME extension and the shortcut **Super+Alt+D**. Missing system packages are named before `sudo` asks for them. Log out and in once afterwards.
 Run it again to update; `sh -s -- --no-voice`, `--no-shortcut`, `--no-extension` leave parts out, `--uninstall` takes it all away but what it learned.
 

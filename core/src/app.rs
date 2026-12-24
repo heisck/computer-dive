@@ -56,6 +56,8 @@ pub struct App {
     pub rule: Mutex<crate::called::Rule>,
     /// What they call us.
     pub called: crate::called::Names,
+    /// Saying answers aloud, when the user wants that.
+    pub speech: crate::speech::Speech,
     seq: AtomicU64,
     /// Where the last picture given to the model was taken: left, top, and screen pixels to each of its own.
     shot: Mutex<(f64, f64, f64)>,
@@ -319,6 +321,7 @@ impl App {
             hosts: Default::default(),
             ours: Default::default(),
             sounds: watch::channel(vec![]).0,
+            speech: Default::default(),
             talking: watch::channel(false).0,
             unheard: watch::channel(false).0,
             rule: Mutex::new(crate::called::Rule::load()),

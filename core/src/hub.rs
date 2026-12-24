@@ -258,11 +258,13 @@ pub async fn run(args: &[String]) -> Result<()> {
             let _ = h.voice.send(json!({"t": "sounds", "want": *want.borrow_and_update()}));
         }
     });
+    crate::speech::Speech::start(&hub.app, sock.clone(), token.clone(), hub.voice.clone());
     if !flag("--no-voice") {
         let h = hub.clone();
         tokio::spawn(async move {
             let e = crate::sound::watch(|on| {
                 h.aloud.store(on, Ordering::Relaxed);
+                h.app.speech.loud.store(on, Ordering::Relaxed);
                 let _ = h.voice.send(json!({"t": "duck", "on": on}));
                 if !on && h.app.rule.lock().unwrap().quiet {
                     let h = h.clone();
@@ -328,6 +330,9 @@ impl Hub {
                 }
             })
         });
+        if role == "speak" {
+            self.app.speech.joined(tx.clone());
+        }
         if role == "voice" {
             self.clear.store(false, Ordering::Relaxed);
             let _ = tx.send(json!({"t": "duck", "on": self.aloud.load(Ordering::Relaxed)}));
@@ -344,6 +349,9 @@ impl Hub {
         if role == "voice" {
             self.fell_silent();
         }
+        if role == "speak" {
+            self.app.speech.left(&self.app, self.muted.load(Ordering::Relaxed));
+        }
         if let Some(p) = pipe {
             p.abort();
         }
@@ -351,11 +359,26 @@ impl Hub {
     }
 
     async fn message(self: &Arc<Self>, role: &str, hello: &Value, m: Value, tx: &mpsc::UnboundedSender<Value>) {
-        let text = m["text"].as_str().unwrap_or_default().to_string();
         if matches!(role, "voice" | "ui") && !matches!(m["t"].as_str(), Some("level" | "ui_bounds" | "note")) {
             crate::record::add(role, m.clone());
         }
+        let m = if role == "voice" && matches!(m["t"].as_str(), Some("partial" | "clause")) && (m["text"] != "" || m["whole"].is_string()) {
+            let (ends, utt) = (m["final"] == true, m["utt"].as_u64().unwrap_or(0) + 1);
+            let Some(m) = self.app.speech.heard(m) else {
+                // Only we ourselves.
+                if ends {
+                    self.over(utt);
+                }
+                return;
+            };
+            m
+        } else {
+            m
+        };
+        let text = m["text"].as_str().unwrap_or_default().to_string();
         match (role, m["t"].as_str().unwrap_or_default()) {
+            ("speak", _) => self.app.speech.message(&self.app, &m, self.muted.load(Ordering::Relaxed)),
+            ("ui", "clone") => self.app.speech.panel(m["do"].as_str().unwrap_or_default()),
             ("mcp", "call") => {
                 let (h, tx, who) = (self.clone(), tx.clone(), hello["worker"].as_str().unwrap_or("lead").to_string());
                 tokio::spawn(async move {
@@ -536,6 +559,7 @@ impl Hub {
     async fn halt(&self, by: u64) {
         *self.cut.lock().unwrap() = Some((Instant::now(), by));
         self.pause(false);
+        self.app.speech.hush();
         self.hushed.store(true, Ordering::SeqCst);
         self.brain.interrupt().await;
     }
@@ -743,7 +767,7 @@ impl Hub {
 
     /// Whether a playing video may be what was heard.
     fn mixed(&self) -> bool {
-        self.aloud.load(Ordering::Relaxed) && !self.clear.load(Ordering::Relaxed)
+        (self.aloud.load(Ordering::Relaxed) || self.app.speech.lately()) && !self.clear.load(Ordering::Relaxed)
     }
 
     fn working(&self) -> bool {
@@ -764,7 +788,9 @@ impl Hub {
         } else {
             quick.unwrap_or_else(|| self.brain.doing())
         };
-        if self.mixed() {
+        if self.app.speech.maybe(text) {
+            doing += " (Its last answer is being read out aloud; these words may be that, misheard, and then they are room.)";
+        } else if self.mixed() {
             doing += " (Sound is playing on the computer; these words may come from it.)";
         }
         let behind = self.about(utt, |s| s.behind) == Some(true);
@@ -825,6 +851,10 @@ impl Hub {
                 *t = Instant::now();
             }
             self.ours(utt);
+            // It may have been our own voice, misheard; the whole sentence tells, and a "stop" was seen to already.
+            if !partial {
+                self.app.speech.hush();
+            }
             if v == Heard::Go && partial {
                 self.begin(utt, text);
             }
@@ -956,6 +986,9 @@ impl Hub {
         self.ours(s.utt);
         if !s.aside || s.utt > 0 {
             self.hushed.store(false, Ordering::SeqCst);
+        }
+        if s.text != THAT_WAS_IT {
+            self.app.speech.asked();
         }
         // While the model works, it gets everything that is for us: only it knows how a remark belongs to what it is doing.
         if !self.brain.working() {

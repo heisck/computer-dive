@@ -31,8 +31,8 @@ class StdoutLink:
 class SocketLink:
     """Reconnects for as long as we run. Messages made while disconnected are dropped: a late clause must not act."""
 
-    def __init__(self, path: str, token: str, on_command):
-        self.path, self.token, self.on_command = path, token, on_command
+    def __init__(self, path: str, token: str, on_command, role: str = "voice"):
+        self.path, self.token, self.on_command, self.role = path, token, on_command, role
         self._sock: socket.socket | None = None
         self._lock = threading.Lock()
         self._lasting: dict = {}                 # what stays true (ready, clear), told again to every new connection
@@ -72,7 +72,7 @@ class SocketLink:
                 sock.settimeout(2.0)           # a core that stops reading must not freeze the audio loop
                 sock.connect(self.path)
                 with self._lock:
-                    self._write(sock, {"t": "hello", "role": "voice", "token": self.token})
+                    self._write(sock, {"t": "hello", "role": self.role, "token": self.token})
                     for msg in self._lasting.values():
                         self._write(sock, msg)
                     self._sock = sock

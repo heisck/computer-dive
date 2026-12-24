@@ -148,7 +148,7 @@ mv "$new" "$app"
 [ -z "$link" ] || ln -sfn "$app/dive" "$bin/dive"
 
 if [ -n "$voice" ]; then
-  say "Setting up speech, which runs on this computer (about 1 GB the first time)"
+  say "Setting up speech, which runs on this computer (about 1.2 GB the first time)"
   PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$app/stt/uv
   mkdir -p "$app/stt"
   if ! command -v uv >/dev/null; then
@@ -158,6 +158,8 @@ if [ -n "$voice" ]; then
   [ -x "$py" ] || uv venv -q --python 3.12 "$app/stt/.venv"
   grep -v '^pytest' "$app/voice/requirements.txt" | uv pip install -q --python "$py" --torch-backend cpu -r -
   (cd "$app/voice" && "$py" -c 'import dive_stt as s; s.SileroVad(); s.Phonon()') || die "the speech model doesn't start; try again, or --no-voice"
+  # Only for when it is asked to talk, so nothing else waits for it.
+  "$py" "$app/voice/dive_speak.py" --fetch || echo "It can't talk yet, only write. For that: $py $app/voice/dive_speak.py --fetch"
 fi
 
 mkdir -p "$share/applications" "$share/icons/hicolor/scalable/apps"

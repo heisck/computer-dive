@@ -62,6 +62,9 @@
     when: (sound, fn) => { heard[host("when", { sound, on: typeof fn === "function" })] = fn; },
     listen: (rule, o) => { host("listen", { rule: rule ?? "", until: o?.until }); },
     called: (name) => { host("called", { name }); },
+    speech: (on) => host("speech", { on: on !== "off" && on !== false }),
+    voice: (name) => host("voice", { name: name ?? "" }),
+    clone: () => host("clone"),
     remember: (text, instead) => { host("remember", { text: words(text ?? ""), instead }); },
     log: (...a) => { host("log", { text: a.map(words).join(" ") }); },
     wait: (what, ms) => {

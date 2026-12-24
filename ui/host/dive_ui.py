@@ -51,13 +51,14 @@ from links import CoreLink, ShellLink, log  # noqa: E402
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web")
 SOUNDS = os.path.join(WEB, "..", "sounds")
 PANEL_W, PANEL_H = 360, 132  # the bead, the text field and their margins; see panel.css
+CLONE_H = 330  # with the panel for one's own voice (clone.css)
 PREFS = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "computer-dive", "ui.json")
 MIME = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 ROUTES = {"cursor": ("answer",), "predict": ("overlay",), "draw": ("overlay",), "erase": ("overlay", "answer"),
           "widget": ("overlay",), "widget_close": ("overlay",), "state": ("overlay", "answer", "panel"), "say": ("answer",),
-          "say_delta": ("answer",), "say_move": ("answer",), "level": ("panel",), "goal": ("panel",), "vad": ("answer", "panel")}
+          "say_delta": ("answer",), "say_move": ("answer",), "level": ("panel",), "goal": ("panel",), "clone": ("panel",), "clone_level": ("panel",), "vad": ("answer", "panel")}
 # What each page is allowed to say to the core. The overlay hosts model-made widgets, so it may only report their events.
-MAY_SEND = {"panel": {"text", "stop", "mic", "quit"}, "overlay": {"widget_event"}, "answer": {"note"}}
+MAY_SEND = {"panel": {"text", "stop", "mic", "quit", "clone"}, "overlay": {"widget_event"}, "answer": {"note"}}
 # Which sprites each page may show, for the same reason: the overlay none.
 SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring"}}
 # Runs in its own script world, top frame only: widget frames can't reach the native message handler.
@@ -241,7 +242,7 @@ class App:
         self.exit_with_core, self.measure = exit_with_core, measure
         self.mode, self.scale, self.previous_focus = "idle", 1.0, None
         self.core = self.shell = None
-        self.holes, self.panel_rects = [], []
+        self.holes, self.panel_rects, self.tall = [], [], False
         self.prefs, self.grab, self.dark = load_prefs(), None, False
         self.typing, self.typing_since = False, 0.0
         self.connected, self.passing, self.greeted = False, 0, False
@@ -365,7 +366,7 @@ class App:
         self.overlay_window.resize(width, height - 1)
         self.overlay_window.set_size_request(width, height - 1)
         area, top = self.work_area()
-        w, h = int(PANEL_W * self.scale), min(int(PANEL_H * self.scale), area.y + area.height - top)
+        w, h = int(PANEL_W * self.scale), min(int((CLONE_H if self.tall else PANEL_H) * self.scale), area.y + area.height - top)
         self.panel_window.set_size_request(w, h)
         self.panel_window.resize(w, h)
         x = {"left": area.x, "center": area.x + (area.width - w) // 2, "right": area.x + area.width - w}[self.prefs["h"]]
@@ -617,6 +618,9 @@ class App:
             self.drag(message)
         elif kind == "focus" and page.name == "panel":
             self.keyboard(bool(message.get("on")))
+        elif kind == "tall" and page.name == "panel":
+            self.tall = bool(message.get("on"))
+            self.place(update=True)
         elif kind == "layout" and self.measure:
             _, x, y = page.window.get_window().get_origin()
             print("layout", json.dumps({k: [x + v[0] * self.scale, y + v[1] * self.scale] for k, v in message["at"].items()}), flush=True)

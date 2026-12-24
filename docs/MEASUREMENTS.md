@@ -405,8 +405,50 @@ The core grows from 10 to about 50 MB once the screen has been looked at: freed 
 gives back 32 MB but makes a fresh 1920×1080 copy 4.5 to 6 ms instead of 0.5, so it is not done.
 PSS leaves out swapped memory, so on a full machine these figures can look smaller than they are.
 
+## 20. A voice of its own (2026-12-24, `bench/speak-bench.py`, `tests/speech.py`, `tests/own_voice.py`, `tests/talk_to_me.py`)
+
+**How it sounds**, judged on Colab: 24 sentences in a voice that comes with the model, and 4 in each of 6 cloned ones (LibriSpeech dev-clean, 6 to 8 s, CC BY 4.0).
+Errors are those of Whisper small.en; UTMOS guesses how natural people would find it (the real recordings: 4.15); likeness is the cosine of ECAPA embeddings
+(real recordings of one person: 0.66, of two: 0.09, 0.33 at most).
+
+| Model | Errors | UTMOS | Cloned: errors | UTMOS | Likeness, lowest | Licence |
+|---|---|---|---|---|---|---|
+| **NeuTTS Mini 1** | 0.0% | 4.34 | 0.0% | 4.49 | 0.60, 0.48 | NeuTTS Open 1.1: may be passed on; no commercial use from $1M yearly revenue |
+| Phonon-31m | 0.9% | 4.42 | no cloning here | | | Apache 2.0 |
+| Kokoro 82M | 1.8% | 4.48 | no cloning | | | Apache 2.0 |
+| Supertonic 3 | 0.0% | 4.37 | not looked at | | | OpenRAIL-M |
+| Piper medium | 3.1% | 4.41 | no cloning | | | |
+
+With so few words 1% is one or two of them, and "Sent." heard as "scent" is among them. NeuTTS was run through its maker's public page there, the others on the
+machine itself. Speeds from there say nothing: it was shared and busy.
+Chatterbox Nano (MIT), which clones too, held 2.7 GB of memory and had not finished its first sentence after four minutes there, with little of the processor to itself; it was given up and not judged. Pocket TTS did not start there.
+
+**How fast** on the i5-1335U, five fresh processes each, 12 sentences a process, median (lowest to highest). Two others were working on the laptop (load 8 to 13)
+and its cores ran at about 2.0 GHz, not the 4.6 they can.
+
+| | First sound | Worst of 12 | Real-time factor | CPU per second of speech | Memory |
+|---|---|---|---|---|---|
+| NeuTTS Mini, own voice of the model | 131 ms (98 to 149) | 193 ms (184 to 268) | 0.27 (0.21 to 0.29) | 0.53 s | 253 MB |
+| NeuTTS Mini, cloned voice | 134 ms (126 to 326) | 277 ms (242 to 487) | 0.23 (0.20 to 0.43) | 0.46 s | 293 MB |
+| Phonon-31m, all cores | 133 ms (119 to 272) | 320 ms (178 to 383) | 0.42 (0.35 to 0.49) | 2.17 s | 398 MB |
+
+With the laptop at rest (others 8 to 14%), two runs: first sound 42 and 48 ms, real-time factor 0.095 and 0.100, 0.20 s of CPU, 239 and 252 MB. The maker says
+47 ms, 0.095 and 206 MB on phones, so the speed holds and the memory nearly. Why it varies: the same work costs 0.2 s of CPU at rest and 0.4 to 0.8 s when the
+cores are shared and clocked down. Four threads instead of two gain nothing at rest and take twice the CPU, so two are used.
+A voice is learnt in 2.3 to 4.6 s at rest, 4.8 to 9.1 s busy. One made on the laptop from 5.9 s of a LibriSpeech speaker has a likeness of 0.57 over six sentences
+(0.35 for "Sent." alone); two other recordings of that speaker have 0.78 and 0.85.
+
+**In the whole program**, load 7 to 16: "talk to me from now on" switches it on in 4.1 to 7.6 s, a spoken question is answered aloud after 3.2 to 5.7 s, 0.1 to 0.4 s after it was
+written, "stop talking" takes 2.2 to 4.0 s (the AI decides), Esc 13 to 20 ms (3 runs, 30 of 30 checks). An answer that is ready is heard 0.37 to 0.90 s after it is written, 1.1 to 2.5 s if the voice
+has to start first.
+
+**Hearing itself**, with the microphone open and the sound led back into it 40 ms late (`tests/own_voice.py ai`): 5 runs, 3 at load 12 to 17 and 2 at 23 to 29: 15 of 15
+answers said to their end without becoming a request (a scrap was twice handed on beside the user's next one), and 20 of 20 times the user was heard over it.
+It fell silent a median 2.5 s after they began (0.9 to 4.7 s, and twice 6.4 and 6.6 s at load 25; "stop": 0.9 to 2.2 s).
+What is slow is the recogniser and the listener. The echo filter takes out nothing in the first second (it adds 6 dB) and 11 dB after five; a smaller start value would do better (`voice/echo.py`).
+
 ## Not measured yet
 
-Real-voice WER and latency; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
+Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
 local small routing models; Mutter ScreenCast capture time; overlay window behaviour on GNOME Wayland; VPN/WARP A/B.
 These are in [EXPERIMENTS.md](EXPERIMENTS.md).

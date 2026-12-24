@@ -23,7 +23,7 @@ Outside research (Sky, other agents, OS APIs): [research/gemini-research.md](res
    overlay, in any colour the user asks for. That's the Synapse Local board idea, moved onto the desktop.
 6. **Quiet, clean UI.** One small round glass bead at the top centre, never a panel: still when idle, and what it is doing
    shows inside it while it listens or works. Its cursor flies out of it, writes answers straight onto the screen where there
-   is room, and flies back. No transcript, no steps, no buttons to approve things, no text-to-speech. The bead can be moved
+   is room, and flies back. No transcript, no steps, no buttons to approve things. Answers are spoken only when the user asks for it. The bead can be moved
    by hand or by asking.
 
 ### What we learned about Skydive (shipped by OpenAI on 2026-12-14, Mac only)

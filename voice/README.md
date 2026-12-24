@@ -41,6 +41,21 @@ machine compiles the runtime for about a minute), and again after each reconnect
 - `hotwords`: the core's words come first (21 at most are kept), then `Stop, Wait, YouTube, Gmail`.
 - `mic off` stops the recorder process. `duck on` raises the speech threshold (0.5 → 0.85, and longer onset).
 
+## Speaking
+
+`dive_speak.py` is a process of its own, which the core starts when an answer is to be said aloud. NeuTTS Mini 1 by Neuphonic makes the sound
+(`speak_models.py`; 128 MB in `stt/speak`, [measured](../docs/MEASUREMENTS.md)). Its licence, the NeuTTS Open License 1.1, lets everyone use it and pass it
+on with the licence text, except companies with a million dollars of yearly revenue or more in their business. Neuphonic hands the files only to a Hugging Face
+account that agreed to it; `DIVE_SPEAK_FROM` names another address that has them. Its usage reports are switched off.
+
+```sh
+stt/.venv/bin/python voice/dive_speak.py --fetch                        # gets the model
+stt/.venv/bin/python voice/dive_speak.py --wav out.wav "Some words."    # into a file, with the times it took; --voice NAME
+```
+
+The user's own voice is `voices/mine.wav` (what they read) and `voices/mine.mtv` (what the model made of it) in `~/.local/share/computer-dive`, readable by
+them only. "Delete my voice" in the panel removes both.
+
 ## Files
 
 | File | Holds |
@@ -52,6 +67,9 @@ machine compiles the runtime for about a minute), and again after each reconnect
 | `dive_sounds.py`, `sounds/` | snaps, claps, knocks, doorbells: `model.onnx`, its data, training and measurement |
 | `dive_gate.py`, `gate/` | the local gate (off): model, training, measurements |
 | `dive_voice.py` | capture, replay, command line |
+| `dive_speak.py` | answers said aloud, and the recording of one's own voice |
+| `speak_text.py` | what of an answer is said, and in which pieces (pure Python) |
+| `speak_models.py` | the model that speaks |
 | `bench.py` | latency, clause and WER benchmark |
 
 ## Test
