@@ -42,7 +42,7 @@ class Tone:
     def stream(self, text, voice):
         for i in range(8):
             if i == 3 and not once.exists(): once.touch(); os.kill(os.getpid(), 11)
-            yield np.full(2400, .1, np.float32)
+            yield np.full(2400, .1, np.float32), [(text, 0)] if i == 0 else []
 speak_models.load = Tone; code = dive_speak.main(); os._exit(code)
 ''')
 c = begin(shim("fake", f'exec "{PY}" "{fake}"')); r, _ = go(c, 'log(await speech("on"))'); go(c, 'say("This one breaks off in the middle.")'); until(lambda: True in c.duck); check("it dies in the middle: the microphone is as it was", until(lambda: (pathlib.Path(run) / "died").exists() and c.duck[-1] is False), c.duck); n = len(c.duck)

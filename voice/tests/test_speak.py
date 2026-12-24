@@ -45,8 +45,9 @@ class Model:
         self.spoke.append((text, voice))
         if "broken" in text:
             raise RuntimeError("can't say that")
-        for _ in range(5):
-            yield np.full(RATE // 10, 0.25, np.float32)
+        words = text.split()
+        for i in range(5):                               # its words come evenly over the half second, and are known a little late
+            yield np.full(RATE // 10, 0.25, np.float32), [(w, k * 0.5 / len(words)) for k, w in enumerate(words) if k * 4 // len(words) == i - 1]
 
     def know(self, name, folder, text):
         if self.why:
@@ -77,14 +78,18 @@ def it(tmp_path, heard):
     s.recorder.stop()
 
 
+def said(link):
+    return " ".join(m["text"] for m in link.of("saying"))
+
+
 def test_an_answer_is_said_piece_by_piece_and_then_it_is_quiet(it, heard):
     s, link = it
     s.command({"t": "speak", "text": "The first one. And", "start": True})
     until(lambda: link.of("saying"))
-    assert link.of("saying") == [{"t": "saying", "text": "The first one."}]
+    assert link.of("saying")[0] == {"t": "saying", "text": "The"}
     s.command({"t": "speak", "text": " the second.", "end": True})
     until(lambda: link.of("quiet"))
-    assert [m["text"] for m in link.of("saying")] == ["The first one.", "And the second."]
+    assert [m["text"] for m in link.of("saying")] == "The first one. And the second.".split()
     until(lambda: heard() == pytest.approx(1.0, abs=0.01))
     assert not s.busy
 
@@ -100,7 +105,7 @@ def test_hush_is_silence_at_once_and_what_comes_after_is_heard(it, heard):
     assert len(link.of("quiet")) == 1
     s.command({"t": "speak", "text": "Something new.", "start": True, "end": True})
     until(lambda: len(link.of("quiet")) == 2)
-    assert link.of("saying")[-1]["text"] == "Something new."
+    assert "Three" not in said(link) and said(link).endswith("Something new.")
 
 
 def test_it_is_played_no_faster_than_it_is_heard(it, heard):
@@ -111,26 +116,12 @@ def test_it_is_played_no_faster_than_it_is_heard(it, heard):
     assert 0.8 < time.monotonic() - t < 1.6
 
 
-def test_hold_waits_and_goes_on(it, heard):
-    s, link = it
-    s.command({"t": "speak", "text": "One. Two. Three.", "start": True, "end": True})
-    until(lambda: heard() > 0.2)
-    s.command({"t": "hold", "on": True})
-    time.sleep(0.1)
-    had = heard()
-    time.sleep(0.3)
-    assert heard() == had
-    s.command({"t": "hold", "on": False})
-    until(lambda: link.of("quiet"))
-    until(lambda: heard() == pytest.approx(1.5, abs=0.01))
-
-
 def test_a_sentence_that_fails_is_told_and_the_next_is_said(it):
     s, link = it
     s.command({"t": "speak", "text": "This is broken. This is not.", "start": True, "end": True})
     until(lambda: link.of("quiet"))
     assert "can't say that" in link.of("error")[0]["detail"]
-    assert [m["text"] for m in link.of("saying")] == ["This is not."]
+    assert said(link) == "This is not."
 
 
 def test_a_sound_output_that_goes_away_loses_one_answer_only(it, heard, monkeypatch):

@@ -104,9 +104,11 @@ class NeuTTS:
         # Japanese would need its dictionary, another 107 MB.
         return self._own + [n for n in sorted(self._language, key=lambda n: self._language[n] != "en") if self._language[n] != "ja"]
 
-    def stream(self, text: str, voice: str) -> Iterator[np.ndarray]:
+    def stream(self, text: str, voice: str) -> Iterator[tuple[np.ndarray, list[tuple[str, float]]]]:
+        """The sound as it is made, with the words it became certain of: as they are said ("three"), and when, in seconds from the start."""
         voice = voice if voice in self.voices() else self.FIRST
-        yield from self._tts.infer_stream(text, speaker=voice, language=self._language.get(voice, "en"))
+        for audio, words in self._tts.infer_stream_with_words(text, speaker=voice, language=self._language.get(voice, "en")):
+            yield audio, [(w.text, w.start) for w in words]
 
     def know(self, name: str, folder: Path, text: str) -> str:
         """Learns a voice from NAME.wav, or from what it made of it before. Gives what could be better about the recording."""

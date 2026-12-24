@@ -56,8 +56,6 @@ class Player:
         self.rate, self.begun, self.silent = rate, begun, silent
         self._parts: queue.Queue = queue.Queue()
         self._turn = 0
-        self._held = threading.Event()
-        self._held.set()
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
@@ -68,24 +66,20 @@ class Player:
                     f"--client-name={self.NAME}", "--stream-name=voice"]
         return ["pw-cat", "--playback", "--raw", f"--rate={self.rate}", "--channels=1", "--format=s16", "--latency=40ms", "-"]
 
-    def add(self, turn: int, audio: np.ndarray | None, text: str | None = None):
-        """`text` comes with the first sound of a piece; no audio ends the answer."""
-        self._parts.put((turn, audio, text))
+    def add(self, turn: int, audio: np.ndarray | None, words=(), start: bool = False):
+        """`start` begins a piece, whose words come with their seconds from there; no audio ends the answer."""
+        self._parts.put((turn, audio, words, start))
 
     def stop(self) -> int:
         """Silence, now. Gives the number under which something new may be said."""
         with self._lock:
             self._turn += 1
             proc, self._proc = self._proc, None
-            self._held.set()
             turn = self._turn
         if proc:
             proc.kill()
             proc.wait()
         return turn
-
-    def hold(self, on: bool):
-        (self._held.clear if on else self._held.set)()
 
     def _write(self, turn: int, raw: bytes) -> bool:
         with self._lock:
@@ -109,10 +103,13 @@ class Player:
 
     def _run(self):
         n = int(self.rate * BLOCK) * 2
-        lost = -1
+        lost, at, words = -1, 0, []                    # how far into the piece, and what is still to be told of it
         due = 0.0                                      # when what was written has been heard
         while True:
-            turn, audio, text = self._parts.get()
+            turn, audio, more, start = self._parts.get()
+            if start:
+                at, words = 0, []
+            words += more
             if turn != self._turn or turn == lost:
                 continue
             try:
@@ -127,11 +124,11 @@ class Player:
                     if over:
                         self.silent()
                     continue
-                if text:
-                    self.begun(text)
                 raw = (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
                 for i in range(0, len(raw), n):
-                    self._held.wait()
+                    at += n // 2
+                    while words and words[0][1] * self.rate <= at:
+                        self.begun(words.pop(0)[0])
                     ahead = due - time.monotonic()
                     if ahead > 0.1:
                         time.sleep(ahead - 0.1)
@@ -254,11 +251,12 @@ class Speaker:
                 self.player.add(turn, None)
                 continue
             try:
-                for audio in self.model.stream(text, self.voice):
+                start = True
+                for audio, words in self.model.stream(text, self.voice):
                     if turn != self.turn:
                         break                          # leaving the generator ends the work on it
-                    self.player.add(turn, audio, text)
-                    text = None
+                    self.player.add(turn, audio, words, start)
+                    start = False
             except Exception as exc:                   # noqa: BLE001  (one sentence it can't say must not silence the rest)
                 self.link.send({"t": "error", "detail": f"speaking failed: {type(exc).__name__}: {exc}"})
 
@@ -391,8 +389,6 @@ class Speaker:
             self.speak(str(m.get("text") or ""), m.get("start") is True, m.get("end") is True)
         elif t == "hush":
             self.hush()
-        elif t == "hold":
-            self.player.hold(m.get("on") is True)
         elif t == "voice":
             self.voice = str(m.get("name") or "")
         elif t == "clone":
@@ -411,7 +407,7 @@ def to_file(path: str, text: str, voice: str):
     t, first, all = time.monotonic(), None, []
     p = Pieces()
     for piece in p.feed(text, True):
-        for a in model.stream(piece, voice):
+        for a, _ in model.stream(piece, voice):
             first = first or time.monotonic() - t
             all.append(a)
     took, sound = time.monotonic() - t, np.concatenate(all)

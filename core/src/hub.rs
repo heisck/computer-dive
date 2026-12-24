@@ -333,13 +333,23 @@ impl Hub {
     }
 
     async fn message(self: &Arc<Self>, role: &str, hello: &Value, m: Value, tx: &mpsc::UnboundedSender<Value>) {
-        let text = m["text"].as_str().unwrap_or_default().to_string();
         if matches!(role, "voice" | "ui") && !matches!(m["t"].as_str(), Some("level" | "ui_bounds" | "note")) {
             crate::record::add(role, m.clone());
         }
-        if role == "voice" && self.over_us(&m, &text) {
-            return;
-        }
+        let m = if role == "voice" && matches!(m["t"].as_str(), Some("partial" | "clause")) && m["text"] != "" {
+            let (ends, utt) = (m["final"] == true, m["utt"].as_u64().unwrap_or(0) + 1);
+            let Some(m) = self.app.speech.heard(m) else {
+                // Only we ourselves.
+                if ends {
+                    self.over(utt);
+                }
+                return;
+            };
+            m
+        } else {
+            m
+        };
+        let text = m["text"].as_str().unwrap_or_default().to_string();
         match (role, m["t"].as_str().unwrap_or_default()) {
             ("speak", _) => self.app.speech.message(&self.app, &m, self.muted.load(Ordering::Relaxed)),
             ("ui", "clone") => self.app.speech.panel(m["do"].as_str().unwrap_or_default()),
@@ -507,23 +517,6 @@ impl Hub {
             }
             _ => {}
         }
-    }
-
-    /// What is heard while we speak: the user, who is let finish, or only ourselves (true), which is nothing to act on.
-    fn over_us(self: &Arc<Self>, m: &Value, text: &str) -> bool {
-        let clear = self.clear.load(Ordering::Relaxed);
-        match m["t"].as_str() {
-            Some("vad") => self.app.speech.hold(m["speaking"] == true && clear),
-            Some("partial" | "clause") if self.app.speech.own(m, clear) => {
-                if m["final"] == true {
-                    self.over(m["utt"].as_u64().unwrap_or(0) + 1);
-                }
-                return true;
-            }
-            Some("partial" | "clause") if !text.is_empty() && self.app.speech.talking() => self.app.speech.hush(),
-            _ => {}
-        }
-        false
     }
 
     /// Ends whatever runs, and what is still waiting its turn. `by` is what asked for it; that itself is still heard out.
@@ -715,7 +708,7 @@ impl Hub {
 
     /// Whether a playing video may be what was heard.
     fn mixed(&self) -> bool {
-        self.aloud.load(Ordering::Relaxed) && !self.clear.load(Ordering::Relaxed)
+        (self.aloud.load(Ordering::Relaxed) || self.app.speech.lately()) && !self.clear.load(Ordering::Relaxed)
     }
 
     fn working(&self) -> bool {
@@ -736,7 +729,9 @@ impl Hub {
         } else {
             quick.unwrap_or_else(|| self.brain.doing())
         };
-        if self.mixed() {
+        if self.app.speech.maybe(text) {
+            doing += " (Its last answer is being read out aloud; these words may be that, misheard, and then they are room.)";
+        } else if self.mixed() {
             doing += " (Sound is playing on the computer; these words may come from it.)";
         }
         if utt > 0 {
@@ -776,6 +771,10 @@ impl Hub {
         }
         if utt > 0 && v.ours() {
             self.ours(utt);
+            // A word or two may be a scrap of our own voice; the whole sentence tells.
+            if !partial || text.split_whitespace().count() > 2 {
+                self.app.speech.hush();
+            }
             if v == Heard::Go && partial {
                 self.begin(utt, text);
             }

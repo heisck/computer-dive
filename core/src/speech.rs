@@ -10,8 +10,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
 
-/// How long after they were said our own words can still arrive at the microphone: the way through the speakers and the room.
-const ECHO: Duration = Duration::from_millis(600);
 
 /// What is kept from one start to the next.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -55,79 +53,144 @@ fn file() -> PathBuf {
     paths::data().join("speech.json")
 }
 
-/// Its words. Numbers count as one and the same: "at three" comes back as "at 3", and "3:45" as "quarter to four" at worst.
-fn words(text: &str) -> Vec<String> {
+/// Its words, each with the place of its token in the text. Numbers count as one and the same: "at three" comes back as "at 3".
+fn placed(text: &str) -> Vec<(String, usize)> {
     const NUMBERS: &str = " zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million first second third ";
-    let mut all: Vec<String> = vec![];
-    for w in crate::matching::norm(text).split_whitespace() {
-        let w = if w.contains(|c: char| c.is_ascii_digit()) || NUMBERS.contains(&format!(" {w} ")) { "#" } else { w };
-        if w != "#" || all.last().is_none_or(|l| l != "#") {
-            all.push(w.into());
+    let mut all: Vec<(String, usize)> = vec![];
+    for (i, token) in text.split_whitespace().enumerate() {
+        for w in crate::matching::norm(token).split_whitespace() {
+            let w = if w.contains(|c: char| c.is_ascii_digit()) || NUMBERS.contains(&format!(" {w} ")) { "#" } else { w };
+            if w != "#" || all.last().is_none_or(|l| l.0 != "#") {
+                all.push((w.into(), i));
+            }
         }
     }
     all
 }
 
-/// What was said aloud lately, and when.
+fn words(text: &str) -> Vec<String> {
+    placed(text).into_iter().map(|w| w.0).collect()
+}
+
+/// Words that count even where they stand alone among ours.
+const SHORT: &[&str] = &["stop", "wait", "no", "hold", "cancel", "quiet", "enough", "halt", "pause", "hey", "dive"];
+
+fn ends(text: &str) -> bool {
+    words(text).iter().any(|w| SHORT.contains(&w.as_str()))
+}
+
+/// The same word, or as good as that for a recogniser that hears it through the leavings of an echo: "join" and "joined", "for" and "four".
+fn alike(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let short = SHORT.contains(&a) || SHORT.contains(&b);
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let long = a.len().max(b.len());
+    if short || a.len().min(b.len()) < 3 || a.len().abs_diff(b.len()) > 2 {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut left = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let least = (left + usize::from(x != y)).min(row[j + 1] + 1).min(row[j] + 1);
+            left = std::mem::replace(&mut row[j + 1], least);
+        }
+    }
+    row[b.len()] * 3 <= long
+}
+
+/// Which of the words heard are among those said, in the same order.
+fn matched(heard: &[(String, usize)], said: &[String]) -> Vec<bool> {
+    let (h, s) = (heard.len(), said.len());
+    let mut most = vec![vec![0usize; s + 1]; h + 1];
+    for i in (0..h).rev() {
+        for j in (0..s).rev() {
+            most[i][j] = if alike(&heard[i].0, &said[j]) { most[i + 1][j + 1] + 1 } else { most[i + 1][j].max(most[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut ours) = (0, 0, vec![false; h]);
+    while i < h && j < s {
+        if alike(&heard[i].0, &said[j]) && most[i][j] == most[i + 1][j + 1] + 1 {
+            ours[i] = true;
+            (i, j) = (i + 1, j + 1);
+        } else if most[i + 1][j] >= most[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    ours
+}
+
+/// What is left of the words heard without our own. The user talks into the middle of what we say:
+/// "I found four no not that one leaves on Sunday".
+fn others(heard: &str, said: &[String], share: f64) -> String {
+    /// So many of our words in a row are no chance; the user says "the" and "one" as well.
+    const RUN: usize = 3;
+    /// So many strange words in a row, among ours, are the user's; fewer were misheard, unless they are among those that end things.
+    const STRANGE: usize = 3;
+    let w = placed(heard);
+    let ours = matched(&w, said);
+    let mut sure = vec![false; w.len()];
+    let mut i = 0;
+    while i < w.len() {
+        let n = ours[i..].iter().take_while(|o| **o).count();
+        if n >= RUN {
+            sure[i..i + n].fill(true);
+        }
+        i += n.max(1);
+    }
+    if !sure.contains(&true) {
+        let ours = !w.is_empty() && ours.iter().filter(|o| **o).count() as f64 >= w.len() as f64 * share;
+        return if ours { String::new() } else { heard.into() };
+    }
+    let (tokens, mut left, mut i) = (heard.split_whitespace().collect::<Vec<_>>(), vec![], 0);
+    while i < w.len() {
+        let n = sure[i..].iter().take_while(|o| !**o).count();
+        let strange: Vec<_> = (i..i + n).filter(|k| !ours[*k]).collect();
+        if strange.windows(STRANGE).any(|s| s[STRANGE - 1] - s[0] == STRANGE - 1) || strange.iter().any(|k| SHORT.contains(&w[*k].0.as_str())) {
+            left.extend_from_slice(&tokens[w[strange[0]].1..=w[strange[strange.len() - 1]].1]);
+        }
+        i += n.max(1);
+    }
+    left.join(" ")
+}
+
+/// What was said aloud lately: each word, and when it began.
 #[derive(Default)]
 struct Said {
-    /// From when, until when (None: still being said), and the words.
-    pieces: Vec<(Instant, Option<Instant>, Vec<String>)>,
+    words: Vec<(Instant, String)>,
     /// How far the recogniser was behind the last time it told: seconds on a busy computer.
     late: Duration,
+    /// The last message held a word that ends things.
+    short: bool,
 }
 
 impl Said {
-    fn end(&mut self, now: Instant) {
-        if let Some(p) = self.pieces.last_mut() {
-            p.1.get_or_insert(now);
-        }
+    fn add(&mut self, now: Instant, text: &str) {
+        self.words.retain(|w| now - w.0 < Duration::from_secs(60));
+        self.words.extend(words(text).into_iter().map(|w| (now, w)));
     }
 
-    fn begin(&mut self, now: Instant, text: &str) {
-        self.end(now);
-        self.pieces.retain(|p| p.1.is_none_or(|t| now - t < Duration::from_secs(60)));
-        self.pieces.push((now, None, words(text)));
-    }
-
-    /// Whether this partial or clause is our own voice coming back: its words are ours, and they were spoken while we spoke. An answer that
-    /// repeats our words ("the first one or the second?" – "the second") is spoken after us. `clean`: the echo filter knows the room, so what
-    /// little is left (one or two words, such as "stop") is rather the user's.
-    fn ours(&mut self, m: &Value, clean: bool, now: Instant) -> bool {
+    /// What is left of this partial or clause without our own voice coming back: without these words, at the time we said them. So "the second one"
+    /// is ours while we ask "the first one or the second one?", and the user's right after it.
+    fn without_us(&mut self, m: &Value, now: Instant) -> String {
         let ms = |k: &str| m[k].as_u64().map(Duration::from_millis);
-        let heard = words(m["text"].as_str().unwrap_or_default());
+        // A partial doesn't tell how old it is.
         let whole = m["t"] == "clause";
         if let Some(l) = ms("lag_ms") {
             self.late = l;
         }
-        if heard.is_empty() || self.pieces.is_empty() || clean && heard.len() < 3 {
-            return false;
-        }
-        // A partial doesn't tell how old it is.
         let last = if whole { now - ms("lag_ms").unwrap_or_default() } else { now };
-        let first = last - ms("end_ms").or(ms("audio_ms")).unwrap_or_default() - if whole { Duration::ZERO } else { self.late.max(Duration::from_secs(1)) };
-        let over = |p: &Option<Instant>| p.map_or(now, |t| t + ECHO);
-        if whole && self.pieces.last().is_some_and(|p| over(&p.1) < last) {
-            return false;
-        }
-        let said: Vec<_> = self.pieces.iter().filter(|p| p.0 < last && over(&p.1) > first).flat_map(|p| p.2.clone()).collect();
+        let first = last - ms("end_ms").or(ms("audio_ms")).unwrap_or_default() - if whole { Duration::ZERO } else { self.late };
+        // Room for the way through the speakers and the room, and for the recogniser's idea of when a word began.
+        let (first, last) = (first - Duration::from_millis(1000), last + Duration::from_millis(500));
+        let said: Vec<_> = self.words.iter().filter(|w| first <= w.0 && w.0 <= last).map(|w| w.1.clone()).collect();
         // What is only heard in part is not worth falling silent for, unless it is clearly something else.
-        within(&heard, &said, if whole { 0.8 } else { 0.6 })
+        others(m["text"].as_str().unwrap_or_default(), &said, if whole { 0.8 } else { 0.6 })
     }
-}
-
-/// Whether what was heard is what we said: nearly all of its words are there, in the same order.
-fn within(heard: &[String], said: &[String], share: f64) -> bool {
-    let mut row = vec![0usize; heard.len() + 1];
-    for s in said {
-        let mut left = 0;
-        for (i, h) in heard.iter().enumerate() {
-            let above = row[i + 1];
-            row[i + 1] = if h == s { left + 1 } else { above.max(row[i]) };
-            left = above;
-        }
-    }
-    !heard.is_empty() && row[heard.len()] as f64 >= heard.len() as f64 * share
 }
 
 /// Follows an answer from its pieces to its end, and gives what is new in each message to the screen.
@@ -324,18 +387,36 @@ impl Speech {
         }
     }
 
-    /// A voice is heard while we speak: we wait, until it turns out to be words (then `hush`) or nothing.
-    pub fn hold(&self, on: bool) {
-        if self.talking()
-            && let Some(to) = &self.part.lock().unwrap().to
-        {
-            let _ = to.send(json!({"t": "hold", "on": on}));
+    /// What the voice part tells, without what we say ourselves; None if that was all. We stop for a "stop" or "no" at once. Other strange words may
+    /// also be ours, misheard through the leavings of the echo, so for them we stop when they are found to be for us (`hub::listen`).
+    pub fn heard(&self, mut m: Value) -> Option<Value> {
+        let left = {
+            let mut said = self.said.lock().unwrap();
+            let left = said.without_us(&m, Instant::now());
+            // The first scrap of an echo is easily heard as "wait" or "no", so those count when they are heard twice; "stop" at once.
+            let (had, new) = (said.short, ends(&left));
+            said.short = new;
+            if self.talking() && new && (had || m["t"] == "clause" || words(&left).iter().any(|w| w == "stop")) {
+                self.hush();
+            }
+            left
+        };
+        if left.is_empty() {
+            return None;
         }
+        m["text"] = left.into();
+        Some(m)
     }
 
-    /// Whether what the voice part tells is only ourselves, see `Said::ours`.
-    pub fn own(&self, m: &Value, clean: bool) -> bool {
-        self.said.lock().unwrap().ours(m, clean, Instant::now())
+    /// Whether these words, which weren't recognised as ours, may still be: misheard. "Stop" is not.
+    pub fn maybe(&self, text: &str) -> bool {
+        self.lately() && !ends(text)
+    }
+
+    /// Whether what is heard now can still be what we said: the recogniser runs behind.
+    pub fn lately(&self) -> bool {
+        let said = self.said.lock().unwrap();
+        self.talking() || said.words.last().is_some_and(|w| w.0.elapsed() < said.late + Duration::from_secs(3))
     }
 
     /// The program that speaks has connected.
@@ -359,7 +440,6 @@ impl Speech {
     }
 
     fn quiet(&self) {
-        self.said.lock().unwrap().end(Instant::now());
         if self.talking.swap(false, Ordering::SeqCst) && !self.loud.load(Ordering::SeqCst) {
             self.duck(false);
         }
@@ -374,7 +454,7 @@ impl Speech {
                 self.voices.send_replace(Some(Ok(v)));
             }
             "saying" => {
-                self.said.lock().unwrap().begin(Instant::now(), m["text"].as_str().unwrap_or_default());
+                self.said.lock().unwrap().add(Instant::now(), m["text"].as_str().unwrap_or_default());
             }
             "quiet" => self.quiet(),
             "voice" => {
@@ -462,13 +542,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn our_own_words_are_known_again() {
-        let said = words("The meeting moved to Thursday at three, and Anna will join by phone.");
-        assert!(within(&words("meeting moved to thursday at three"), &said, 0.8));
-        assert!(within(&words("the meeting moved to Thursday at tree and Anna will join"), &said, 0.8), "one misheard word");
-        assert!(!within(&words("open the meeting on thursday and send it"), &said, 0.8));
-        assert!(!within(&words("three phone Thursday"), &said, 0.8), "another order");
-        assert!(!within(&[], &said, 0.8));
+    fn our_own_words_are_taken_out_of_what_is_heard() {
+        let said = words("I found four flights. The cheapest one leaves on Sunday morning at 7:45, and the quickest one on Monday evening.");
+        let left = |heard: &str| others(heard, &said, 0.8);
+        for ours in ["I found four flights", "the cheapest one leaves on Sunday morning at seven forty five", "the cheap one leaves on some day morning at", "Watch it found 4 flights the cheapest", "one leaves", "I found for flights and the cheapest one of these"] {
+            assert_eq!(left(ours), "", "{ours}");
+        }
+        assert_eq!(left("I found four flights no not that one leaves on Sunday"), "no not that");
+        assert_eq!(others("to Thursday and at three and an animal joined my phone", &words("The meeting moved to Thursday at three, and Anna will join by phone."), 0.8), "", "through the leavings of the echo");
+        assert_eq!(left("the cheapest one leaves on Sunday stop"), "stop");
+        assert!(alike("flight", "flights") && alike("join", "joined") && !alike("stop", "shop") && !alike("one", "own") && !alike("page", "may"));
+        assert_eq!(left("I found four flights the open the second page instead please leaves on Sunday morning"), "open the second page instead please");
+        assert_eq!(left("open the second page"), "open the second page");
+        assert_eq!(left("Sunday leaves flights"), "Sunday leaves flights", "another order");
+        assert_eq!(left("What you're saying"), "What you're saying");
         assert_eq!(words("It costs 3.50, at a quarter past seven"), words("it costs three fifty at a quarter past 7"));
     }
 
@@ -476,19 +563,19 @@ mod tests {
     fn only_what_is_heard_while_we_speak_is_ours() {
         let (t, s) = (Instant::now() + Duration::from_secs(100), Duration::from_secs_f64);
         let mut said = Said::default();
-        said.begin(t, "Shall I take the first one,");
-        said.begin(t + s(1.5), "or the second one?");
-        said.end(t + s(2.5));
+        for (i, w) in "Shall I take the first one, or the second one?".split(' ').enumerate() {
+            said.add(t + s(0.25 * i as f64), w);
+        }
+        let ours = |said: &mut Said, m: &Value, now: Instant| said.without_us(m, now).is_empty();
         let clause = |text: &str, end: u64, lag: u64| json!({"t": "clause", "text": text, "end_ms": end, "lag_ms": lag});
-        assert!(said.ours(&clause("the first one or the second one", 2400, 300), false, t + s(2.9)));
-        assert!(said.ours(&clause("or the second one", 1000, 8000), false, t + s(10.6)), "a busy computer hears late");
-        assert!(!said.ours(&clause("the second one", 600, 300), false, t + s(4.2)), "their answer");
-        assert!(!said.ours(&clause("the second one", 600, 8000), false, t + s(12.0)), "their answer, heard late");
-        assert!(!said.ours(&clause("no wait take the other", 1500, 300), false, t + s(2.0)), "over us");
-        assert!(!said.ours(&clause("the second", 400, 300), true, t + s(2.7)), "the filter leaves nothing of us");
+        assert!(ours(&mut said, &clause("the first one or the second one", 2400, 300), t + s(2.9)));
+        assert!(ours(&mut said, &clause("the second", 500, 8000), t + s(10.4)), "a busy computer hears late");
+        assert!(!ours(&mut said, &clause("the second one", 600, 300), t + s(4.3)), "their answer");
+        assert!(!ours(&mut said, &clause("the second one", 600, 8000), t + s(12.0)), "their answer, heard late");
+        assert!(!ours(&mut said, &clause("no wait take the other", 1500, 300), t + s(2.0)), "over us");
         said.late = s(8.0);
-        assert!(said.ours(&json!({"t": "partial", "text": "take the first", "audio_ms": 900}), false, t + s(9.5)));
-        assert!(!said.ours(&json!({"t": "partial", "text": "open my mail", "audio_ms": 900}), false, t + s(2.0)));
+        assert!(ours(&mut said, &json!({"t": "partial", "text": "take the thirst", "audio_ms": 900}), t + s(9.5)));
+        assert!(!ours(&mut said, &json!({"t": "partial", "text": "open my mail", "audio_ms": 900}), t + s(2.0)));
     }
 
     #[test]

@@ -25,14 +25,14 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 ## core → speak (`voice/dive_speak.py`)
 Answers said aloud. Off unless the user asks for it; the core starts the process when an answer is about to need it, and it ends itself after 5 idle minutes.
 `{"t":"speak","text","start"?,"end"?}` the next piece of an answer as it is written; what may be said of it, and where it is parted, is decided there ·
-`{"t":"hush"}` silence at once, and nothing more of what was given so far · `{"t":"hold","on"}` wait: somebody may be talking ·
+`{"t":"hush"}` silence at once, and nothing more of what was given so far ·
 `{"t":"voice","name"}` · `{"t":"clone","do":"open"|"record"|"stop"|"play"|"use"|"delete"|"close"}` the panel for the user's own voice.
 
 ## speak → core
 | `t` | Fields | Meaning |
 |---|---|---|
 | `ready` | `voices`, `detail` | On connecting, and whenever the voices change. `mine` is the user's own. |
-| `saying` | `text` | This piece begins to be heard now. The core ignores these words when the microphone brings them back. |
+| `saying` | `text` | This word (or a few) begins to be heard now. The core ignores it when the microphone brings it back at that time. |
 | `quiet` | | The answer is over, or was hushed. |
 | `voice` | `name` | The user took this one in the panel; the core remembers it. |
 | `clone` / `clone_level` | as to the UI | Passed on to the panel. While `state` is `recording` or `playing`, the core switches the voice part's microphone off. |

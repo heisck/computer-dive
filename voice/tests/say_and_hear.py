@@ -75,7 +75,7 @@ def main():
         pieces += p.feed("", True)
         t, first, parts = time.perf_counter(), None, []
         for piece in pieces:
-            for a in say.stream(piece, voice):
+            for a, _ in say.stream(piece, voice):
                 first = first or time.perf_counter() - t
                 parts.append(a)
         took = time.perf_counter() - t

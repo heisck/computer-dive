@@ -22,7 +22,7 @@ def one(threads):
     before = calm(); t = time.perf_counter(); m = speak_models.load(); load = time.perf_counter() - t; rows = []
     for text in ["Ready."] + TEXTS * 2:
         t, first, n, c = time.perf_counter(), None, 0, time.process_time()
-        for a in m.stream(text, ""):
+        for a, _ in m.stream(text, ""):
             first = first or time.perf_counter() - t; n += len(a)
         rows.append((first, time.perf_counter() - t, n / m.rate, time.process_time() - c))
     cold, rows = rows[0], rows[1:]; long = sum(r[2] for r in rows)
