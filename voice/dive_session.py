@@ -39,6 +39,7 @@ class Config:
     min_window_s: float = 1.0    # trim only when the window is longer than the context + this
     preroll_s: float = 0.35
     first_decode_s: float = 0.18 # voiced audio before the first decode
+    quiet_s: float = 0.03        # so long without voice, one frame, may be the end: it is read at once
     min_new_s: float = 0.10      # new audio needed for another decode
     hold_s: float = 0.3          # newest words stay unconfirmed
     agree_span_s: float = 0.35   # the two agreeing decodes are at least this far apart in audio
@@ -204,9 +205,9 @@ class Session:
             return
         if self.pos - self._utt_start < self.cfg.first_decode_s * SR:
             return
-        if self._silent_for() >= 0.06:
+        if self._silent_for() >= self.cfg.quiet_s:
             # in a pause only one decode matters: the first one that has all the speech plus a little quiet
-            if self._covered >= self._last_voiced + 0.06 * SR:
+            if self._covered >= self._last_voiced + self.cfg.quiet_s * SR:
                 return
         elif self.pos - self._req_end < self.cfg.min_new_s * SR:
             return
@@ -214,7 +215,7 @@ class Session:
             self._win = self.pos - int(0.8 * self.cfg.max_window_s * SR)
         start = self._win
         whole = (self.pos - self._first) / SR
-        if self._silent_for() >= 0.06 and whole <= self.cfg.whole_s and whole * self._pace <= self.cfg.whole_budget_s:
+        if self._silent_for() >= self.cfg.quiet_s and whole <= self.cfg.whole_s and whole * self._pace <= self.cfg.whole_budget_s:
             start = self._first
         audio = self._window(start)
         if start > self._first:
@@ -441,8 +442,8 @@ class Session:
             return
         quiet = self._silent_for()
         pending = self._commit.all()[self._sent:]
-        have_all = self._covered >= self._last_voiced + 0.04 * SR
-        need = self._need(pending, self._commit.all()[:self._sent]) if quiet >= 0.06 and have_all else endpoint_silence(pending)
+        have_all = self._covered >= self._last_voiced + self.cfg.quiet_s * SR
+        need = self._need(pending, self._commit.all()[:self._sent]) if quiet >= self.cfg.quiet_s and have_all else endpoint_silence(pending)
         if not self._commit.all() and self._sent == 0:
             need = 0.6
         # on a busy machine a decode can take seconds: ending before it arrives would lose the last words
