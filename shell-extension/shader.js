@@ -79,7 +79,7 @@ if (inside > 0.0) {
         // Behind text: toned down just as much as it takes to read on it, more where what is behind would get in the way.
         float light = dot(colour, vec3(0.299, 0.587, 0.114));
         colour = u_look.x < 1.5 ? mix(colour, vec3(0.98, 0.99, 1.0), mix(0.66, 0.38, light))
-                                : mix(colour, vec3(0.055, 0.063, 0.082), mix(0.42, 0.68, light));
+                                : mix(colour, vec3(0.055, 0.063, 0.082), mix(0.5, 0.78, light));
     }
     // Two lights, from the upper left and from the lower right. n points out of the glass, y down.
     float facing = dot(n, normalize(vec2(-0.6, -0.8)));

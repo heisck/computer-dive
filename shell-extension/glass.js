@@ -85,6 +85,7 @@ class Lens {
     /** Where on the screen the copy was taken from. */
     _from = '';
     _again = 0;
+    _asked = 0;
     _gone = false;
 
     /** @param {any} shared @param {{radius: number, tone: number, frost: number, half: number[], unit: number}} shape */
@@ -150,20 +151,31 @@ class Lens {
         }
         // Only what the screen has drawn anew this time is sure to be what is behind, without our own glass or what lies on it.
         const region = context.get_redraw_clip();
-        const whole = new Mtk.Rectangle({
-            x: Math.floor(extents.origin.x), y: Math.floor(extents.origin.y),
-            width: Math.ceil(extents.size.width), height: Math.ceil(extents.size.height),
-        });
-        const all = !region || region.contains_rectangle(whole) === Mtk.RegionOverlap.IN;
+        const m = MARGIN * extents.size.width / this.actor.width;
+        // A rectangle of the stage, as much of it as is on the screen this is painted for: nothing outside is ever drawn.
+        const view = global.stage.peek_stage_views().find((/** @type {any} */ v) => v.get_framebuffer() === target);
+        const screen = new Mtk.Rectangle({x: 0, y: 0, width: global.stage.width, height: global.stage.height});
+        view?.get_layout(screen);
+        const onStage = (/** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ x2, /** @type {number} */ y2) => {
+            const [x, y] = [Math.max(x1, screen.x), Math.max(y1, screen.y)];
+            return new Mtk.Rectangle({x, y, width: Math.max(0, Math.min(x2, screen.x + screen.width) - x), height: Math.max(0, Math.min(y2, screen.y + screen.height) - y)});
+        };
+        const {x: ex, y: ey} = extents.origin, {width: ew, height: eh} = extents.size;
+        const whole = onStage(Math.floor(ex), Math.floor(ey), Math.ceil(ex + ew), Math.ceil(ey + eh));
+        // The glass itself, without the room around it for its shadow: all that is ever looked through.
+        const glass = onStage(Math.ceil(ex + m + 1), Math.ceil(ey + m + 1), Math.floor(ex + ew - m - 1), Math.floor(ey + eh - m - 1));
+        if (!whole.width || !whole.height)
+            return false;
+        const covered = (/** @type {any} */ r) => !region || !r.width || !r.height || region.contains_rectangle(r) === Mtk.RegionOverlap.IN;
         const take = (x1, y1, x2, y2) => {
             const [a, b] = [Math.max(x1, left, 0), Math.max(y1, top, 0)];
             const [c, d] = [Math.min(x2, left + width, target.get_width()), Math.min(y2, top + height, target.get_height())];
             if (c > a && d > b)
                 target.blit(this._copy.buffer, a, b, a - left, b - top, c - a, d - b);
         };
-        if (all) {
+        if (covered(whole)) {
             take(left, top, left + width, top + height);
-            this._from = from;
+            this._settle(from);
             return true;
         }
         // The clip is in the stage's units. Its rectangles can't be read from here (Mtk.Region.get_rectangle crashes the
@@ -188,17 +200,23 @@ class Lens {
         };
         part(whole.x, whole.y, whole.width, whole.height);
         // What bends into view from outside this part must be drawn too: once more, all of it, unless all the glass was drawn anyway.
-        const m = MARGIN * extents.size.width / this.actor.width;
-        const glass = new Mtk.Rectangle({
-            x: Math.ceil(extents.origin.x + m + 1), y: Math.ceil(extents.origin.y + m + 1),
-            width: Math.floor(extents.size.width - 2 * m - 2), height: Math.floor(extents.size.height - 2 * m - 2),
-        });
-        if (this._from !== from || region.contains_rectangle(glass) !== Mtk.RegionOverlap.IN)
+        if (covered(glass))
+            this._settle(from);
+        else
             this._redraw();
         return this._from !== '';
     }
 
+    _settle(from) {
+        this._from = from;
+        this._asked = 0;
+    }
+
     _redraw() {
+        // Never for ever: were it never drawn whole, this would go round at every frame.
+        if (this._asked >= 8)
+            return;
+        this._asked++;
         this._again ||= GLib.idle_add(GLib.PRIORITY_HIGH, () => {
             this._again = 0;
             this.actor.queue_redraw();
@@ -249,7 +267,7 @@ class Pane {
     lenses = new Map();
     /** @type {any} */
     window = null;
-    /** @type {number[]} */
+    /** @type {[any, number][]} */
     _signals = [];
     width = 0;
     _gone = 0;
@@ -288,18 +306,23 @@ class Pane {
 
     /** Finds its window, if it has a new one, and puts the lenses under it. */
     follow() {
-        const found = global.get_window_actors().find((/** @type {any} */ a) =>
+        // The newest of that name: one that is on its way out is still listed for a moment.
+        const found = global.get_window_actors().findLast((/** @type {any} */ a) =>
             a.meta_window?.get_title() === this.title && OURS.test(a.meta_window.get_wm_class() ?? '')) ?? null;
         if (found !== this.window) {
             this._leave();
             this.window = found;
             if (found) {
-                this._signals = ['position', 'size', 'visible'].map(what => found.connect(`notify::${what}`, () => this.place()));
-                this._signals.push(found.connect('destroy', () => {
-                    this.window = null;
-                    this._signals = [];
-                    this._orphan();
-                }));
+                const meta = found.meta_window;
+                this._signals = [
+                    ...['position-changed', 'size-changed'].map(what => [meta, meta.connect(what, () => this.place())]),
+                    ...['position', 'size', 'visible'].map(what => [found, found.connect(`notify::${what}`, () => this.place())]),
+                    [found, found.connect('destroy', () => {
+                        this.window = null;
+                        this._signals = [];
+                        this._orphan();
+                    })],
+                ];
             }
         }
         this.place();
@@ -333,6 +356,7 @@ class Pane {
     _orphan() {
         this._gone ||= GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
             this._gone = 0;
+            this.follow();
             if (!this.window)
                 this.lenses.forEach(lens => (lens.actor.visible = false));
             return GLib.SOURCE_REMOVE;
@@ -340,8 +364,7 @@ class Pane {
     }
 
     _leave() {
-        const window = this.window;
-        this._signals.forEach(id => window?.disconnect(id));
+        this._signals.forEach(([from, id]) => from.disconnect(id));
         this._signals = [];
         this.window = null;
     }
