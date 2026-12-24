@@ -248,6 +248,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         tokio::spawn(async move {
             let e = crate::sound::watch(|on| {
                 h.aloud.store(on, Ordering::Relaxed);
+                h.app.speech.loud.store(on, Ordering::Relaxed);
                 let _ = h.voice.send(json!({"t": "duck", "on": on}));
             });
             if let Err(e) = e.await {
@@ -323,7 +324,7 @@ impl Hub {
             self.fell_silent();
         }
         if role == "speak" {
-            self.app.speech.left(&self.app, self.aloud.load(Ordering::Relaxed), self.muted.load(Ordering::Relaxed));
+            self.app.speech.left(&self.app, self.muted.load(Ordering::Relaxed));
         }
         if let Some(p) = pipe {
             p.abort();
@@ -340,7 +341,7 @@ impl Hub {
             return;
         }
         match (role, m["t"].as_str().unwrap_or_default()) {
-            ("speak", _) => self.app.speech.message(&self.app, &m, self.aloud.load(Ordering::Relaxed), self.muted.load(Ordering::Relaxed)),
+            ("speak", _) => self.app.speech.message(&self.app, &m, self.muted.load(Ordering::Relaxed)),
             ("ui", "clone") => self.app.speech.panel(m["do"].as_str().unwrap_or_default()),
             ("mcp", "call") => {
                 let (h, tx, who) = (self.clone(), tx.clone(), hello["worker"].as_str().unwrap_or("lead").to_string());
@@ -513,7 +514,7 @@ impl Hub {
         let clear = self.clear.load(Ordering::Relaxed);
         match m["t"].as_str() {
             Some("vad") => self.app.speech.hold(m["speaking"] == true && clear),
-            Some("partial" | "clause") if self.app.speech.own(text, clear) => {
+            Some("partial" | "clause") if self.app.speech.own(m, clear) => {
                 if m["final"] == true {
                     self.over(m["utt"].as_u64().unwrap_or(0) + 1);
                 }

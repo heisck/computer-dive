@@ -9,11 +9,12 @@ URL = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]*[^\s<>\"')\].,;:!?]", re.I)
 CODE = re.compile(r"`([^`\n]*)`")
 PLAIN = re.compile(r"[\w' -]+(?:\.\w{1,5})?")                  # words, or a file's name: read out as they are
 PICTURES = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21ff\u2300-\u27bf\u2900-\u297f\u2b00-\u2bff\ufe0f\u200d\U000E0000-\U000E007F]+")
-MARKS = re.compile(r"\*\*|__|~~|(?<!\w)[*_](?=\w)|(?<=[\w.!?,])[*_](?!\w)")
+PATH = re.compile(r"(?<![\w/\\.])(?:~|[A-Za-z]:|\.{1,2})?(?:[/\\][\w.@+~-]+){2,}[/\\]?")   # a file, called by its last name
+MARKS = re.compile(r"\*{2,3}|__|~~|(?<!\w)[*_](?=\w)|(?<=[\w.!?,])[*_](?!\w)|</?[a-z][^<>]*>|(?<!\S)[:;]-?[()DP](?!\S)|[`\u200b-\u200f\ufeff]")
 LEAD = re.compile(r"^\s*(?:[-*+•]\s+|#{1,6}\s+|>\s+|\d{1,2}[.)]\s+)")
 END = re.compile(r"[.!?…]+[\"'”’)\]]*(?=\s)|\n")
-SOFT = re.compile(r"[,;:](?=\s)|\s[–—-](?=\s)")
-SHORT = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|St|vs|etc|No|approx|e\.g|i\.e)|\b[A-Z])\.$")
+SOFT = re.compile(r"[,;:](?=\s)|(?<!\d)\s[–—-](?=\s)")
+SHORT = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|St|vs|etc|No|approx|[eE]\.g|[iI]\.e)|\b[A-Z])\.$")
 FIRST = 5                                                       # words before a comma that are worth starting on
 MOST = 260                                                      # letters in one piece, if it has a comma to part at
 EVER = 360                                                      # and if not: the voice stops at 30 seconds
@@ -24,9 +25,12 @@ def clean(text: str) -> str:
     text = FENCE.sub(" ", text)
     text = LINKED.sub(r"\1", text)
     text = URL.sub("the link", text)
+    text = PATH.sub(lambda m: re.split(r"[/\\]", m[0].rstrip("/\\"))[-1], text)
     text = CODE.sub(lambda m: m[1] if PLAIN.fullmatch(m[1]) else "the code on the screen", text)
     text = PICTURES.sub(" ", LEAD.sub("", text))
     text = re.sub(r"\s*\|\s*", ", ", text.strip(" |")) if "|" in text else text
+    text = re.sub(r"(?<=\d)\s?–\s?(?=[$€£¥]?\d)", " to ", text)            # 9–17
+    text = re.sub(r"\s+(?:[–—]+|-{1,2})(?:\s+|$)", ", ", text)             # a dash before a number is read as a minus
     text = re.sub(r"\s+", " ", MARKS.sub("", text)).strip()
     text = re.sub(r"\s+([.,;:!?])", r"\1", text)
     return text if re.search(r"\w", text) else ""
@@ -46,7 +50,7 @@ class Pieces:
             piece, self.rest = clean(self.rest[:cut]), self.rest[cut:]
             if piece:
                 self.begun = True
-                out.append(piece if piece[-1] in ".!?…,;:" else piece + ".")
+                out.append(piece if piece.rstrip("\"'”’)]")[-1:] in tuple(".!?…,;:。！？") else piece + ".")
         return out
 
     def _cut(self, end: bool) -> int | None:

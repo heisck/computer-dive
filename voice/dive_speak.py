@@ -442,7 +442,7 @@ def main() -> int:
     try:
         speaker = Speaker(link)
     except Exception as exc:                           # noqa: BLE001
-        why = f"speaking can't start: {type(exc).__name__}: {exc}"
+        why = str(exc) if isinstance(exc, FileNotFoundError) else f"the voice can't be loaded: {type(exc).__name__}: {exc}"
         print(f"dive-speak: {why}", file=sys.stderr, flush=True)
         link.wait(5)
         link.send({"t": "error", "detail": why})

@@ -63,7 +63,7 @@
     listen: (rule) => { host("listen", { rule: rule ?? "" }); },
     speech: (on) => host("speech", { on: on !== "off" && on !== false }),
     voice: (name) => host("voice", { name: name ?? "" }),
-    clone: () => { host("clone"); },
+    clone: () => host("clone"),
     remember: (text, instead) => { host("remember", { text: words(text ?? ""), instead }); },
     log: (...a) => { host("log", { text: a.map(words).join(" ") }); },
     wait: (what, ms) => {

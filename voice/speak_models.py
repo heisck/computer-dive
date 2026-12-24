@@ -92,9 +92,9 @@ class NeuTTS:
         os.environ["HF_HUB_OFFLINE"] = "1"
         at = folder()
         if lacking := [n for n, (size, _) in FILES.items() if size and not (at / n).exists()]:
-            raise FileNotFoundError(f"{lacking[0]} isn't in {at}: run voice/dive_speak.py --fetch")
+            raise FileNotFoundError(f"the voice isn't installed ({lacking[0]} isn't in {at}); voice/dive_speak.py --fetch gets it")
         from neutts import NeuTTSMini
-        self._tts = NeuTTSMini(str(at), n_threads=int(os.environ.get("DIVE_SPEAK_THREADS", "0")), seed=7, neural_engine="off", watermark=False, telemetry=False)
+        self._tts = NeuTTSMini(str(at), n_threads=int(os.environ.get("DIVE_SPEAK_THREADS", "2")), seed=7, neural_engine="off", watermark=False, telemetry=False)
         self.rate = self._tts.sample_rate
         self._own: list[str] = []
         self._language = {n: v["language"] for n, v in json.loads(

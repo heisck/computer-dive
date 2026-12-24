@@ -2,16 +2,16 @@
 //! something to say, and keeps apart what we say from what the user says.
 use crate::app::App;
 use crate::paths;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
 
-/// How long after they were said our own words can still come back through the microphone.
-const ECHO: Duration = Duration::from_secs(4);
+/// How long after they were said our own words can still arrive at the microphone: the way through the speakers and the room.
+const ECHO: Duration = Duration::from_millis(600);
 
 /// What is kept from one start to the next.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -26,22 +26,27 @@ struct Part {
     /// To the program that speaks, once it has connected; until then what it is to do waits.
     to: Option<mpsc::UnboundedSender<Value>>,
     waiting: Vec<Value>,
-    child: Option<tokio::process::Child>,
+    runs: bool,
+    /// It got as far as having a voice.
+    ready: bool,
+    /// What it said was wrong before that.
+    why: String,
 }
 
 pub struct Speech {
     kept: Mutex<Kept>,
     flow: Mutex<Flow>,
     part: Mutex<Part>,
-    /// The voices there are, once it has said so.
-    voices: watch::Sender<Option<Vec<String>>>,
-    /// What was said aloud lately, and until when it may be heard.
-    said: Mutex<Vec<(Instant, Vec<String>)>>,
+    /// The voices there are, or why it can't speak, once it has said so.
+    voices: watch::Sender<Option<Result<Vec<String>, String>>>,
+    said: Mutex<Said>,
     /// Something is being said, or about to be.
     talking: AtomicBool,
+    /// Something else is playing, and then the echo filter is not ours to switch off.
+    pub loud: AtomicBool,
     /// The microphone belongs to the panel in which the user records their voice.
     taken: AtomicBool,
-    at: Mutex<Option<(PathBuf, String)>>,
+    at: Mutex<Option<(PathBuf, String, Weak<App>)>>,
     /// To the voice part.
     ears: Mutex<Option<broadcast::Sender<Value>>>,
 }
@@ -50,12 +55,69 @@ fn file() -> PathBuf {
     paths::data().join("speech.json")
 }
 
+/// Its words. Numbers count as one and the same: "at three" comes back as "at 3", and "3:45" as "quarter to four" at worst.
 fn words(text: &str) -> Vec<String> {
-    crate::matching::norm(text).split_whitespace().map(Into::into).collect()
+    const NUMBERS: &str = " zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million first second third ";
+    let mut all: Vec<String> = vec![];
+    for w in crate::matching::norm(text).split_whitespace() {
+        let w = if w.contains(|c: char| c.is_ascii_digit()) || NUMBERS.contains(&format!(" {w} ")) { "#" } else { w };
+        if w != "#" || all.last().is_none_or(|l| l != "#") {
+            all.push(w.into());
+        }
+    }
+    all
+}
+
+/// What was said aloud lately, and when.
+#[derive(Default)]
+struct Said {
+    /// From when, until when (None: still being said), and the words.
+    pieces: Vec<(Instant, Option<Instant>, Vec<String>)>,
+    /// How far the recogniser was behind the last time it told: seconds on a busy computer.
+    late: Duration,
+}
+
+impl Said {
+    fn end(&mut self, now: Instant) {
+        if let Some(p) = self.pieces.last_mut() {
+            p.1.get_or_insert(now);
+        }
+    }
+
+    fn begin(&mut self, now: Instant, text: &str) {
+        self.end(now);
+        self.pieces.retain(|p| p.1.is_none_or(|t| now - t < Duration::from_secs(60)));
+        self.pieces.push((now, None, words(text)));
+    }
+
+    /// Whether this partial or clause is our own voice coming back: its words are ours, and they were spoken while we spoke. An answer that
+    /// repeats our words ("the first one or the second?" – "the second") is spoken after us. `clean`: the echo filter knows the room, so what
+    /// little is left (one or two words, such as "stop") is rather the user's.
+    fn ours(&mut self, m: &Value, clean: bool, now: Instant) -> bool {
+        let ms = |k: &str| m[k].as_u64().map(Duration::from_millis);
+        let heard = words(m["text"].as_str().unwrap_or_default());
+        let whole = m["t"] == "clause";
+        if let Some(l) = ms("lag_ms") {
+            self.late = l;
+        }
+        if heard.is_empty() || self.pieces.is_empty() || clean && heard.len() < 3 {
+            return false;
+        }
+        // A partial doesn't tell how old it is.
+        let last = if whole { now - ms("lag_ms").unwrap_or_default() } else { now };
+        let first = last - ms("end_ms").or(ms("audio_ms")).unwrap_or_default() - if whole { Duration::ZERO } else { self.late.max(Duration::from_secs(1)) };
+        let over = |p: &Option<Instant>| p.map_or(now, |t| t + ECHO);
+        if whole && self.pieces.last().is_some_and(|p| over(&p.1) < last) {
+            return false;
+        }
+        let said: Vec<_> = self.pieces.iter().filter(|p| p.0 < last && over(&p.1) > first).flat_map(|p| p.2.clone()).collect();
+        // What is only heard in part is not worth falling silent for, unless it is clearly something else.
+        within(&heard, &said, if whole { 0.8 } else { 0.6 })
+    }
 }
 
 /// Whether what was heard is what we said: nearly all of its words are there, in the same order.
-fn within(heard: &[String], said: &[String]) -> bool {
+fn within(heard: &[String], said: &[String], share: f64) -> bool {
     let mut row = vec![0usize; heard.len() + 1];
     for s in said {
         let mut left = 0;
@@ -65,7 +127,7 @@ fn within(heard: &[String], said: &[String]) -> bool {
             left = above;
         }
     }
-    !heard.is_empty() && row[heard.len()] * 5 >= heard.len() * 4
+    !heard.is_empty() && row[heard.len()] as f64 >= heard.len() as f64 * share
 }
 
 /// Follows an answer from its pieces to its end, and gives what is new in each message to the screen.
@@ -120,7 +182,7 @@ impl Flow {
 impl Default for Speech {
     fn default() -> Self {
         let kept = std::fs::read(file()).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        Speech { kept: Mutex::new(kept), flow: Default::default(), part: Default::default(), voices: watch::channel(None).0, said: Default::default(), talking: AtomicBool::new(false), taken: AtomicBool::new(false), at: Default::default(), ears: Default::default() }
+        Speech { kept: Mutex::new(kept), flow: Default::default(), part: Default::default(), voices: watch::channel(None).0, said: Default::default(), talking: AtomicBool::new(false), loud: AtomicBool::new(false), taken: AtomicBool::new(false), at: Default::default(), ears: Default::default() }
     }
 }
 
@@ -128,7 +190,7 @@ impl Speech {
     /// Follows what is shown on the screen, for as long as the core runs.
     pub fn start(app: &Arc<App>, sock: PathBuf, token: String, ears: broadcast::Sender<Value>) {
         let me = &app.speech;
-        *me.at.lock().unwrap() = Some((sock, token));
+        *me.at.lock().unwrap() = Some((sock, token, Arc::downgrade(app)));
         *me.ears.lock().unwrap() = Some(ears);
         let (app, mut feed) = (app.clone(), app.ui.subscribe());
         tokio::spawn(async move {
@@ -193,18 +255,47 @@ impl Speech {
     }
 
     fn wake(&self, p: &mut Part) {
-        if p.to.is_some() || p.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        if p.to.is_some() || p.runs {
             return;
         }
-        let Some((sock, token)) = self.at.lock().unwrap().clone() else { return };
+        let Some((sock, token, app)) = self.at.lock().unwrap().clone() else { return };
+        self.voices.send_replace(None);
         let repo = paths::repo();
         let python = std::env::var_os("DIVE_SPEAK_PYTHON").map_or_else(|| repo.join("stt/.venv/bin/python"), Into::into);
-        match tokio::process::Command::new(python).arg(repo.join("voice/dive_speak.py")).env("DIVE_SOCK", sock).env("DIVE_TOKEN", token).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn() {
-            Ok(c) => p.child = Some(c),
-            Err(e) => {
-                p.waiting.clear();
-                eprintln!("dive: voice/dive_speak.py: {e}");
+        let started = tokio::process::Command::new(python).arg(repo.join("voice/dive_speak.py")).env("DIVE_SOCK", sock).env("DIVE_TOKEN", token).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn();
+        p.runs = true;
+        tokio::spawn(async move {
+            let how = match started {
+                Ok(mut c) => c.wait().await.map_or_else(|e| e.to_string(), |s| s.to_string()),
+                Err(e) => e.to_string(),
+            };
+            if let Some(app) = app.upgrade() {
+                app.speech.ended(&app, &how);
             }
+        });
+    }
+
+    /// The program that speaks is no longer there. If it never got as far as speaking, it won't the next time either.
+    fn ended(&self, app: &App, how: &str) {
+        let mut p = self.part.lock().unwrap();
+        (p.runs, p.to) = (false, None);
+        let why = std::mem::take(&mut p.why);
+        if std::mem::take(&mut p.ready) {
+            // Something came just as it went to sleep.
+            if !p.waiting.is_empty() {
+                self.wake(&mut p);
+            }
+            return;
+        }
+        p.waiting.clear();
+        drop(p);
+        let why = if why.is_empty() { format!("the program that speaks ended at once ({how})") } else { why };
+        eprintln!("dive: {why}");
+        self.quiet();
+        self.voices.send_replace(Some(Err(why.clone())));
+        if self.on() {
+            let _ = self.keep(|k| k.on = false);
+            app.say(&format!("I can't talk aloud: {why}. So I only write."), "warn", &Value::Null);
         }
     }
 
@@ -242,17 +333,9 @@ impl Speech {
         }
     }
 
-    /// Whether these heard words are our own, coming back from the speakers. `clean`: the echo filter knows the room, so what little is left
-    /// (one or two words, such as "stop") is rather the user's.
-    pub fn own(&self, heard: &str, clean: bool) -> bool {
-        let now = Instant::now();
-        let mut said = self.said.lock().unwrap();
-        said.retain(|s| s.0 > now);
-        let heard = words(heard);
-        if said.is_empty() || clean && heard.len() < 3 {
-            return false;
-        }
-        within(&heard, &said.iter().flat_map(|s| s.1.clone()).collect::<Vec<_>>())
+    /// Whether what the voice part tells is only ourselves, see `Said::ours`.
+    pub fn own(&self, m: &Value, clean: bool) -> bool {
+        self.said.lock().unwrap().ours(m, clean, Instant::now())
     }
 
     /// The program that speaks has connected.
@@ -266,37 +349,34 @@ impl Speech {
     }
 
     /// It has gone: idle for long enough, or broken.
-    pub fn left(&self, app: &App, loud: bool, muted: bool) {
+    pub fn left(&self, app: &App, muted: bool) {
         self.part.lock().unwrap().to = None;
-        self.voices.send_replace(None);
-        self.quiet(loud);
+        self.quiet();
         if self.taken.swap(false, Ordering::SeqCst) {
             app.show(json!({"t": "clone", "state": ""}));
             self.ear(json!({"t": "mic", "on": !muted}));
         }
     }
 
-    fn quiet(&self, loud: bool) {
-        // A video may still be playing, and then the filter stays.
-        if self.talking.swap(false, Ordering::SeqCst) && !loud {
+    fn quiet(&self) {
+        self.said.lock().unwrap().end(Instant::now());
+        if self.talking.swap(false, Ordering::SeqCst) && !self.loud.load(Ordering::SeqCst) {
             self.duck(false);
         }
     }
 
-    /// What it reports. `loud`: something else is playing; `muted`: the user has the microphone off.
-    pub fn message(&self, app: &App, m: &Value, loud: bool, muted: bool) {
+    /// What it reports. `muted`: the user has the microphone off.
+    pub fn message(&self, app: &App, m: &Value, muted: bool) {
         match m["t"].as_str().unwrap_or_default() {
             "ready" => {
                 let v = m["voices"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(Into::into)).collect();
-                self.voices.send_replace(Some(v));
+                self.part.lock().unwrap().ready = true;
+                self.voices.send_replace(Some(Ok(v)));
             }
             "saying" => {
-                let text = m["text"].as_str().unwrap_or_default();
-                let w = words(text);
-                let long = Duration::from_millis(500 * w.len() as u64) + ECHO;
-                self.said.lock().unwrap().push((Instant::now() + long, w));
+                self.said.lock().unwrap().begin(Instant::now(), m["text"].as_str().unwrap_or_default());
             }
-            "quiet" => self.quiet(loud),
+            "quiet" => self.quiet(),
             "voice" => {
                 let _ = self.keep(|k| k.voice = m["name"].as_str().unwrap_or_default().into());
             }
@@ -310,8 +390,13 @@ impl Speech {
             }
             "clone_level" => app.show(m.clone()),
             "error" => {
-                eprintln!("dive: {}", m["detail"].as_str().unwrap_or("speaking failed"));
-                self.quiet(loud);
+                let why = m["detail"].as_str().unwrap_or("speaking failed");
+                let mut p = self.part.lock().unwrap();
+                if p.ready {
+                    eprintln!("dive: {why}");
+                } else {
+                    p.why = why.into();
+                }
             }
             _ => {}
         }
@@ -323,24 +408,38 @@ impl Speech {
     }
 
     // -- what the model can call ----------------------------------------------------------------------------------------
-    pub fn turn(&self, on: bool) -> Result<Value> {
+    pub async fn turn(&self, on: bool) -> Result<Value> {
+        if on {
+            self.there().await?;
+        }
         self.keep(|k| k.on = on)?;
         if !on {
             self.hush();
             return Ok(Value::Null);
         }
-        self.wake(&mut self.part.lock().unwrap());
         Ok(HOW.into())
+    }
+
+    /// The voices there are, once the program that speaks is up.
+    async fn there(&self) -> Result<Vec<String>> {
+        self.wake(&mut self.part.lock().unwrap());
+        let mut v = self.voices.subscribe();
+        match tokio::time::timeout(Duration::from_secs(30), v.wait_for(|v| v.is_some())).await {
+            Ok(Ok(v)) => v.clone().unwrap_or(Ok(vec![])).map_err(|e| anyhow!(e)),
+            _ => bail!("the program that speaks takes over 30 s to start"),
+        }
+    }
+
+    /// The panel in which the user records their voice.
+    pub async fn open(&self) -> Result<Value> {
+        self.there().await?;
+        self.panel("open");
+        Ok(Value::Null)
     }
 
     /// Takes the voice of that name, and tells which there are.
     pub async fn voice(&self, name: &str) -> Result<Value> {
-        self.wake(&mut self.part.lock().unwrap());
-        let mut v = self.voices.subscribe();
-        let all = match tokio::time::timeout(Duration::from_secs(30), v.wait_for(|v| v.is_some())).await {
-            Ok(Ok(v)) => v.clone().unwrap_or_default(),
-            _ => bail!("the program that speaks didn't start"),
-        };
+        let all = self.there().await?;
         if !name.is_empty() {
             let Some(one) = all.iter().find(|v| v.eq_ignore_ascii_case(name.trim())) else { bail!("there is no voice {name:?}, only {}{}", all.join(", "), if all.iter().any(|v| v == "mine") { "" } else { "; clone() makes \"mine\", their own" }) };
             self.keep(|k| k.voice = one.clone())?;
@@ -365,11 +464,31 @@ mod tests {
     #[test]
     fn our_own_words_are_known_again() {
         let said = words("The meeting moved to Thursday at three, and Anna will join by phone.");
-        assert!(within(&words("meeting moved to thursday at three"), &said));
-        assert!(within(&words("the meeting moved to Thursday at tree and Anna will join"), &said), "one misheard word");
-        assert!(!within(&words("open the meeting on thursday and send it"), &said));
-        assert!(!within(&words("three phone Thursday"), &said), "another order");
-        assert!(!within(&[], &said));
+        assert!(within(&words("meeting moved to thursday at three"), &said, 0.8));
+        assert!(within(&words("the meeting moved to Thursday at tree and Anna will join"), &said, 0.8), "one misheard word");
+        assert!(!within(&words("open the meeting on thursday and send it"), &said, 0.8));
+        assert!(!within(&words("three phone Thursday"), &said, 0.8), "another order");
+        assert!(!within(&[], &said, 0.8));
+        assert_eq!(words("It costs 3.50, at a quarter past seven"), words("it costs three fifty at a quarter past 7"));
+    }
+
+    #[test]
+    fn only_what_is_heard_while_we_speak_is_ours() {
+        let (t, s) = (Instant::now() + Duration::from_secs(100), Duration::from_secs_f64);
+        let mut said = Said::default();
+        said.begin(t, "Shall I take the first one,");
+        said.begin(t + s(1.5), "or the second one?");
+        said.end(t + s(2.5));
+        let clause = |text: &str, end: u64, lag: u64| json!({"t": "clause", "text": text, "end_ms": end, "lag_ms": lag});
+        assert!(said.ours(&clause("the first one or the second one", 2400, 300), false, t + s(2.9)));
+        assert!(said.ours(&clause("or the second one", 1000, 8000), false, t + s(10.6)), "a busy computer hears late");
+        assert!(!said.ours(&clause("the second one", 600, 300), false, t + s(4.2)), "their answer");
+        assert!(!said.ours(&clause("the second one", 600, 8000), false, t + s(12.0)), "their answer, heard late");
+        assert!(!said.ours(&clause("no wait take the other", 1500, 300), false, t + s(2.0)), "over us");
+        assert!(!said.ours(&clause("the second", 400, 300), true, t + s(2.7)), "the filter leaves nothing of us");
+        said.late = s(8.0);
+        assert!(said.ours(&json!({"t": "partial", "text": "take the first", "audio_ms": 900}), false, t + s(9.5)));
+        assert!(!said.ours(&json!({"t": "partial", "text": "open my mail", "audio_ms": 900}), false, t + s(2.0)));
     }
 
     #[test]
