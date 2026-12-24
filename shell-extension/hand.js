@@ -87,6 +87,8 @@ export class Hand {
     _kept = [];
     /** @type {string[]} */
     _late = [];
+    /** The time that the motion bears which `_pose` last put there. */
+    _stood = 0;
     /** When we last let go of a button. */
     _upAt = 0;
     /** What waits for a motion of ours to have come. @type {{at: number, done: () => void} | null} */
@@ -226,6 +228,7 @@ export class Hand {
         if (!there || !this._device || global.get_pointer()[2] & HELD || this._kept.length || this._late.length)
             return;
         this._posed = true;
+        this._stood = there.get_time_us();
         this._watching();
         there.put();
     }
@@ -266,6 +269,12 @@ export class Hand {
             const [x, y] = event.get_coords();
             if (this._through && event.get_time_us() >= this._through.at)
                 this._through.done();
+            if (event.get_time_us() === this._stood) {
+                // Only what `_pose` put there, which may come when the next trip has begun: nobody has moved.
+                this._posed = true;
+                this._watching();
+                return;
+            }
             if (this._down || this._lifting)
                 this._counted([x, y]);
             if (trip) {
