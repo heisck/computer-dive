@@ -38,6 +38,8 @@ pub struct Desk {
     pub aim: Mutex<Option<(f64, f64)>>,
     /// While the user has the mouse themselves.
     pub hold: Hold,
+    /// When we last pressed a key that GNOME may not have come to yet.
+    keyed: Mutex<Option<Instant>>,
     frames: tokio::sync::Mutex<Option<Arc<Frames>>>,
     /// What we have put on the clipboard, by type. None until the first time.
     clip: tokio::sync::Mutex<Option<Arc<Clip>>>,
@@ -144,7 +146,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), frames: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -346,7 +348,17 @@ impl Desk {
             // Or the shell would take it for the user's, which means stop.
             self.expect(-1.0, -1.0).await;
         }
+        *self.keyed.lock().unwrap() = Some(Instant::now());
         self.send("NotifyKeyboardKeysym", &(sym, down)).await
+    }
+
+    /// Until our last key has got to its window. On a busy computer that takes a while, and until then it goes to whatever comes to the front.
+    pub async fn keys_there(&self) {
+        let Some(at) = self.keyed.lock().unwrap().take() else { return };
+        // GNOME counts the time since it last handled a key, ours too.
+        while at.elapsed() < Duration::from_millis(300) && self.idle().await.is_some_and(|t| t > at.elapsed()) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     pub async fn key(&self, chord: &str) -> Result<()> {

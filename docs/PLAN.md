@@ -10,7 +10,7 @@ Outside research (Sky, other agents, OS APIs): [research/gemini-research.md](res
 ## 1. What we are building
 
 1. **Read the screen as text, not pictures.** Every visible control with its role, name, value, state and exact screen
-   box, from the OS accessibility tree and the browser DOM. ~340 tokens for a YouTube page vs ~1,365 for one screenshot,
+   box, from the OS accessibility tree and the browser DOM. ~340 tokens for a YouTube page vs ~700 for one small screenshot,
    in 33–46 ms. Screenshots and OCR only where there is no tree (games, canvases), or when the model asks to look.
 2. **Act while the user is still talking.** Speech is transcribed continuously. Each finished instruction ("open YouTube")
    goes to the model right away, so YouTube is already open while the user says the next part. Background talk is ignored

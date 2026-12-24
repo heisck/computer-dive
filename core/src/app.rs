@@ -1058,6 +1058,9 @@ impl App {
     /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
     /// after that is meant for it. Gives the window in front.
     async fn known_front(&self) -> Result<u64> {
+        if let Some(d) = &self.desk {
+            d.keys_there().await;
+        }
         let all = self.windows().await;
         let mut b = self.bench.lock().unwrap();
         let Some(now) = front(&all) else { return Ok(0) };

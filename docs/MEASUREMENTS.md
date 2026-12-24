@@ -52,7 +52,7 @@ it shows a measured gain.
 |---|--:|--:|
 | Compact text description (role, name, box of visible controls) | 33–46 ms | 1,364 chars ≈ **341 tokens** |
 | Raw `Accessibility.getFullAXTree` | 128 ms | 1,368 nodes, 498,820 chars (unusable raw) |
-| Screenshot JPEG q60 | 92 ms | 72 KB ≈ **1,365 image tokens** (Claude: w×h/750) |
+| Screenshot JPEG q60 | 92 ms | 72 KB ≈ about 1,365 image tokens by the old rule (w×h/750; see below) |
 | Screenshot PNG | 533 ms | 523 KB |
 
 Text is ~4× fewer tokens than one screenshot and has exact boxes. Caveat: this describer is a quick hand-picked selector
@@ -66,6 +66,9 @@ doesn't change Claude's image token count, only the upload size. Sample line: `c
   positions from apps. Only GNOME Shell's own nodes have screen coordinates. Fix: a small GNOME Shell extension that reports
   window geometry (and stacking order) so window-relative boxes become screen boxes.
 - Chrome did not appear in the tree (its accessibility is off unless forced), so browsers go through CDP.
+
+What a picture costs Sonnet 5.6, counted by the API (2026-12-24): 703 tokens at 960×540, 2,694 at 1920×1080, whatever the file format. That is one token for each
+piece of 28×28 pixels, not w×h/750. The small one is what Dive sends.
 
 ## 5. Acting
 
@@ -145,7 +148,7 @@ Every row is printed by the named test. Model rows are single runs unless a perc
 - The `claude` program streams a plain answer piece by piece (first words at 1.1 s of a 2.5 s answer), but hands over an answer that
   follows a tool call all at once, when it is complete; the answer spreads the words out either way.
 - Speech recognition misses its own target: a finished clause arrives p50 541 ms, p95 2279 ms after it was said
-  (`voice/bench.py`, real time, target 350/600 ms).
+  (`voice/bench.py`, real time, target 350/600 ms; section 24 has it since).
 
 ## 9. One live program instead of lists of actions (2026-12-22)
 
@@ -442,10 +445,25 @@ A voice is learnt in 2.3 to 4.6 s at rest, 4.8 to 9.1 s busy. One made on the la
 written, "stop talking" takes 2.2 to 4.0 s (the AI decides), Esc 13 to 20 ms (3 runs, 30 of 30 checks). An answer that is ready is heard 0.37 to 0.90 s after it is written, 1.1 to 2.5 s if the voice
 has to start first.
 
-**Hearing itself**, with the microphone open and the sound led back into it 40 ms late (`tests/own_voice.py ai`): 5 runs, 3 at load 12 to 17 and 2 at 23 to 29: 15 of 15
-answers said to their end without becoming a request (a scrap was twice handed on beside the user's next one), and 20 of 20 times the user was heard over it.
-It fell silent a median 2.5 s after they began (0.9 to 4.7 s, and twice 6.4 and 6.6 s at load 25; "stop": 0.9 to 2.2 s).
-What is slow is the recogniser and the listener. The echo filter takes out nothing in the first second (it adds 6 dB) and 11 dB after five; a smaller start value would do better (`voice/echo.py`).
+**Hearing itself**, with the microphone open and the sound led back into it 40 ms late (`tests/own_voice.py ai`, the user's words are clips): every round is three long answers, which
+must be said to their end without becoming a request, and four times the user speaking over one. The last code, three rounds at once at load 6 to 11: with another voice than Dive's, with
+**the very voice Dive speaks with**, and with that voice over headphones: 9 of 9 answers said to their end, 12 of 12 times the user was heard. It fell silent 0.7 to 2.4 s after they began, once
+5.7 s (a long sentence over headphones). What decides is how far a sound rises above what the filter leaves of our own, not whose voice it is. When somebody plainly speaks, Dive goes down to a quarter at once.
+
+The echo filter, in simulated rooms, both sides with the same voice; what is taken out of Dive's voice, and how far the user is above what is left of it (dB; user 6 dB below Dive in the microphone; medians):
+
+| Room | taken out, 0 to 0.5 s | 0.5 to 1 | 1 to 2 | after 4 | user at 0.7 s | at 3 s |
+|---|--:|--:|--:|--:|--:|--:|
+| straight back | 2.5 | 18.3 | 18.1 | 23.1 | 13.9 | 20.6 |
+| laptop | 2.4 | 21.6 | 17.3 | 22.7 | 12.7 | 18.3 |
+| laptop, speaker distorting | 2.4 | 9.7 | 12.4 | 11.8 | 5.5 | 8.6 |
+| hall | 3.4 | 13.7 | 14.3 | 15.1 | 7.4 | 11.5 |
+| headphones (nothing to take out; 28 before) | 0 | 0 | 0 | 0 | 27.1 | 28.0 |
+
+The adaptive filter before it had 3 to 5 dB from 0.5 to 1 s, left the user at 1 to 2 dB at 0.7 s and at 6 to 9 at 3 s, and over headphones *added* Dive's voice (28 dB down to 3 to 11).
+The new one takes about 10 % of a core while something plays and 27 % while the user speaks over it; the old one took 3 %. It never makes the sound louder.
+A lone "Stop" said over Dive was lost about every second time, because a pause was decoded once, sometimes 0.03 s too soon; it is now asked again until there is a word: 24 of 24.
+On an overloaded computer the microphone loses pieces of 5 ms and the two recordings slip apart; that is noticed and put right.
 
 ## 21. The user's clicks while Dive has the pointer (2026-12-24, private headless GNOME, 50 clicks a round, load 9 to 26)
 
@@ -466,7 +484,8 @@ Eleven jobs in programs that were already open, behind another window; what is r
 Sixteen jobs, twice on a later build (load 9 and 6 at the start): 32 of 32 right. Medians of the two rounds: first program after 2.2 and 3.2 s, 2 and 3 turns, whole job 7.2 and 9.6 s; the longest,
 a flag drawn in JS Paint, 103 and 53 s. Of 98 turns the model thought in 61, a median 1.4 s (95 %: 5.1 s); a whole turn took 2.6 s (6.3 s). 80 % of a job's time was the model's.
 In one of the two rounds the user went to another window just as a click was made, and "2024" and Enter were typed there. Since then nothing is typed or pressed in a window that came up
-unasked until it is said which is meant (`tests/unmeant.py`: 11 of its checks failed before, none now, 4 at a time).
+unasked until it is said which is meant (`tests/unmeant.py`: 11 of its checks failed before, none now). It is looked at after every four letters and before Enter, once those have arrived; the few that are
+on their way at that very moment still land there. 176 letters take 577 ms with it, 595 without (medians of 15, the command itself included).
 
 ## 23. From the words to the first act (2026-12-24, `bench/{request,flow,look}.py`, 1920×1080 at 125%, i5-1335U shared with other work, load 8 to 17 unless said)
 
@@ -489,7 +508,7 @@ unasked until it is said which is meant (`tests/unmeant.py`: 11 of its checks fa
 
 The very same request had medians of 1512, 2236 and 1344 ms in three runs, so only lines of one run may be compared, and no single part shows a gain beyond the spread. What makes the numbers jump is whether
 the model thinks first: that adds 0.7 to 1.3 s. It did so more often without the picture in the full request (27 of 36, against 17 of 36 with it), but not in the bare one. So the text alone was not found to be quicker.
-Half size takes 617 tokens less than whole.
+Half size takes 1,257 tokens less than whole by the rule of 28×28 pieces (section 4); not counted for this run.
 
 **The old build next to the new one**, one growing conversation, 12 requests each: first act 1756 ms (1673 to 2409) and 1714 ms (1271 to 1848), worst 2712 and 2086 ms, sent in all 4732 and 1231 KB.
 On this line the medians are the same within the spread. On a slow one (`slow-line.py`: 1 Mbit/s up, 120 ms more, 8 each) the pictures are what counts, because each request uploads the whole
@@ -530,6 +549,72 @@ First act: 3292, 2673, 4511 ms old; 2919 and 2773, 2022 and 1952, 2485 and 2585 
 at times (18 of 36 lookups over 1 s in one run); it is now looked up when the user begins to speak. The CLI keeps its connection for about 5 minutes.
 
 **Reading the picture here** (tesseract, 5 runs a screen): 141 to 1250 ms, 57 to 904 letters, and nothing of a board's pieces or of icons. The small picture is 6 to 30 KB, so this isn't done.
+
+## 24. Hearing an accent, quietly, with others talking (2026-12-24, i5-1335U shared with other work; Colab CPU for the model comparison)
+
+"Before" is 5e6f9f9: Phonon-2.5 on the processor. Clips: Ghanaian broadcast speech (`ghanaopenai/ghana-english-speech-600hrs`, CC BY-NC 4.0, for testing
+only, not in this repository; some of its transcripts are cut or damaged, which every engine pays for), commands spoken by synthetic voices, our own test
+clips. Nobody's real recordings, no real headset, no real whisper.
+
+**The real voice process** (`tests/ears.py` in `scripts/headless.sh`, a simulated room as its microphone): 15 clips the settings were not tuned on, 3 rounds, before and now
+strictly in turn. Middle of the 3 runs (lowest to highest). "Last words" is from the last sound of a clip to its last text at the core, middle and 90th percentile.
+
+| | WER before | WER now | last words before | now | load before | now |
+|---|--:|--:|--:|--:|--:|--:|
+| near | 16.3 % (15.3-16.8) | 6.8 (6.8-8.4) | 515 / 1582 ms | 516 / 1593 | 6-8 | 5-10 |
+| quiet | 16.3 (15.3-19.5) | 10.0 (9.5-10.5) | 526 / 1577 | 558 / 909 | 10-12 | 4-10 |
+| faint | 20.0 (18.4-20.5) | 10.0 (9.5-11.1) | 443 / 622 | 541 / 611 | 5-9 | 3-9 |
+| Bluetooth headset, narrow band | 18.4 (15.8-18.9) | 8.9 (7.4-11.6) | 514 / 1590 | 555 / 1614 | 4-9 | 3-7 |
+| music behind | 16.8 (14.7-22.6) | 8.9 (8.4-8.9) | 1049 / 5918 | 630 / 1010 | 11-15 | 4-11 |
+| somebody talking behind | 71.6 (67.9-100.5) | 25.3 (22.6-27.9) | 1768 / 3098 | 1377 / 1737 | 6-12 | 4-6 |
+| a video from the own speakers | 20.5 (18.4-24.2) | 8.4 (6.8-9.5) | 806 / 1826 | 821 / 1388 | 5-9 | 4-8 |
+| three sentences without a stop | 17.9 (13.2-21.1) | 7.4 (7.4-8.9) | 1384 / 2064 | 789 / 1657 | 9-17 | 7-13 |
+| near, 8 busy loops beside it | 14.7 (14.7-20.5) | 10.0 (8.4-11.1) | 4313 / 6527 | 984 / 1685 | 15-17 | 13-18 |
+
+- In every condition the worst run now has fewer wrong words than the best run before. The delay is another matter: with a quiet or faint voice or a headset the middle one is 30 to 100 ms
+  **longer** than before, close by and with a video it is the same; it is shorter with music or a talker behind, without a stop, and on a busy computer. "Low hundreds of ms" is not reached.
+- "Before" does its work on the processor and so raises the load it is measured under; its rounds of quiet, music and talk were busier than those of now.
+- First words wrong, near: 5, 6, 5 of 15 before, 3, 3, 3 now. A sentence of which nothing was heard: one in each talk run and one in a busy run before; now none in these
+  27 runs, one in 8 more with a video (below).
+- Memory of its own: 684 to 969 MB before, 127 to 227 MB now, with the model on the graphics chip, whose share is not in that. Free memory of the whole computer: 1015 MB less before, 769 MB less now.
+- An earlier set of 14 clips, 5 rounds, before the last corrections: near 8.2 -> 5.7, faint 8.2 -> 5.0, talk 48.4 -> 8.2, video 9.4 -> 5.0, but headset 5.7 -> **6.3**: the end of the speaker's own
+  sentence was cut off. That is corrected, and the settings were tuned on that set, so its low numbers say little.
+- Nano instead of unified, 3 rounds in turn: near 7.4 and 7.4 %, faint 11.1 and 11.1, headset 12.6 and 10.0, talk 30.0 (up to 69.5) and 26.3, video 10.0 and 10.5; ready after 15 to 23 s
+  instead of 3 to 13, 334 to 402 MB instead of 155 to 226. What it gains on whole clips does not arrive here, so **unified stays**. Ultra was not run in the voice process.
+
+**The first second of a video.** Until the echo filter knew the room, a scrap of the video ("In April you ask") passed for the user in 5 of 15 starts, and in one of 11 video runs a scrap and
+the first sentence probably ran together, which counts as nothing heard. The figures with a video above are with the adaptive filter of that day. With
+the filter of section 20 none of 15 starts did that (load 2 to 4), and three rounds of the 15 clips gave 7.4 % (7.4-11.6) and 891 ms (862-1091), the same as before within the spread.
+
+**Still wrong.** With somebody talking behind, the speaker's own very quiet endings ("read it to me", "be late") are marked `behind`. Of names: "Takarati" for Takoradi, "Kamasi" for Kumasi.
+Broadcast speech over broadcast speech at like loudness runs together.
+
+**The model, whole clips, Colab.** 199 clips of broadcast speech, 3302 words; difference with its 95 % range from resampling the clips:
+
+| | WER | against Phonon |
+|---|--:|--:|
+| Phonon-2.5 (before) | 18.2 % | |
+| parakeet-unified-en-0.6b Q8, 731 MB | 16.4 % | -1.9 (-3.9 to -0.2) |
+| parakeet-ultra Q8, 740 MB | 15.7 % | -2.5 (-4.5 to -0.9) |
+| Cohere Transcribe 2.0 nano Q8, 528 MB, set to English | 14.2 % | -4.1 (-6.0 to -2.4) |
+
+On the first 46 clips only: Qwen3-ASR 1.7B 7.5 % (2.2 GB; 480 s of sound took 1375 s on two cores), nano 7.4, ultra 9.1, unified 11.2, granite-speech 5.0 470M 12.5, Phonon 14.9.
+On 32 commands by synthetic Ghanaian voices, often garbled, they can't be told apart (36 to 42 %); giving them the names hardly helps.
+Left to find the language itself, nano writes Japanese over music; set to English, "Thank you." over 4 of 16 pieces. Unified writes "Okay." or "Yeah." over 10 of 40 noises.
+On a processor alone (two cores) nano takes 1.6 times as long as Phonon, so Phonon stays for computers without a graphics chip.
+
+**Streamed, virtual clock, 47 of those clips, 765 words:** before 19.2 %, now with unified 16.5, now with nano 14.9 (against before: -4.3, from -7.0 to -1.6;
+the other differences could be chance). On 16 of them Phonon went from 11.3 to 7.7 with the new scheme alone, and wrong first words from 9 to 5: they had been fixed on about a second
+of sound ("wiki page", "pink tab"). Silence in front of a clip changes nothing (48 commands), so no onset was lost.
+
+**What didn't work.** Leaving out quiet words at either end of a decode also cut off "read it to me", the speaker's own falling voice, in 4 of 5 runs over the headset. Comparing with anybody
+heard in the last 30 s took the first five faint clips after normal ones for somebody else; now it has to follow within 2 s, at the price of 39.4 instead of 34.8 % on 11 clips with a talker.
+
+**Quiet.** 14 clips from -26 down to -60 dB, room noise up to 3 dB below the voice: WER 5.0 to 5.7, none missed, and the VAD catches 96 to 99.6 % of the
+loud frames. Eight times the gain changed nothing beyond the spread, so there is no automatic gain and the VAD's threshold stays.
+
+**The echo filter (the same one) helps.** 14 clips once, a video from the computer's own speaker 3 dB below the voice: 23.9 % without, 5.0 with; 12 dB below 5.7 and 4.4; nothing playing
+or music 5.0 either way. No other noise suppression was tried.
 
 ## Not measured yet
 
