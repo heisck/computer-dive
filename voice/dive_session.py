@@ -15,6 +15,7 @@ from dive_text import FILLER, HANGING, Committer, Word, clause_text, endpoint_si
 
 SR = 16000
 FRAME = 512                      # 32 ms, what Silero expects at 16 kHz
+EDGE_S = 0.4                     # at the front of a trimmed window, words are not taken over what was heard before
 #: quiet put in front of a trimmed window: without it the model now and then returns nothing for a window that starts
 #: mid-sentence
 CUT_PAD = np.zeros(int(0.3 * SR), np.float32)
@@ -30,10 +31,15 @@ class Job:
 
 @dataclass
 class Config:
-    left_context_s: float = 1.0  # committed audio kept in front of the unconfirmed words
-    min_window_s: float = 1.0    # trim only when the window is longer than left_context_s + this
+    left_context_s: float = 8.0  # committed audio kept in front of the unconfirmed words, where decoding is quick enough
+    least_context_s: float = 1.0 # and where it is not
+    budget_s: float = 0.45       # a decode that takes longer than this gets less context the next time
+    whole_s: float = 20.0        # in a pause all of the utterance is read once more, up to this length and...
+    whole_budget_s: float = 0.9  # ...if that will take no longer than this
+    min_window_s: float = 1.0    # trim only when the window is longer than the context + this
     preroll_s: float = 0.35
     first_decode_s: float = 0.18 # voiced audio before the first decode
+    quiet_s: float = 0.03        # so long without voice, one frame, may be the end: it is read at once
     min_new_s: float = 0.10      # new audio needed for another decode
     hold_s: float = 0.3          # newest words stay unconfirmed
     agree_span_s: float = 0.35   # the two agreeing decodes are at least this far apart in audio
@@ -44,13 +50,19 @@ class Config:
     max_utt_s: float = 120.0
     late_s: float = 0.5          # a pause noticed only afterwards ends the utterance from this length on
     wordless_s: float = 1.2      # so long without a word also does, though something still sounds like a voice
-    max_window_s: float = 10.0   # steady noise or music commits nothing; decode cost must still stay bounded
+    behind_db: float = 12.0      # words this much quieter than the rest are of someone behind who speaks: a television, another room
+    behind_s: float = 1.0        # nothing but them for so long is a pause; one's own words get that quiet for up to 0.7 s
+    behind_all_db: float = 8.0   # and a whole utterance this much quieter than the one before or after is of someone behind
+    beside_s: float = 2.0        # if it follows this closely: after a silence a quiet voice is the same person, now quieter
+    recent_s: float = 30.0       # so long after somebody spoke they are who the quieter voices that follow are compared with
+    max_window_s: float = 12.0   # steady noise or music commits nothing; decode cost must still stay bounded
 
 
 class Session:
-    def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None):
+    def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None, keep=None):
         self.emit, self.vad, self.submit, self.now = emit, vad, submit, now
         self.gate = gate                                 # dive_gate.Gate, or None: messages go out without it
+        self.keep = keep                                 # called with the audio and the words of each utterance, or None
         self.doing = ""                                  # what the core says it is doing
         self.cfg = config or Config()
         self.pos = 0                                     # samples fed
@@ -64,6 +76,11 @@ class Session:
         self._level_due = 0
         self._level_sent: float | None = None
         self._busy = False
+        self._context = self.cfg.left_context_s          # what of it fits into the time budget now
+        self._pace = 0.0                                 # seconds a second of audio takes to decode, lately
+        self._was_behind = False                         # known of the utterance that is being ended
+        self._spoke = -200.0                             # when anybody was last heard, before this utterance
+        self._front = (-200.0, 0.0)                      # how loud the last one who was not behind anybody spoke, and until when
         self._reset()
 
     def _reset(self):
@@ -76,7 +93,12 @@ class Session:
         self._first = 0                                  # where the utterance's audio begins
         self._win = 0                                    # absolute index where the next decode starts
         self._utt_start = 0
+        self._asked = 0.0
         self._last_voiced = 0
+        self._loud: list[tuple[int, float]] = []         # (where, dB) of each voiced frame
+        self._nearer: float | None = None                # where somebody much louder began to speak, not yet acted on
+        self._last_loud = 0                              # the end of the last one that wasn't somebody behind
+        self._lately: deque = deque(maxlen=8)            # dB of the last quarter of a second
         self._pauses: list[tuple[float, float]] = []     # (from, to) in stream seconds, speech on both sides
         self._req_end = 0                                # end of the newest submitted window
         self._covered = 0                                # end of the newest decoded window
@@ -134,7 +156,14 @@ class Session:
             return
         self._chunks.append(frame.copy())
         voiced = p >= (on if not self._speaking else min(on, self.cfg.speech_off))
+        self._lately.append(10 * np.log10(float(np.mean(frame * frame)) + 1e-9))
         if voiced:
+            self._loud.append((self.pos, self._lately[-1]))
+            self._listen_nearer()
+            if max(self._lately) >= self._level() - self.cfg.behind_db:
+                self._last_loud = self.pos
+            elif 0 <= self.pos - self._last_loud - self.cfg.behind_s * SR < FRAME:
+                self._pauses.append((self._last_loud / SR, self.pos / SR))
             if self.pos - FRAME - self._last_voiced >= self.cfg.late_s * SR:
                 self._pauses.append((self._last_voiced / SR, (self.pos - FRAME) / SR))
             self._last_voiced = self.pos
@@ -155,18 +184,19 @@ class Session:
         self._chunks = pre
         self._base = self._win = self._first = self.pos - len(pre) * FRAME
         self._utt_start = self.pos - onset * FRAME
-        self._last_voiced = self.pos
+        self._last_voiced = self._last_loud = self.pos
         self._req_end = self._covered = self._base
         self.emit({"t": "vad", "speaking": True})
 
-    def _window(self) -> np.ndarray:
+    def _window(self, start: int) -> np.ndarray:
         if self._chunks:
             self._audio = np.concatenate([self._audio, *self._chunks])
             self._chunks = []
-        if self._win > self._base:
-            self._audio = self._audio[self._win - self._base:]
-            self._base = self._win
-        return self._audio.copy()
+        keep = min(self._win, max(self._first, self.pos - int(self.cfg.whole_s * SR)))
+        if keep > self._base:
+            self._audio = self._audio[keep - self._base:]
+            self._base = keep
+        return self._audio[start - self._base:].copy()
 
     # ------------------------------------------------------------ decoding
     def _silent_for(self) -> float:
@@ -177,40 +207,78 @@ class Session:
             return
         if self.pos - self._utt_start < self.cfg.first_decode_s * SR:
             return
-        if self._silent_for() >= 0.06:
+        if self._silent_for() >= self.cfg.quiet_s:
             # in a pause only one decode matters: the first one that has all the speech plus a little quiet
-            if self._covered >= self._last_voiced + 0.06 * SR:
+            if self._covered >= self._last_voiced + self.cfg.quiet_s * SR:
                 return
         elif self.pos - self._req_end < self.cfg.min_new_s * SR:
             return
         if self.pos - self._win > self.cfg.max_window_s * SR:
             self._win = self.pos - int(0.8 * self.cfg.max_window_s * SR)
-        audio, start = self._window(), self._win
+        start = self._win
+        whole = (self.pos - self._first) / SR
+        if self._silent_for() >= self.cfg.quiet_s and whole <= self.cfg.whole_s and whole * self._pace <= self.cfg.whole_budget_s:
+            start = self._first
+        audio = self._window(start)
         if start > self._first:
             audio, start = np.concatenate([CUT_PAD, audio]), start - len(CUT_PAD)
         self._busy = True
         self._req_end = self.pos
+        self._asked = self.now()
         self.submit(Job(self.utt, audio, start, self.pos))
 
     def on_result(self, job: Job, words: list[Word]) -> None:
         """`words` have times relative to the job's audio."""
         self._busy = False
+        self._timed(self.now() - self._asked, (job.end - job.start) / SR)
         if not self.active or job.utt != self.utt:
             self._maybe_decode()
             return
+        words = self._in_front(words, job.audio)
         off = job.start / SR
         for w in words:
             w.start += off
             w.end += off
         self._covered = job.end
         quiet = job.end - self._last_voiced >= 0.25 * SR
-        self._commit.update(words, job.end / SR, quiet_tail=quiet)
+        # Only what lies clear of a cut can be trusted: the first word of a trimmed window is often half a word.
+        since = off if job.start <= self._first else off + len(CUT_PAD) / SR + EDGE_S
+        self._commit.update(words, job.end / SR, quiet_tail=quiet, sent=self._sent, since=since)
+        if self._nearer is not None and self._nearer < job.end / SR:
+            at, self._nearer = self._nearer, None
+            self._part(sum(w.start < at for w in self._commit.all()), at, behind=True)
         self._turns(job.end / SR)
         self._publish(job.end)
         self._split()
         self._trim(job.end)
         self._maybe_finish()
         self._maybe_decode()
+
+    def _in_front(self, words: list[Word], audio: np.ndarray) -> list[Word]:
+        """`words` without those of somebody behind the one who speaks: three or more at either end, all much quieter than the rest."""
+        if len(words) < 4:
+            return words
+        power = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
+        n = SR // 10
+        tenth = 10 * np.log10(np.maximum(power[n:] - power[:-n], 0.0) / n + 1e-9)     # of the tenth of a second from each sample on
+        db = [float(tenth[min(a, len(tenth) - 1):max(b, a + 1)].max()) for a, b in
+              ((max(0, int((w.start - 0.05) * SR)), int((w.end - 0.05) * SR)) for w in words)]
+        least = sorted(db)[-1 - len(db) // 4] - self.cfg.behind_db
+        first, last = 0, len(words)
+        while db[first] < least:
+            first += 1
+        while db[last - 1] < least:
+            last -= 1
+        return words[first if first > 2 else 0:last if len(words) - last > 2 else len(words)]
+
+    def _timed(self, took: float, seconds: float) -> None:
+        """Fits the context to what this machine can do now: a late clause does as much harm as a wrong one."""
+        if took <= 0:
+            return
+        pace = took / max(seconds, 1.0)
+        self._pace = pace if not self._pace else 0.5 * self._pace + 0.5 * pace
+        fits = self._context * min(1.5, self.cfg.budget_s / took)
+        self._context = min(self.cfg.left_context_s, max(self.cfg.least_context_s, fits))
 
     def _publish(self, end: int) -> None:
         allw = self._commit.all()
@@ -222,8 +290,31 @@ class Session:
                "audio_ms": int((end - self._utt_start) / SR * 1000)}
         self.emit(self._judged(msg, allw[self._sent:] or allw, allw[:self._sent] if allw[self._sent:] else []))
 
+    def _level(self, but: int = 0) -> float:
+        """How loud this utterance is spoken, its newest frames left out if wanted."""
+        return float(np.percentile([db for _, db in self._loud[:len(self._loud) - but]], 90)) if self._loud else 0.0
+
+    def _listen_nearer(self) -> None:
+        """Three of the last five frames much louder than all before: whoever spoke until now was behind the one who begins here."""
+        if len(self._loud) >= 26 and sorted(db for _, db in self._loud[-5:])[2] >= self._level(but=6) + self.cfg.behind_all_db:
+            self._nearer = max(self._first / SR, self._loud[-5][0] / SR - 0.15)
+            self._loud = self._loud[-5:]
+
+    def _behind(self) -> bool:
+        """The whole utterance is much quieter than what was said a moment ago: it is probably not the same person."""
+        db, until = self._front
+        return self._was_behind or self._level() < db - self.cfg.behind_all_db \
+            and self._utt_start / SR - self._spoke < self.cfg.beside_s and self.pos / SR - until < self.cfg.recent_s
+
+    def _heard(self) -> None:
+        if self._loud and not self._behind():
+            self._front = self._level(), self.pos / SR
+        self._spoke = self._last_voiced / SR
+
     def _judged(self, msg: dict, words: list[Word], earlier: list[Word]) -> dict:
         """`msg` with the gate's opinion of `words`, the part of the utterance not yet sent."""
+        if self._behind():
+            msg["behind"] = True
         verdict = self._judge(words, earlier, sure=True)
         if verdict:
             msg["gate"] = verdict
@@ -241,18 +332,21 @@ class Session:
             self.gate = None
             return None
 
-    def _clause(self, words: list[Word], final: bool, end_at: float | None = None, cut: bool = False) -> None:
+    def _clause(self, words: list[Word], final: bool, end_at: float | None = None, cut: bool = False, whole: str = "") -> None:
+        """`whole`: all of the utterance, when what went out before was misheard."""
         text = clause_text(words, goes_on=self._mid)
         if not text or all(w.norm in FILLER for w in words):
             if final and self._seq:
                 # The core has the first part already and is waiting for the end.
-                self.emit({"t": "clause", "utt": self.utt, "seq": self._seq, "text": "", "final": True})
+                self.emit({"t": "clause", "utt": self.utt, "seq": self._seq, "text": "", "final": True, **({"whole": whole} if whole else {})})
             return
         end = words[-1].end if end_at is None else end_at
         msg = {"t": "clause", "utt": self.utt, "seq": self._seq, "text": text, "final": final,
                "end_ms": int(max(0.0, end - self._utt_start / SR) * 1000)}
         if cut:
             msg["cut"] = True
+        if whole:
+            msg["whole"] = whole
         msg = self._judged(msg, words, self._commit.all()[:self._sent])
         msg["lag_ms"] = int(max(0.0, self.now() - end) * 1000)      # after judging: that time is part of the lag
         self.emit(msg)
@@ -283,20 +377,32 @@ class Session:
         """Ends the utterance at a pause that was already over when its words came in: decodes are late on a busy machine, and people
         talking in turn would otherwise become one endless sentence."""
         while cut := self._turn(end):
-            n, at = cut
-            words = self._commit.take(n, at)
-            rest, self._commit = self._commit, Committer(self.cfg.hold_s, self.cfg.agree_span_s)
-            self._commit.words = words
+            self._part(*cut)
+
+    def _part(self, n: int, at: float, behind: bool = False) -> None:
+        """Ends the utterance with its first `n` words, at `at`; what follows is the next one."""
+        since, heard = self._commit.newest
+        words = self._commit.take(n, at)
+        rest, self._commit = self._commit, Committer(self.cfg.hold_s, self.cfg.agree_span_s)
+        self._commit.words, self._commit.newest = words, (since, [w for w in heard if w.start < at])
+        self._was_behind = behind
+        if words:
             self._split()
-            self._clause(words[self._sent:], True)
-            self._commit = rest
-            self.utt += 1
-            # A cut or a clause may have taken words from past the pause already: those are not to be sent again.
-            self._sent, self._seq = max(0, self._sent - n), 0
-            self._mid = self._mid and self._sent > 0
-            self._pauses = [p for p in self._pauses if p[0] >= at]
-            self._win = self._first = max(self._win, int(at * SR))
-            self._utt_start = self._win
+            self._last(None)
+            self._kept(int(at * SR))
+        self._was_behind = False
+        self._commit = rest
+        if not behind:
+            self._heard()
+        self._spoke = at
+        self._loud = [x for x in self._loud if x[0] >= at * SR]
+        self.utt += 1
+        # A cut or a clause may have taken words from past the pause already: those are not to be sent again.
+        self._sent, self._seq = max(0, self._sent - n), 0
+        self._mid = self._mid and self._sent > 0
+        self._pauses = [p for p in self._pauses if p[0] >= at]
+        self._win = self._first = max(self._win, int(at * SR))
+        self._utt_start = self._win
 
     def _turn(self, end: float) -> tuple[int, float] | None:
         """(how many words come before the first pause that ends the utterance, a moment in that pause)"""
@@ -306,7 +412,7 @@ class Session:
             gaps.append((words[-1].end, end))
         gaps = [(a, b, self.cfg.wordless_s) for a, b in gaps] + [(a, b, self.cfg.late_s) for a, b in self._pauses if b <= end]
         for a, b, least in sorted(gaps):
-            at = (a + b) / 2
+            at = a + min(0.2, (b - a) / 2)
             n = sum(w.start < at for w in words)
             if n and b - a >= least and b - a >= self._need(words[self._sent:n] or words[:n], words[:self._sent] if self._sent < n else []):
                 return n, at
@@ -315,17 +421,17 @@ class Session:
     def _trim(self, end: int) -> None:
         """Move the decode window forward past committed words, keeping some context in front."""
         cfg = self.cfg
-        done = self._commit.words
-        if not done or end - self._win <= (cfg.left_context_s + cfg.min_window_s) * SR:
+        done, context = self._commit.words, min(self._context, cfg.left_context_s)
+        if not done or end - self._win <= (context + cfg.min_window_s) * SR:
             return
         nxt = self._commit.tail[0].start if self._commit.tail else done[-1].end
-        target = nxt - cfg.left_context_s
+        target = nxt - context
         cut = None
         for i in range(len(done) - 1, -1, -1):
             if done[i].start <= target:
                 cut = done[i].start - 0.08
                 break
-        if cfg.left_context_s <= 0:
+        if context <= 0:
             cut = min(nxt, done[-1].end + 0.08)
         if cut is not None:
             self._win = max(self._win, int(cut * SR))
@@ -341,8 +447,8 @@ class Session:
             return
         quiet = self._silent_for()
         pending = self._commit.all()[self._sent:]
-        have_all = self._covered >= self._last_voiced + 0.04 * SR
-        need = self._need(pending, self._commit.all()[:self._sent]) if quiet >= 0.06 and have_all else endpoint_silence(pending)
+        have_all = self._covered >= self._last_voiced + self.cfg.quiet_s * SR
+        need = self._need(pending, self._commit.all()[:self._sent]) if quiet >= self.cfg.quiet_s and have_all else endpoint_silence(pending)
         if not self._commit.all() and self._sent == 0:
             need = 0.6
         # on a busy machine a decode can take seconds: ending before it arrives would lose the last words
@@ -350,19 +456,36 @@ class Session:
                 or (self.pos - self._utt_start) / SR >= self.cfg.max_utt_s:
             self.finish()
 
+    def _last(self, voice_end: float | None) -> None:
+        """The clause that ends the utterance, with all of it when the newest decode heard what was sent before differently."""
+        rest = self._commit.all()[self._sent:]
+        whole = ""
+        if self._sent:
+            again = self._commit.reread()
+            said = [w.norm for w in self._commit.words[:self._sent] + rest if w.norm not in FILLER]
+            if [w.norm for w in again if w.norm not in FILLER] != said:
+                whole = clause_text(again)
+        end = None
+        if rest and voice_end is not None:
+            # the model's word ends run early; in front of silence the VAD knows better
+            end = max(rest[-1].end, voice_end) if voice_end - rest[-1].end < 0.6 else rest[-1].end
+        self._clause(rest, True, end, whole=whole)
+
+    def _kept(self, end: int) -> None:
+        words = [w for w in self._commit.reread() if w.text]
+        if self.keep and words:
+            start = max(self._first, self.pos - int(self.cfg.whole_s * SR))
+            self.keep(self._window(max(start, self._base))[:max(0, end - max(start, self._base))], " ".join(w.text + w.punct for w in words))
+
     def finish(self) -> None:
         if not self.active:
             return
         self._commit.flush()
         self._publish(self.pos)
         self._split()
-        rest = self._commit.all()[self._sent:]
-        if rest:
-            voice_end = self._last_voiced / SR
-            # the model's word ends run early; in front of silence the VAD knows better
-            self._clause(rest, True, max(rest[-1].end, voice_end) if voice_end - rest[-1].end < 0.6 else rest[-1].end)
-        else:
-            self._clause([], True)
+        self._last(self._last_voiced / SR)
+        self._kept(self.pos)
         if self._speaking:
             self.emit({"t": "vad", "speaking": False})
+        self._heard()
         self._reset()

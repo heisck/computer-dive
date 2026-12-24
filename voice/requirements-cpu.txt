@@ -1,0 +1,4 @@
+# Phonon-2.5, for computers without a graphics chip, where it is about 2.5 times as fast as the usual model.
+# torch is the CPU build (https://download.pytorch.org/whl/cpu); fermion pulls what else it needs.
+fermion-research==0.2.22
+torch==2.16.0

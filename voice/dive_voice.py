@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dive-voice: microphone -> VAD -> streaming Phonon-2.5 -> clauses, over docs/PROTOCOL.md.
+"""dive-voice: microphone -> VAD -> speech to text -> clauses, over docs/PROTOCOL.md.
 
   stt/.venv/bin/python voice/dive_voice.py                 live mic
   ... voice/dive_voice.py --wav file.wav                   replay a file at real time
@@ -25,10 +25,12 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import dive_gate                                     # noqa: E402
+from dive_keep import Keep, wanted                   # noqa: E402
 from dive_link import SocketLink, StdoutLink          # noqa: E402
+from dive_names import Names, installed               # noqa: E402
 from dive_session import SR, Config, Session          # noqa: E402
 from dive_sounds import Sounds                        # noqa: E402
-from dive_stt import DEFAULT_THREADS, Phonon, SileroVad  # noqa: E402
+from dive_stt import DEFAULT_THREADS, SileroVad, load  # noqa: E402
 from echo import Echo                                 # noqa: E402
 
 BLOCK = 320                                            # 20 ms
@@ -243,7 +245,8 @@ class Engine:
 
     def __init__(self, threads: int = DEFAULT_THREADS):
         self.vad = SileroVad()
-        self.stt = Phonon(threads)
+        self.stt = load(threads)
+        self.names = Names(installed())
         self.gate = dive_gate.load()
         self.sounds = Sounds(lambda exc: self.events.put(("error", f"Can't listen for sounds: {exc}", None)))
         self.jobs: queue.Queue = queue.Queue()
@@ -254,7 +257,7 @@ class Engine:
     def _decode(self, job):
         t = time.perf_counter()
         try:
-            words = self.stt.transcribe(job.audio)
+            words = self.names.fix(self.stt.transcribe(job.audio))
         except Exception as exc:                        # noqa: BLE001  (one bad decode must not stop the mic)
             self.events.put(("error", f"decode failed: {exc}", None))
             words = []
@@ -308,7 +311,7 @@ class Engine:
 
     def run_mic(self, link) -> None:
         clock = Clock()
-        session = Session(link.send, self.vad, self.jobs.put, clock.now, gate=self.gate)
+        session = Session(link.send, self.vad, self.jobs.put, clock.now, gate=self.gate, keep=Keep() if wanted() else None)
         mic = Mic(self.events)
         try:
             while True:
@@ -342,6 +345,7 @@ class Engine:
         t = msg.get("t")
         if t == "hotwords" and isinstance(msg.get("words"), list):
             self.stt.set_hotwords(msg["words"])
+            self.names.set([str(w) for w in msg["words"]])
         elif t == "doing":
             session.doing = str(msg.get("text") or "")
         elif t == "cut":
@@ -396,7 +400,7 @@ def main() -> int:
     engine = loaded
     for msg in events_cmd:
         engine.events.put(("cmd", msg, None))
-    link.send({"t": "ready", "detail": f"phonon-2.5-en, {args.threads} threads, {time.monotonic() - t:.1f}s"})
+    link.send({"t": "ready", "detail": f"{loaded.stt.name}, {args.threads} threads, {time.monotonic() - t:.1f}s"})
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # raised in the main loop, ahead of any queued audio
     try:
         if args.wav:

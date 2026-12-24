@@ -1,7 +1,7 @@
 # dive-voice
 
-Microphone → Silero VAD → Phonon-2.5 English (streaming by re-decoding the unconfirmed tail) → clauses, sent to the
-core as in [docs/PROTOCOL.md](../docs/PROTOCOL.md).
+Microphone → Silero VAD → Parakeet (streaming by decoding the last seconds again and again, all of it once more in a pause) → clauses,
+sent to the core as in [docs/PROTOCOL.md](../docs/PROTOCOL.md).
 
 ## Run
 
@@ -13,9 +13,11 @@ stt/.venv/bin/python voice/dive_voice.py --wav clip.wav                # replay 
 stt/.venv/bin/python voice/dive_voice.py --wav clip.wav --wav-fast     # no pacing, text only
 ```
 
-Needs `parec` (or `pw-record`), the venv in `requirements.txt`, the Phonon model in `~/.cache/fermion` and the Silero
-model in `~/.cache/computer-dive/vad/` (downloaded from the silero-vad v6.3 release on first start).
-Environment: `DIVE_STT_THREADS` (default: half the logical CPUs, at most 6), `DIVE_STT_MODEL`, `DIVE_VAD_MODEL`,
+Needs `parec` (or `pw-record`), the venv in `requirements.txt`, and models it fetches on the first start: parakeet-unified-en-0.6b
+(NVIDIA Open Model License, 731 MB, checked against its SHA-256) into `~/.cache/computer-dive/stt/`, Silero into `~/.cache/computer-dive/vad/`.
+Parakeet runs on the graphics chip through transcribe.cpp (Vulkan). Without one, or where it takes over 1.2 s for 4 s of audio, Phonon-2.5 on
+the processor is quicker; it needs `requirements-cpu.txt` too, which `install.sh` sees to.
+Environment: `DIVE_STT_MODEL` (a `.gguf` file, or `phonon-2.5-en`), `DIVE_STT_THREADS` (default: half the logical CPUs, at most 6), `DIVE_VAD_MODEL`,
 `DIVE_GATE=1` (load the local gate), `DIVE_GATE_DIR`.
 
 `ready` is sent once the model is warm (about 3 s with cached weights on the reference machine; the first run on a new
@@ -23,7 +25,8 @@ machine compiles the runtime for about a minute), and again after each reconnect
 
 ## What the messages mean here
 
-- `partial` goes out after every decode. `stable` is a prefix of `text` that never changes. Neither carries the
+- `partial` goes out after every decode. `stable` is the prefix of `text` that two decodes agree on; what of it was sent as a
+  clause is put right, if need be, by `whole` on the final clause. Neither carries the
   punctuation the model guesses; it is used only to split.
 - `clause.end_ms` is on the utterance's own clock (0 = speech onset, as `audio_ms`). `lag_ms` is measured from the
   model's word end, or the VAD's end of voice for a final clause; model word ends run early, so it is not the same as
@@ -62,8 +65,10 @@ them only. "Delete my voice" in the panel removes both.
 |---|---|
 | `dive_text.py` | commit rule, clause splitter, end-of-utterance rules (pure Python) |
 | `dive_session.py` | streaming state machine: VAD, decode window, messages |
-| `dive_stt.py` | Phonon and Silero |
+| `dive_stt.py` | the recognisers (Parakeet, Phonon), which one is taken, and Silero |
+| `dive_names.py` | names heard as other words: "wiki PDA" is Wikipedia, "T three code" T3 Code |
 | `dive_link.py` | socket or stdout |
+| `dive_keep.py` | keeps what was said, where `"keep_audio": true` asks for it |
 | `dive_sounds.py`, `sounds/` | snaps, claps, knocks, doorbells: `model.onnx`, its data, training and measurement |
 | `dive_gate.py`, `gate/` | the local gate (off): model, training, measurements |
 | `dive_voice.py` | capture, replay, command line |

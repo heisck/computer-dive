@@ -126,17 +126,26 @@ def test_commit_never_takes_the_last_word_until_quiet():
     assert text(c.words) == ["open", "YouTube"]
 
 
-def test_committed_words_never_change():
+def test_words_that_were_sent_never_change():
     c = Committer(hold_s=0.0, span_s=0.0)
-    seen = []
     readings = [("open", "your", "tube"), ("open", "your", "tube"), ("open", "YouTube", "now"),
                 ("often", "YouTube", "now", "please")]
     for i, words in enumerate(readings):
-        c.update(hyp(*[(w, 0.1 + 0.3 * k) for k, w in enumerate(words)]), 1.5 + i * 0.5)
-        now = text(c.words)
-        assert now[: len(seen)] == seen
-        seen = now
-    assert seen[:2] == ["open", "your"]
+        c.update(hyp(*[(w, 0.1 + 0.3 * k) for k, w in enumerate(words)]), 1.5 + i * 0.5, sent=1 if i > 1 else 0)
+        if i == 1:
+            assert text(c.words) == ["open", "your"]
+    assert text(c.words) == ["open", "YouTube", "now"]           # "open" was out already; the rest is as it was heard last
+    assert text(c.reread()) == ["often", "YouTube", "now", "please"]
+
+
+def test_words_before_the_window_are_kept():
+    c = Committer(hold_s=0.0, span_s=0.0)
+    for t in (2.0, 2.4):
+        c.update(hyp(("find", 0.1), ("a", 0.4), ("cheap", 0.6), ("flight", 1.0)), t)
+    for t in (2.8, 3.2):
+        c.update(hyp(("eep", 0.7), ("flight", 1.0), ("now", 1.4)), t, since=0.9)      # "cheap" is cut in half here
+    assert text(c.words) == ["find", "a", "cheap", "flight"]
+    assert text(c.reread()) == ["find", "a", "cheap", "flight", "now"]
 
 
 def test_trimmed_window_keeps_words_one_frame_apart():

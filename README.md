@@ -58,6 +58,9 @@ Each session is logged in `~/.local/state/computer-dive/sessions/` (readable onl
 room, how it was judged, what the model thought and did, and what was shown. Of screens only the first line is kept, pictures never.
 `scripts/session.py` shows the last one; `DIVE_LOG=off` keeps none, `DIVE_LOG=full` keeps whole screens too.
 
+Your voice itself isn't recorded. `"keep_audio": true` in `settings.json` keeps what the microphone heard as talk in `~/.local/state/computer-dive/audio/`, with
+what was understood beside it (readable only by you, 500 MB at most, the oldest go first; never sent anywhere), to find out why you are misheard.
+
 You can set how it listens and what it does at a sound, just by saying so:
 
 - "From now on only listen when I say number one first", and later "number one, listen to everything again". Kept over restarts; "stop" always works.

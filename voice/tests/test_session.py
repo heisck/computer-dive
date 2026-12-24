@@ -1,20 +1,22 @@
 """The session with a scripted recogniser and an energy VAD: no model needed."""
 import numpy as np
 
-from dive_session import FRAME, SR, Session
+from dive_session import FRAME, SR, Job, Session
 from dive_text import make_word
 
 BLOCK = 320
 
 
-def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=()):
-    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; cuts: [(at_s, utt)] when the core asks for one."""
+def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=(), keep=None, behind=()):
+    """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; behind: the same, 20 dB lower; cuts: [(at_s, utt)] when the core asks for one."""
     audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in behind:
+        audio[int(a * SR):int(b * SR)] = 0.03
     for a, b in speech:
         audio[int(a * SR):int(b * SR)] = 0.3
     out, jobs = [], []
-    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR,
-                      gate=gate)
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.01), jobs.append, lambda: session.pos / SR,
+                      gate=gate, keep=keep)
     session.ducked, session.doing = ducked, doing
     for i in range(0, len(audio), BLOCK):
         session.feed(audio[i:i + BLOCK])
@@ -85,6 +87,49 @@ def test_two_utterances():
     assert [(c["utt"], c["seq"], c["text"]) for c in of(out, "clause")] == [(1, 0, "Play it"), (2, 0, "No that")]
 
 
+def test_each_utterance_can_be_kept():
+    kept = []
+    script = [("Play", 0.5, 0.7), ("it.", 0.8, 1.0), ("No,", 2.0, 2.2), ("that.", 2.3, 2.6)]
+    run(script, [(0.5, 1.0), (2.0, 2.6)], 4.0, keep=lambda audio, text: kept.append((len(audio) / SR, float(np.abs(audio).sum() / 0.3 / SR), text)))
+    assert [t for _, _, t in kept] == ["Play it.", "No, that."]
+    assert all(abs(loud - want) < 0.05 and length < want + 1.2 for (length, loud, _), want in zip(kept, (0.5, 0.6)))
+    run([], [(0.5, 1.5)], 3.0, keep=lambda *a: kept.append(a))
+    assert len(kept) == 2
+
+
+OPEN = [("Open", 3.0, 3.3), ("the", 3.4, 3.5), ("paint", 3.6, 3.9), ("tab.", 4.0, 4.3)]
+
+
+def said(out):
+    """[(whether it was marked as somebody behind, the words)] for each utterance"""
+    utts = {}
+    for c in of(out, "clause"):
+        utts.setdefault((c["utt"], c.get("behind", False)), []).append(c["text"])
+    return [(b, " ".join(t).strip()) for (_, b), t in utts.items()]
+
+
+def test_a_television_before_and_after_is_told_apart():
+    before = [("and", 0.5, 0.8), ("now", 1.0, 1.3), ("the", 1.5, 1.7), ("weather", 1.9, 2.6)]
+    after = [("rain", 5.0, 5.4), ("is", 5.6, 5.8), ("coming", 6.0, 6.5), ("tonight", 6.7, 7.4)]
+    out = run(before + OPEN + after, [(3.0, 4.3)], 9.0, behind=[(0.5, 7.5)])
+    assert (False, "Open the paint tab") in said(out)
+    assert not any(not b and ("weather" in t or "rain" in t or "tonight" in t) for b, t in said(out))
+
+
+def test_a_quiet_voice_alone_is_not_behind_anybody():
+    assert said(run(OPEN, [], 6.0, behind=[(3.0, 4.3)])) == [(False, "Open the paint tab")]
+
+
+def test_ones_own_quiet_ending_is_kept():
+    out = run(OPEN, [(3.0, 3.95)], 6.0, behind=[(3.95, 4.3)])
+    assert said(out) == [(False, "Open the paint tab")]
+
+
+def test_the_same_person_quieter_after_a_silence_is_not_behind():
+    later = [(w, a + 5, b + 5) for w, a, b in OPEN]
+    assert said(run(OPEN + later, [(3.0, 4.3)], 12.0, behind=[(8.0, 9.3)])) == [(False, "Open the paint tab")] * 2
+
+
 def test_noise_and_fillers_send_nothing():
     assert of(run([], [(0.5, 1.5)], 3.0), "clause") == []
     assert of(run([], [], 2.0), "vad") == []
@@ -99,8 +144,8 @@ def test_decode_window_stays_bounded():
     for _ in range(30 * 50):                       # 30 s of steady noise that never yields a word
         session.feed(block)
         if session._busy:
-            session.on_result(type("J", (), {"utt": session.utt, "start": 0, "end": session.pos})(), [])
-    assert max(sizes) <= (10.0 + 0.4) * SR
+            session.on_result(Job(session.utt, block, 0, session.pos), [])
+    assert max(sizes) <= (Session(None, None, None, None).cfg.max_window_s + 0.4) * SR
 
 
 def test_level_rate():
@@ -248,3 +293,43 @@ def test_words_sent_before_their_pause_counted_are_not_sent_again():
     session._turns(3.0)
     session.finish()
     assert [(c["utt"], c["text"], c["final"]) for c in of(out, "clause")] == [(1, "", True), (2, "music", True)]
+
+
+def readings(script, speech, total_s, better_from, better):
+    """As `run`, but decodes that hear past `better_from` seconds read some words differently: {wrong: right}."""
+    audio = np.zeros(int(total_s * SR), np.float32)
+    for a, b in speech:
+        audio[int(a * SR):int(b * SR)] = 0.3
+    out, jobs = [], []
+    session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.01), jobs.append, lambda: session.pos / SR)
+    for i in range(0, len(audio), BLOCK):
+        session.feed(audio[i:i + BLOCK])
+        while jobs:
+            job = jobs.pop()
+            lo, hi = job.start / SR, job.end / SR
+            session.on_result(job, [make_word(better.get(w, w) if hi > better_from else w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi])
+    session.finish()
+    return out
+
+
+PINT = [("Open", 0.5, 0.7), ("pint", 0.8, 1.2), ("and", 1.3, 1.4), ("draw", 1.5, 1.7), ("a", 1.8, 1.9), ("house", 2.0, 2.6)]
+
+
+def test_a_word_not_yet_sent_is_put_right_by_a_later_decode():
+    clauses = of(readings(PINT, [(0.5, 2.6)], 4.0, 1.5, {"pint": "paint"}), "clause")
+    assert [c["text"] for c in clauses] == ["Open paint", "draw a house"] and not any("whole" in c for c in clauses)
+
+
+def test_what_was_sent_is_put_right_at_the_end():
+    clauses = of(readings(PINT, [(0.5, 2.6)], 4.0, 2.63, {"pint": "paint"}), "clause")
+    assert [(c["text"], c.get("whole")) for c in clauses] == [("Open pint", None), ("draw a house", "Open paint and draw a house")]
+
+
+def test_the_context_shrinks_on_a_slow_machine_and_comes_back():
+    session = Session(lambda m: None, lambda f: 1.0, lambda job: None, lambda: 0.0)
+    for _ in range(6):
+        session._timed(3.0, 5.0)
+    assert session._context == session.cfg.least_context_s
+    for _ in range(9):
+        session._timed(0.2, 5.0)
+    assert session._context == session.cfg.left_context_s
