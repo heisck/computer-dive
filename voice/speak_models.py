@@ -7,10 +7,12 @@ yearly revenue on.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 from pathlib import Path
@@ -66,7 +68,9 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 sys.exit("The voice is had from https://huggingface.co/neuphonic/neutts-mini-1: agree to its licence there, run `hf auth login`, then this again.")
-            raise
+            sys.exit(f"{name}: {urllib.parse.urlsplit(base).hostname} answered {exc.code} {exc.reason}")
+        except (OSError, http.client.HTTPException) as exc:
+            sys.exit(f"The connection broke at {name} ({exc}). Run this again, it goes on from there.")
         if digest and _sum(part) != digest:
             part.unlink()
             sys.exit(f"{name} came damaged; run this again")
