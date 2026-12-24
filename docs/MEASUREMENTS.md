@@ -463,6 +463,11 @@ between two clicks 36 ms apart. A press that begins and ends while our button is
 Eleven jobs in programs that were already open, behind another window; what is really in the file or page afterwards counts. Twice on the same build:
 22 of 22 right, first step after 1.9 to 4.5 s, whole jobs 4 to 46 s. In one of the 22 a word also went into another window.
 
+Sixteen jobs, twice on a later build (load 3 to 9): 32 of 32 right. Medians of the two rounds: first program after 2.2 and 3.2 s, 2 and 3 turns, whole job 7.2 and 9.6 s; the longest,
+a flag drawn in JS Paint, 103 and 53 s. Of 98 turns the model thought in 61, a median 1.4 s (95 %: 5.1 s); a whole turn took 2.6 s (6.3 s). 80 % of a job's time was the model's.
+In both rounds the user's going to another window just as a click was made led to words typed there, "2024" and Enter. Since then nothing is typed or pressed in a window that came up
+unasked until it is said which is meant (`tests/unmeant.py`: 11 of its checks failed before, none now, 4 at a time).
+
 ## 23. From the words to the first act (2026-12-24, `bench/{request,flow,look}.py`, 1920×1080 at 125%, i5-1335U shared with other work, load 8 to 17 unless said)
 
 **What each part of a request costs the model** (Sonnet 5.6 low, 12 requests each on six screens; those of one run by turns; "thinks" is how often it thought before it acted):

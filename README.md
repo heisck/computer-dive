@@ -11,7 +11,7 @@ Needs GNOME 51 on Wayland, Chrome or Chromium, and an AI (see below).
 curl -fsSL https://raw.githubusercontent.com/heisck/computer-dive/main/install.sh | sh
 ```
 
-It goes into `~/.local/lib/computer-dive` for you alone, checks the download against its checksum, sets up speech (about 1 GB, and 140 MB for its own voice; both run on this computer), and adds
+It goes into `~/.local/lib/computer-dive` for you alone, checks the download against its checksum, sets up speech (about 1.1 GB, 1.2 GB more without a graphics chip, and 130 MB for its own voice; all of it runs on this computer), and adds
 an icon, the GNOME extension and the shortcut **Super+Alt+D**. Missing system packages are named before `sudo` asks for them. Log out and in once afterwards.
 Run it again to update; `sh -s -- --no-voice`, `--no-shortcut`, `--no-extension` leave parts out, `--uninstall` takes it all away but what it learned.
 
@@ -23,6 +23,9 @@ dive say "open youtube and play something calm"
 
 From a checkout (needs [Rust](https://rustup.rs)): `./install.sh --source`, or without installing `cd core && cargo build --release`, then
 `core/target/release/dive run` with the speech setup in [voice/README.md](voice/README.md).
+
+Its voice is NeuTTS Mini 1 by Neuphonic, under the [NeuTTS Open License 1.1](https://huggingface.co/heisck/computer-dive-voice/blob/main/LICENSE): free, but not for
+commercial use from a million US dollars of yearly revenue on.
 
 ## Pick the AI
 

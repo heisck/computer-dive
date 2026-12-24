@@ -18,7 +18,7 @@ case "${1:-}" in "") set -- "${quick[@]}" ;; ai) set -- "${ai[@]}" ;; esac
 bin=$(mktemp "${TMPDIR:-/tmp}/dive-XXXXXX"); trap 'rm -f "$bin"' EXIT
 cp "${DIVE_BIN:-core/target/release/dive}" "$bin"; chmod +x "$bin"; export DIVE_BIN=$bin DIVE_DEBUG=1
 one() {
-  local t=tests/${1#*tests/} n f; n=${t#tests/}; n=${n//[ \/]/-}; f=tests/logs/$n.log
+  local t=tests/${1#*tests/} n f; n="${t#tests/} ${1%%tests/*}"; n=${n% }; n=${n//[ \/]/-}; f=tests/logs/$n.log   # the same test on another screen has a log of its own
   # shellcheck disable=SC2086
   timeout 190 env ${1%%tests/*} scripts/headless.sh python3 -u $t >"$f" 2>&1; local e=$?
   echo "$n: exit $e $(grep -a '^FAIL' "$f" | grep -av '^FAILED `' | cut -c1-300)"; [ $e = 0 ]
