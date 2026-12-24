@@ -1,5 +1,6 @@
 // The agent's cursor in motion (its look is pointer.js). It comes out of the bead to work, touches what it presses like a
-// drop touching water, rounds into a dot to write, and goes home. All places are desktop coordinates; it is shown by sprite.js.
+// drop touching water, rounds into a dot to write, and goes home. Fast, it leaves a faint streak along its way, which the host
+// draws (Streak in ui/host/dive_ui.py): as finished pixels it would be far too much to send. All places are desktop coordinates; it is shown by sprite.js.
 (() => {
   const { Courier, glide } = window.Motion;
   const Sprite = /** @type {any} */ (window).Sprite;
@@ -8,6 +9,11 @@
   const LEAN = Math.atan2(7.5, 18.6); // from straight down to the way its body lies
 
   const RING = 68;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  // The streak: how long it takes to fade (ms), how often the way is looked at (ms), the speeds at which it begins and is at its
+  // strongest (pixels each ms), and how much of it shows then.
+  const FADES = 260, EVERY = 8, SLOW = 1.6, FAST = 5, MOST = 0.55;
+  const SOFT = 14; // its newest end is fainter for so many ms: the screen may show the cursor a frame ahead of it
   const side = () => 2 * Math.ceil(30 * Pointer.unit); // how large the cursor's sprite is, with room for it to turn and stretch
   const RIPPLES = [{ after: 0, lasts: 420, r: 21, wide: 2 }, { after: 70, lasts: 510, r: 30, wide: 1.25 }];
 
@@ -24,6 +30,10 @@
       this.home = [innerWidth / 2, 70];
       this.raf = 0;
       this.path = outline(0); this.drawn = 0;
+      this.streaked = false; // there is a streak on the screen
+      /** Where the middle of its body was, when, and how strong the streak is there. @type {number[][]} */
+      this.way = [];
+      this.room = [0, 0, 0, 0]; // the part of the desktop the streak is in until it has faded: left, top, right, bottom
       /** @type {number[] | null} */
       this.frames = null;   // filled by the tests
       this.courier = new Courier((stop) => {
@@ -49,6 +59,7 @@
     pen(x, y) {
       this.leave();
       this.courier.roundTo = 1;
+      this.way.length = 0;
       this.courier.place(x, y, performance.now());
       this.wake();
     }
@@ -101,20 +112,46 @@
       this.draw(); // no frame is lost before the first one
       if (this.moves) this.raf = requestAnimationFrame((t) => this.tick(t));
     }
-    get moves() { return this.touched > 0 || (this.out && (!this.courier.settled || this.size !== this.sizeTo)); }
+    get moves() { return this.touched > 0 || this.streaked || (this.out && (!this.courier.settled || this.size !== this.sizeTo)); }
     tick(now) {
       this.raf = 0;
       this.frames?.push(now);
       const dt = Math.min(50, Math.max(0, now - this.last)) / 1000;
       this.last = now;
+      const still = this.courier.settled && this.size === this.sizeTo; // only its streak or its rings go on
+      // The way between two frames too, so that the streak bends where the cursor did.
+      if (!calm.matches) for (let t = now - dt * 1000 + EVERY; t < now; t += EVERY) { this.courier.step(t); this.mark(t); }
       this.courier.step(now);
+      this.mark(now);
+      this.streak(now);
       this.size = glide(this.size, this.sizeTo, dt, this.sizeTo ? 18 : 26);
       this.spread(now);
       if (!this.sizeTo && this.size < 0.05) {
         if (this.out) this.sprite.hide();
         this.out = false; this.size = 0; this.el.hidden = true;
-      } else this.draw();
+      } else if (!still) this.draw();
       if (this.moves) this.raf = requestAnimationFrame((t) => this.tick(t));
+    }
+
+    /** Notes where it is, if it is fast enough to leave a streak there. */
+    mark(now) {
+      const { x, y, flight, round } = this.courier, much = calm.matches ? 0 : Math.min(1, Math.max(0, (Math.hypot(flight.vx, flight.vy) - SLOW) / (FAST - SLOW))) * (1 - round);
+      if (!much && !this.way.at(-1)?.[3]) return;
+      const [a, b] = this.middle(1, 1), s = flight.seg, room = 60; // for its arc, and how wide it is
+      const box = [Math.min(x, s?.x1 ?? x) - room, Math.min(y, s?.y1 ?? y) - room, Math.max(x, s?.x1 ?? x) + room, Math.max(y, s?.y1 ?? y) + room];
+      this.room = this.way.length ? box.map((v, i) => (i < 2 ? Math.min : Math.max)(v, this.room[i])) : box;
+      this.way.push([x + a, y + b, now, much]);
+    }
+    /** The streak as it is now: along the way it took, thinner and fainter the longer ago. */
+    streak(now) {
+      while (this.way.length && now - this.way[0][2] > FADES) this.way.shift();
+      if (!this.way.length && !this.streaked) return;
+      this.streaked = this.way.length > 0;
+      const [left, top, right, bottom] = this.room.map(Math.round), short = (v) => Math.round(v * 100) / 100;
+      window.dive.host(this.streaked ? { t: 'streak', at: [left, top, right - left, bottom - top], color: Pointer.streak(), way: this.way.map(([x, y, t, much]) => {
+        const left = 1 - (now - t) / FADES;
+        return [short(x), short(y), short(Pointer.unit * (1.5 + 7 * left)), short(MOST * much * left ** 1.5 * Math.min(1, 0.3 + (0.7 * (now - t)) / SOFT))];
+      }) } : { t: 'streak' });
     }
 
     /** The rings of the last click, spreading. */
@@ -139,17 +176,23 @@
       this.ripple.show(left, top);
     }
 
+    /** The middle of its body from its tip, which is on the very spot, drawn as wide and as long as this. */
+    middle(wide, long) {
+      const { round, angle } = this.courier, turn = angle - LEAN, [mx, my] = MIDDLE.map((v) => v * (1 - round) * Pointer.unit);
+      const a = (mx * Math.cos(LEAN) - my * Math.sin(LEAN)) * wide, b = (mx * Math.sin(LEAN) + my * Math.cos(LEAN)) * long;
+      return [a * Math.cos(turn) - b * Math.sin(turn), a * Math.sin(turn) + b * Math.cos(turn)];
+    }
+
     draw() {
       const c = this.courier;
       if (this.drawn !== c.round) { this.path = outline(c.round); this.drawn = c.round; }
       const long = 1 + c.stretch * 0.22 * (1 - c.round), wide = 1 / long, press = 1 - c.squash * 0.24, turn = c.angle - LEAN;
-      const sx = this.size * Pointer.unit * wide * press, sy = this.size * Pointer.unit * long * press, half = this.sprite.width / 2;
+      const kx = this.size * wide * press, ky = this.size * long * press, half = this.sprite.width / 2;
       // The middle of its body goes to the middle of the canvas; the tip lands on the very spot, down to parts of a pixel.
-      const [mx, my] = MIDDLE.map((v) => v * (1 - c.round)), a = (mx * Math.cos(LEAN) - my * Math.sin(LEAN)) * sx, b = (mx * Math.sin(LEAN) + my * Math.cos(LEAN)) * sy;
-      const left = Math.floor(c.x + a * Math.cos(turn) - b * Math.sin(turn) - half), top = Math.floor(c.y + a * Math.sin(turn) + b * Math.cos(turn) - half);
+      const [a, b] = this.middle(kx, ky), left = Math.floor(c.x + a - half), top = Math.floor(c.y + b - half);
       const g = this.sprite.clean(c.x - left, c.y - top);
       g.save();
-      g.rotate(turn); g.scale(sx, sy); g.rotate(LEAN); // it stretches along its own length, which leans
+      g.rotate(turn); g.scale(kx * Pointer.unit, ky * Pointer.unit); g.rotate(LEAN); // it stretches along its own length, which leans
       Pointer.paint(g, this.path, c.round);
       g.restore();
       if (!c.flight.active && !c.round) this.sign(g);

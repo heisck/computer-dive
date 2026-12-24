@@ -33,6 +33,7 @@ os.environ.pop("WEBKIT_DISABLE_DMABUF_RENDERER", None)
 import base64
 import ctypes
 import json
+import math
 import re
 import signal
 import subprocess
@@ -61,7 +62,7 @@ ROUTES = {"cursor": ("answer",), "predict": ("overlay",), "draw": ("overlay",), 
 # What each page is allowed to say to the core. The overlay hosts model-made widgets, so it may only report their events.
 MAY_SEND = {"panel": {"text", "typing", "stop", "mic", "quit", "clone"}, "overlay": {"widget_event"}, "answer": {"note"}}
 # Which sprites each page may show, for the same reason: the overlay none.
-SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring"}}
+SPRITES = {"panel": {"bead"}, "answer": {"cursor", "ring", "streak"}}
 # The names the Shell extension knows our windows by, to lay glass under them.
 PANES = {"panel": "bead", "answer": "answer", "overlay": "overlay"}
 TONES = {"clear", "light", "dark"}
@@ -220,6 +221,94 @@ def colours(asked):
     return {part: asked[part] for part in ("orb", "liquid", "cursor") if re.fullmatch("#[0-9a-f]{6}", str(asked.get(part)))}
 
 
+class Streak(Sprite):
+    """What the cursor leaves behind when it is fast: one ribbon along the way it took, faded at its sides and towards its end.
+    Its window is as large as the flight, from its beginning to its end, so it is drawn in short pieces: nearly all of it is empty."""
+    PIECE = 6  # points of the way
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.sheet = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)  # what the window shows; drawn here, it takes the X server no work
+        self.drawn, self.touched = [], []  # the boxes that the ribbon is in, and those to be sent
+        see_through(window)
+
+    def follow(self, box, color, way, scale):
+        """`box` and `way` ([x, y, half its width, how much of it shows], oldest first) in desktop coordinates."""
+        left, top = round(box[0] * scale), round(box[1] * scale)
+        size = tuple(max(1, min(round(v * scale), 10000)) for v in box[2:4])
+        if (left, top) != self.at or size != self.size:
+            self.at, self.size, self.drawn = (left, top), size, []
+            self.sheet = cairo.ImageSurface(cairo.FORMAT_ARGB32, *size)
+            self.window.set_size_request(*size)
+            self.window.resize(*size)
+            self.gdk.move_resize(left, top, *size)
+        self.shown = True
+        points, sides = [], []
+        for x, y, half, much in way:
+            x, y = x * scale - left, y * scale - top
+            if not points or math.hypot(x - points[-1][0], y - points[-1][1]) >= 1:
+                points.append((x, y, half * scale, much))
+        for i, (x, y, half, _much) in enumerate(points):
+            before, after = points[max(0, i - 1)], points[min(len(points) - 1, i + 1)]
+            dx, dy = after[0] - before[0], after[1] - before[1]
+            far = math.hypot(dx, dy) or 1
+            sides.append((x - dy / far * half, y + dx / far * half, x + dy / far * half, y - dx / far * half))
+        self.lay([self.piece(points, sides, color, i, min(i + self.PIECE, len(points) - 1)) for i in range(0, len(points) - 1, self.PIECE)])
+
+    def lay(self, pieces):
+        context = cairo.Context(self.sheet)
+        context.set_operator(cairo.OPERATOR_CLEAR)
+        for box in self.drawn:
+            context.rectangle(*box)
+        context.fill()
+        # Every pixel belongs to one piece only: where two both drew, a dot would show.
+        context.set_operator(cairo.OPERATOR_SOURCE)
+        context.set_antialias(cairo.ANTIALIAS_NONE)
+        for ribbon, edge, _box in pieces:
+            context.set_source(ribbon)
+            for point in edge:
+                context.line_to(*point)
+            context.fill()
+        new = [box for *_, box in pieces]
+        self.touched, self.drawn = [box for box in self.drawn if box not in new] + new, new
+        self.paint(Gdk.cairo_create(self.gdk))
+
+    @staticmethod
+    def piece(points, sides, color, start, end):
+        """The ribbon from one point to another, the outline of that, and the box it is in."""
+        ribbon = cairo.MeshPattern()
+        for i in range(max(0, start - 1), min(end + 1, len(points) - 1)):  # a little of its neighbours, so there is no seam
+            for side in (0, 2):
+                ribbon.begin_patch()
+                ribbon.move_to(*points[i][:2])
+                for corner in (points[i + 1][:2], sides[i + 1][side:side + 2], sides[i][side:side + 2]):
+                    ribbon.line_to(*corner)
+                for corner, much in enumerate((points[i][3], points[i + 1][3], 0, 0)):
+                    ribbon.set_corner_color_rgba(corner, *color, much)
+                ribbon.end_patch()
+        edge = [side[:2] for side in sides[start:end + 1]] + [side[2:] for side in reversed(sides[start:end + 1])]
+        x, y = (math.floor(min(p[i] for p in edge)) for i in (0, 1))
+        return ribbon, edge, (x, y, math.ceil(max(p[0] for p in edge)) - x, math.ceil(max(p[1] for p in edge)) - y)
+
+    def paint(self, context):
+        context.set_operator(cairo.OPERATOR_SOURCE)
+        context.set_source_surface(self.sheet, 0, 0)
+        for box in self.touched:  # one by one: together they would be sent as one that holds them all
+            context.rectangle(*box)
+            context.fill()
+        context.get_target().flush()
+
+    def hide(self):
+        if self.shown:
+            self.shown = False
+            self.lay([])
+            # Nothing of it is left for GNOME to lay over the screen.
+            self.at, self.size = None, (1, 1)
+            self.window.set_size_request(1, 1)
+            self.window.resize(1, 1)
+            self.gdk.resize(1, 1)
+
+
 def load_prefs():
     prefs = {"v": "top", "h": "center", "hello": True, "colors": {}}
     try:
@@ -294,11 +383,13 @@ class App:
                       "panel": Page(self, "panel", self.panel_window, related=overlay.view)}
         # Each one shown lies on top of those before it.
         self.sprites = {}
-        for name in ("overlay", "answer", "ring", "cursor", "panel", "bead"):
+        for name in ("overlay", "answer", "streak", "ring", "cursor", "panel", "bead"):
             if name in self.pages:
                 self.pages[name].set_shape([], 1)
                 self.pages[name].window.show_all()
                 see_through(self.pages[name].window)
+            elif name == "streak":
+                self.sprites[name] = Streak(self.window(Gtk.WindowType.POPUP))
             else:
                 self.sprites[name] = Sprite(self.window(Gtk.WindowType.POPUP), top=name == "bead")
 
@@ -619,6 +710,12 @@ class App:
                 print(f"ready {(time.monotonic() - STARTED) * 1000:.0f} ms", flush=True)
         elif kind == "sprite":
             self.show_sprite(page, message)
+        elif kind == "streak" and page.name == "answer":
+            streak, way = self.sprites["streak"], [[float(v) for v in point] for point in message.get("way", [])[:200]]
+            if way:
+                streak.follow([float(v) for v in message["at"]], [float(v) / 255 for v in message["color"]], way, self.scale)
+            else:
+                streak.hide()
         elif kind == "place" and page.name == "answer":
             self.place_answer(message["at"])
         elif kind == "glass":

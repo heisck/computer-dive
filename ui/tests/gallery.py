@@ -330,7 +330,6 @@ def real(stage):
 
 def cursor(stage):
     d, core, scale = stage.d, stage.core, float(os.environ.get("SCALE", 1))
-    bead = [int(v) for v in json.loads(next(line for line in reversed(stage.lines) if line.startswith("layout"))[7:])["orb"]]
 
     def shot(name, x, y, w, h):
         d.shot(os.path.join(SHOTS, f"cursor-{scale:g}-{name}.png"), crop=[round(v * scale) for v in (x, y, w, h)])
@@ -339,7 +338,7 @@ def cursor(stage):
         stage.backdrop(f"--{ground}", "--bare")
         core.send("state", mode="idle")
         d.pump(1.5)
-        shot(f"{ground}-bead", bead[0] / scale - 40, bead[1] / scale - 34, 80, 80)
+        shot(f"{ground}-bead", WIDTH / scale / 2 - 40, 26, 80, 80)
         core.send("state", mode="acting")
         core.send("cursor", x=200, y=500, act="move")
         d.pump(1.2)

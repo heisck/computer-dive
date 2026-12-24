@@ -400,6 +400,33 @@ await test('cursor: no larger than the pointer of the user, its tip on the very 
   await page.close();
 });
 
+await test('cursor: a fast flight leaves a streak along its way that fades, a short one none, nor any with reduced motion', async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  const fly = async (x, y) => {
+    await page.evaluate(() => { /** @type {any} */ (window).out = []; });
+    await send(page, { t: 'cursor', x, y, act: 'move' });
+    await page.waitForTimeout(1000);
+    return page.evaluate(() => /** @type {any} */ (window).out.filter((m) => m.t === 'streak'));
+  };
+  await page.goto(`${base}/answer.html`);
+  await send(page, { t: 'state', mode: 'acting' });
+  await fly(200, 600);
+  const seen = await fly(1100, 600), ways = seen.slice(0, -1).map((m) => m.way);
+  assert.ok(ways.length > 3 && ways.every((w) => w.length) && !seen.at(-1).way, `it never came or never went: ${seen.length}`);
+  const most = Math.max(...ways.flat().map((p) => p[3])), all = ways.flat();
+  assert.ok(most > 0.2 && most <= 0.55, `${most}`);
+  assert.ok(all.every(([x, y]) => x > 180 && x < 1120 && y < 625 && y > 520), 'off the way it took');
+  assert.ok(seen.slice(0, -1).every(({ at: [x, y, w, h], way }) => way.every((p) => p[0] - p[2] > x && p[0] + p[2] < x + w && p[1] - p[2] > y && p[1] + p[2] < y + h)), 'outside its window');
+  const strong = async (x) => Math.max(0, ...(await fly(x, 600)).flatMap((m) => m.way ?? []).map((p) => p[3]));
+  const [mid, near] = [await strong(700), await strong(640)];
+  assert.ok(mid > 0 && mid < most, `not stronger the faster it goes: ${mid}, ${most}`);
+  assert.equal(near, 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal((await fly(200, 300)).length, 0);
+  await page.close();
+});
+
 // ---- answers that race each other, and what must stop by itself
 const fresh = async () => {
   const page = await open('answer.html', 1280, 800);
