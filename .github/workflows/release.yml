@@ -32,5 +32,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: {merge-multiple: true}
-      - run: gh release create "$GITHUB_REF_NAME" computer-dive-linux-* --repo "$GITHUB_REPOSITORY" --generate-notes
+      # A tag that was moved builds its release anew, and the files are exchanged in place.
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1
+          then gh release upload "$GITHUB_REF_NAME" computer-dive-linux-* --repo "$GITHUB_REPOSITORY" --clobber
+          else gh release create "$GITHUB_REF_NAME" computer-dive-linux-* --repo "$GITHUB_REPOSITORY" --generate-notes; fi
         env: {GH_TOKEN: "${{ github.token }}"}
