@@ -5,6 +5,21 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use zbus::Variant as V;
+
+/// Has systemd give a part of ours the processor before other programs get it: what is said while the computer is busy would come late or
+/// in pieces. Without systemd it runs like any other.
+pub fn first(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    tokio::spawn(async move {
+        let bus = zbus::Connection::session().await?;
+        let is: Vec<(&str, V)> = vec![("PIDs", V::from(vec![pid])), ("CPUWeight", V::from(1000u64)), ("Description", V::from("Computer Dive, hearing and speaking"))];
+        let none: Vec<(&str, Vec<(&str, V)>)> = vec![];
+        let (to, at) = ("org.freedesktop.systemd1", "/org/freedesktop/systemd1");
+        bus.call_method(Some(to), at, Some("org.freedesktop.systemd1.Manager"), "StartTransientUnit", &(format!("computer-dive-{pid}.scope"), "replace", is, none)).await?;
+        anyhow::Ok(())
+    });
+}
 
 /// Runs a system tool. `DIVE_DRY=1` only says what would run, so tests never touch the real Wi-Fi or Bluetooth.
 async fn tool(args: &[&str]) -> Result<String> {

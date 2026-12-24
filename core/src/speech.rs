@@ -339,6 +339,9 @@ impl Speech {
         let repo = paths::repo();
         let python = std::env::var_os("DIVE_SPEAK_PYTHON").map_or_else(|| repo.join("stt/.venv/bin/python"), Into::into);
         let started = tokio::process::Command::new(python).arg(repo.join("voice/dive_speak.py")).env("DIVE_SOCK", sock).env("DIVE_TOKEN", token).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn();
+        if let Ok(c) = &started {
+            crate::system::first(c.id());
+        }
         p.runs = true;
         tokio::spawn(async move {
             let how = match started {

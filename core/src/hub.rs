@@ -246,7 +246,12 @@ pub async fn run(args: &[String]) -> Result<()> {
     let mut part = |cmd: std::path::PathBuf, script: std::path::PathBuf| {
         if script.exists() {
             match tokio::process::Command::new(&cmd).arg(&script).env("DIVE_SOCK", &sock).env("DIVE_TOKEN", &token).stdin(std::process::Stdio::null()).kill_on_drop(true).spawn() {
-                Ok(c) => kids.push(c),
+                Ok(c) => {
+                    if script.ends_with("voice/dive_voice.py") {
+                        crate::system::first(c.id());
+                    }
+                    kids.push(c);
+                }
                 Err(e) => eprintln!("dive: {}: {e}", script.display()),
             }
         }
