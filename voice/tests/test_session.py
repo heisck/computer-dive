@@ -7,14 +7,14 @@ from dive_text import make_word
 BLOCK = 320
 
 
-def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=()):
+def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=(), keep=None):
     """script: [(word, start_s, end_s)]; speech: [(from_s, to_s)] loud stretches of the fake audio; cuts: [(at_s, utt)] when the core asks for one."""
     audio = np.zeros(int(total_s * SR), np.float32)
     for a, b in speech:
         audio[int(a * SR):int(b * SR)] = 0.3
     out, jobs = [], []
     session = Session(out.append, lambda f: float(np.abs(f).mean() > 0.1), jobs.append, lambda: session.pos / SR,
-                      gate=gate)
+                      gate=gate, keep=keep)
     session.ducked, session.doing = ducked, doing
     for i in range(0, len(audio), BLOCK):
         session.feed(audio[i:i + BLOCK])
@@ -83,6 +83,16 @@ def test_two_utterances():
     script = [("Play", 0.5, 0.7), ("it.", 0.8, 1.0), ("No,", 2.0, 2.2), ("that.", 2.3, 2.6)]
     out = run(script, [(0.5, 1.0), (2.0, 2.6)], 4.0)
     assert [(c["utt"], c["seq"], c["text"]) for c in of(out, "clause")] == [(1, 0, "Play it"), (2, 0, "No that")]
+
+
+def test_each_utterance_can_be_kept():
+    kept = []
+    script = [("Play", 0.5, 0.7), ("it.", 0.8, 1.0), ("No,", 2.0, 2.2), ("that.", 2.3, 2.6)]
+    run(script, [(0.5, 1.0), (2.0, 2.6)], 4.0, keep=lambda audio, text: kept.append((len(audio) / SR, float(np.abs(audio).sum() / 0.3 / SR), text)))
+    assert [t for _, _, t in kept] == ["Play it.", "No, that."]
+    assert all(abs(loud - want) < 0.05 and length < want + 1.2 for (length, loud, _), want in zip(kept, (0.5, 0.6)))
+    run([], [(0.5, 1.5)], 3.0, keep=lambda *a: kept.append(a))
+    assert len(kept) == 2
 
 
 def test_noise_and_fillers_send_nothing():

@@ -53,9 +53,10 @@ class Config:
 
 
 class Session:
-    def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None):
+    def __init__(self, emit, vad, submit, now, config: Config | None = None, gate=None, keep=None):
         self.emit, self.vad, self.submit, self.now = emit, vad, submit, now
         self.gate = gate                                 # dive_gate.Gate, or None: messages go out without it
+        self.keep = keep                                 # called with the audio and the words of each utterance, or None
         self.doing = ""                                  # what the core says it is doing
         self.cfg = config or Config()
         self.pos = 0                                     # samples fed
@@ -319,6 +320,7 @@ class Session:
             self._commit.words, self._commit.newest = words, (since, [w for w in heard if w.start < at])
             self._split()
             self._last(None)
+            self._kept(int(at * SR))
             self._commit = rest
             self.utt += 1
             # A cut or a clause may have taken words from past the pause already: those are not to be sent again.
@@ -395,6 +397,12 @@ class Session:
             end = max(rest[-1].end, voice_end) if voice_end - rest[-1].end < 0.6 else rest[-1].end
         self._clause(rest, True, end, whole=whole)
 
+    def _kept(self, end: int) -> None:
+        words = [w for w in self._commit.reread() if w.text]
+        if self.keep and words:
+            start = max(self._first, self.pos - int(self.cfg.whole_s * SR))
+            self.keep(self._window(max(start, self._base))[:max(0, end - max(start, self._base))], " ".join(w.text + w.punct for w in words))
+
     def finish(self) -> None:
         if not self.active:
             return
@@ -402,6 +410,7 @@ class Session:
         self._publish(self.pos)
         self._split()
         self._last(self._last_voiced / SR)
+        self._kept(self.pos)
         if self._speaking:
             self.emit({"t": "vad", "speaking": False})
         self._reset()

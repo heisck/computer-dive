@@ -49,6 +49,7 @@ machine compiles the runtime for about a minute), and again after each reconnect
 | `dive_session.py` | streaming state machine: VAD, decode window, messages |
 | `dive_stt.py` | Phonon and Silero |
 | `dive_link.py` | socket or stdout |
+| `dive_keep.py` | keeps what was said, where `"keep_audio": true` asks for it |
 | `dive_sounds.py`, `sounds/` | snaps, claps, knocks, doorbells: `model.onnx`, its data, training and measurement |
 | `dive_gate.py`, `gate/` | the local gate (off): model, training, measurements |
 | `dive_voice.py` | capture, replay, command line |

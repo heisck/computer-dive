@@ -25,6 +25,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import dive_gate                                     # noqa: E402
+from dive_keep import Keep, wanted                   # noqa: E402
 from dive_link import SocketLink, StdoutLink          # noqa: E402
 from dive_session import SR, Config, Session          # noqa: E402
 from dive_sounds import Sounds                        # noqa: E402
@@ -308,7 +309,7 @@ class Engine:
 
     def run_mic(self, link) -> None:
         clock = Clock()
-        session = Session(link.send, self.vad, self.jobs.put, clock.now, gate=self.gate)
+        session = Session(link.send, self.vad, self.jobs.put, clock.now, gate=self.gate, keep=Keep() if wanted() else None)
         mic = Mic(self.events)
         try:
             while True:
