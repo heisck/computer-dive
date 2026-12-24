@@ -50,8 +50,8 @@ class Config:
     max_utt_s: float = 120.0
     late_s: float = 0.5          # a pause noticed only afterwards ends the utterance from this length on
     wordless_s: float = 1.2      # so long without a word also does, though something still sounds like a voice
-    behind_db: float = 12.0      # a voice this much quieter than the rest is of someone behind who speaks: a television, another room
-    behind_s: float = 1.0        # nothing but it for so long is a pause; one's own words get that quiet for up to 0.7 s
+    behind_db: float = 10.0      # a voice this much quieter than who spoke until now, for so long, is of someone behind: a television, another room
+    behind_s: float = 1.3        # one's own voice falls that far for less, but for 2 of 84 clips
     behind_all_db: float = 8.0   # and a whole utterance this much quieter than the one before or after is of someone behind
     beside_s: float = 2.0        # if it follows this closely: after a silence a quiet voice is the same person, now quieter
     recent_s: float = 30.0       # so long after somebody spoke they are who the quieter voices that follow are compared with
@@ -97,8 +97,7 @@ class Session:
         self._last_voiced = 0
         self._loud: list[tuple[int, float]] = []         # (where, dB) of each voiced frame
         self._nearer: float | None = None                # where somebody much louder began to speak, not yet acted on
-        self._last_loud = 0                              # the end of the last one that wasn't somebody behind
-        self._lately: deque = deque(maxlen=8)            # dB of the last quarter of a second
+        self._further: float | None = None               # where only somebody much quieter went on
         self._pauses: list[tuple[float, float]] = []     # (from, to) in stream seconds, speech on both sides
         self._req_end = 0                                # end of the newest submitted window
         self._covered = 0                                # end of the newest decoded window
@@ -156,14 +155,9 @@ class Session:
             return
         self._chunks.append(frame.copy())
         voiced = p >= (on if not self._speaking else min(on, self.cfg.speech_off))
-        self._lately.append(10 * np.log10(float(np.mean(frame * frame)) + 1e-9))
         if voiced:
-            self._loud.append((self.pos, self._lately[-1]))
-            self._listen_nearer()
-            if max(self._lately) >= self._level() - self.cfg.behind_db:
-                self._last_loud = self.pos
-            elif 0 <= self.pos - self._last_loud - self.cfg.behind_s * SR < FRAME:
-                self._pauses.append((self._last_loud / SR, self.pos / SR))
+            self._loud.append((self.pos, 10 * np.log10(float(np.mean(frame * frame)) + 1e-9)))
+            self._compare()
             if self.pos - FRAME - self._last_voiced >= self.cfg.late_s * SR:
                 self._pauses.append((self._last_voiced / SR, (self.pos - FRAME) / SR))
             self._last_voiced = self.pos
@@ -184,7 +178,7 @@ class Session:
         self._chunks = pre
         self._base = self._win = self._first = self.pos - len(pre) * FRAME
         self._utt_start = self.pos - onset * FRAME
-        self._last_voiced = self._last_loud = self.pos
+        self._last_voiced = self.pos
         self._req_end = self._covered = self._base
         self.emit({"t": "vad", "speaking": True})
 
@@ -246,6 +240,9 @@ class Session:
         if self._nearer is not None and self._nearer < job.end / SR:
             at, self._nearer = self._nearer, None
             self._part(sum(w.start < at for w in self._commit.all()), at, behind=True)
+        if self._further is not None and self._further < job.end / SR:
+            at, self._further = self._further, None
+            self._part(sum(w.start < at for w in self._commit.all()), at)
         self._turns(job.end / SR)
         self._publish(job.end)
         self._split()
@@ -276,11 +273,16 @@ class Session:
         """How loud this utterance is spoken, its newest frames left out if wanted."""
         return float(np.percentile([db for _, db in self._loud[:len(self._loud) - but]], 90)) if self._loud else 0.0
 
-    def _listen_nearer(self) -> None:
-        """Three of the last five frames much louder than all before: whoever spoke until now was behind the one who begins here."""
+    def _compare(self) -> None:
+        """Notices where somebody else begins to speak, by how loud they are."""
+        level, lately = self._level(), int(self.cfg.behind_s * SR / FRAME)
         if len(self._loud) >= 26 and sorted(db for _, db in self._loud[-5:])[2] >= self._level(but=6) + self.cfg.behind_all_db:
+            # three of the last five frames: whoever spoke until now was behind the one who begins here
             self._nearer = max(self._first / SR, self._loud[-5][0] / SR - 0.15)
-            self._loud = self._loud[-5:]
+            self._loud, self._further = self._loud[-5:], None
+        elif self._further is None and len(self._loud) >= lately + 20 \
+                and np.percentile([db for _, db in self._loud[-lately:]], 90) < level - self.cfg.behind_db:
+            self._further = self._loud[-lately][0] / SR
 
     def _behind(self) -> bool:
         """The whole utterance is much quieter than what was said a moment ago: it is probably not the same person."""
