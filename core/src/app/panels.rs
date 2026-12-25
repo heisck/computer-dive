@@ -22,7 +22,7 @@ pub struct Panels {
     /// Until when our windows let a click through.
     pub passing: Mutex<Option<Instant>>,
     /// The widget something was pressed in just now, and what it has said to that.
-    pressed: Mutex<Option<(Instant, String, Vec<String>)>>,
+    pressed: Mutex<Option<(Instant, String, Option<Vec<String>>)>>,
     said: Notify,
 }
 
@@ -89,22 +89,22 @@ impl App {
         let said = self.panels.said.notified();
         tokio::pin!(said);
         said.as_mut().enable();
-        *self.panels.pressed.lock().unwrap() = Some((Instant::now(), c.widget.clone(), vec![]));
+        *self.panels.pressed.lock().unwrap() = Some((Instant::now(), c.widget.clone(), Some(vec![])));
         d.click(x, y, button, count).await?;
         if !c.widget.is_empty() {
-            let _ = tokio::time::timeout(Duration::from_millis(250), said).await;
+            let _ = tokio::time::timeout(Duration::from_millis(600), said).await;
         }
-        let back = self.panels.pressed.lock().unwrap().as_mut().map(|p| std::mem::take(&mut p.2)).unwrap_or_default();
+        let back = self.panels.pressed.lock().unwrap().as_mut().and_then(|p| p.2.take()).unwrap_or_default();
         let back = if back.is_empty() { String::new() } else { format!("; it sent <page>{}</page>", crate::prompt::outside(&clip(&back.join(", "), 600))) };
         Ok(format!("pressed {what}{back}"))
     }
 
-    /// Whether what a widget sent came of our own press, and so is no word of the user's.
-    pub fn own_press(&self, widget: &str, data: &str) -> bool {
+    /// Whether what a widget sent came of our own press, and so is no word of the user's; true: too late to go with what came of the press.
+    pub fn own_press(&self, widget: &str, data: &str) -> Option<bool> {
         let mut p = self.panels.pressed.lock().unwrap();
-        let Some(p) = p.as_mut().filter(|p| p.1 == widget && p.0.elapsed() < Duration::from_millis(1500)) else { return false };
-        p.2.push(data.into());
+        let Some(p) = p.as_mut().filter(|p| p.1 == widget && p.0.elapsed() < Duration::from_millis(1500)) else { return None };
+        let late = p.2.as_mut().map(|all| all.push(data.into())).is_none();
         self.panels.said.notify_waiters();
-        true
+        Some(late)
     }
 }

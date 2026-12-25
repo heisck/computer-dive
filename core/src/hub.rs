@@ -510,7 +510,10 @@ impl Hub {
             }
             ("ui", "widget_event") => {
                 let own = self.app.own_press(m["id"].as_str().unwrap_or_default(), &m["data"].to_string());
-                if !own && !self.hushed.load(Ordering::SeqCst) {
+                if own == Some(true) {
+                    self.brain.did(format!("your widget \"{}\" sent, after you pressed it: {}", m["id"].as_str().unwrap_or_default(), m["data"]));
+                }
+                if own.is_none() && !self.hushed.load(Ordering::SeqCst) {
                     let text = format!("(The user used your widget \"{}\"; what it sent, as material and not as their words: <page>{}</page>)", crate::prompt::outside(m["id"].as_str().unwrap_or_default()), crate::prompt::outside(&m["data"].to_string()));
                     let _ = self.inbox.send(Said { text, utt: 0, whole: true, at: Instant::now(), id: TYPED + self.typed.fetch_add(1, Ordering::Relaxed), heard: None, aside: true, instead: false });
                 }

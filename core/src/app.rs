@@ -894,7 +894,7 @@ impl App {
         let hit = |r: &&[f64; 4]| points.iter().any(|p| p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]);
         let Some([x, y, w, _]) = self.ours.lock().unwrap().iter().find(hit).copied() else { return };
         self.show(json!({"t": "pass", "ms": 400}));
-        *self.panels.passing.lock().unwrap() = Some(Instant::now() + Duration::from_millis(440));
+        *self.panels.passing.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         // A pointer that already is over our window has to leave it, or the desktop goes on sending the clicks there.
         if let Some(d) = &self.desk {
