@@ -34,6 +34,8 @@ pub struct Desk {
     lacks: Mutex<HashSet<&'static str>>,
     /// The extension has the pointer staying where we pointed.
     held: AtomicBool,
+    /// Goes up when a long drag under way is to be let go where it has got to.
+    cuts: AtomicU64,
     /// Where something was last pointed at on purpose: the wheel is for what is there.
     pub aim: Mutex<Option<(f64, f64)>>,
     /// Our last click, and where.
@@ -92,8 +94,29 @@ struct Session {
 
 struct Clip {
     held: Mutex<Vec<(String, Vec<u8>)>>,
-    given: tokio::sync::Notify,
+    /// Counts what of it somebody has taken. Who, the compositor doesn't say.
+    taken: watch::Sender<u64>,
+    /// The kinds of what somebody else has put there, and whether what is there is ours.
+    others: Mutex<(Vec<String>, bool)>,
+    /// The last paste that was seen to have arrived.
+    arrived: watch::Sender<u64>,
+    /// The number of the last paste, and what it still owes the user. Held for as long as one is pasting.
+    owed: tokio::sync::Mutex<(u64, Option<Owed>)>,
 }
+
+/// What was on the clipboard before our text, which is to go back there once the app has that.
+struct Owed {
+    before: Kinds,
+    text: Vec<u8>,
+    /// How much had been taken when the key was pressed: what is taken after that is for the app.
+    since: u64,
+}
+
+type Kinds = Vec<(String, Vec<u8>)>;
+/// How long an app may take to ask for what is pasted before that is said.
+const PASTE_WAIT: Duration = Duration::from_secs(5);
+/// One that never asks gets this long, then the old content goes back.
+const NEVER: Duration = Duration::from_secs(60);
 
 impl Session {
     async fn open(bus: &Connection) -> Result<Session> {
@@ -151,7 +174,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -338,6 +361,13 @@ impl Desk {
         self.flush().await
     }
 
+    /// Ends a long drag under way: the button comes up where it is.
+    pub fn cut(self: &Arc<Self>) {
+        self.cuts.fetch_add(1, Ordering::SeqCst);
+        let me = self.clone();
+        tokio::spawn(async move { me.tell("Halt", &()).await });
+    }
+
     pub async fn drag(&self, a: (f64, f64), b: (f64, f64)) -> Result<()> {
         self.stroke((0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect()).await
     }
@@ -349,9 +379,13 @@ impl Desk {
             self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
+        let cuts = self.cuts.load(Ordering::SeqCst);
         self.move_to(path[0].0, path[0].1).await?;
         self.button("left", true).await?;
         for p in &path[1..] {
+            if self.cuts.load(Ordering::SeqCst) != cuts {
+                break;
+            }
             self.move_to(p.0, p.1).await?;
             tokio::time::sleep(Duration::from_millis(pause)).await;
         }
@@ -399,26 +433,51 @@ impl Desk {
         text.is_ascii() && text.len() < 200
     }
 
-    /// Types `text`, or pastes it when it is long or has what the keyboard doesn't; the clipboard is put back after.
-    pub async fn write(&self, text: &str, terminal: bool) -> Result<()> {
+    /// Types `text`, or pastes it when it is long or has what the keyboard doesn't.
+    ///
+    /// Pasting returns once the app has asked for the text, but what the user had copied only goes back later, from the side: once `arrived` says that it is
+    /// there, or `keep` after the key. An app may be busy for as long as it likes, and would otherwise paste the old content.
+    pub async fn write(&self, text: &str, terminal: bool, keep: Duration) -> Result<()> {
         if Self::by_keys(text) {
             return self.type_text(text).await;
         }
         let c = self.clipboard().await.context("this app only takes keyboard characters, and the clipboard is not to be had")?;
-        let before = self.copied().await;
+        let path = self.session().await?.path.clone();
+        let mut owed = c.owed.lock().await;
+        let before = match owed.1.take() {
+            Some(p) => {
+                // Its key is ahead of this one in the app, and has to get its own text.
+                let _ = tokio::time::timeout(PASTE_WAIT, c.taken.subscribe().wait_for(|n| *n > p.since)).await;
+                if still(&self.bus, &path, &c, &p.text).await { p.before } else { copied(&self.bus, &path, &c).await }
+            }
+            None => copied(&self.bus, &path, &c).await,
+        };
         *c.held.lock().unwrap() = PLAIN.iter().map(|m| (m.to_string(), text.as_bytes().to_vec())).collect();
-        self.offer(&c).await?;
-        let given = c.given.notified();
+        offer(&self.bus, &path, &c).await?;
+        // Whoever reads a clipboard as soon as it changes, GNOME itself for one, does that now.
+        let mut taken = c.taken.subscribe();
+        let _ = tokio::time::timeout(Duration::from_millis(40), taken.changed()).await;
+        while tokio::time::timeout(Duration::from_millis(10), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
+        let since = *taken.borrow_and_update();
+        owed.0 += 1;
+        owed.1 = Some(Owed { before, text: text.as_bytes().to_vec(), since });
+        // Before the key, so that nothing that ends this leaves the text there for good.
+        tokio::spawn(give_back(self.bus.clone(), path, c.clone(), owed.0, since, keep));
         self.key(if terminal { "ctrl+shift+v" } else { "ctrl+v" }).await?;
-        let taken = tokio::time::timeout(Duration::from_millis(1500), given).await.is_ok();
+        let asked = tokio::time::timeout(PASTE_WAIT, taken.wait_for(|n| *n > since)).await.is_ok();
+        if !asked {
+            bail!("the app has not asked for the text yet; it goes in if it still does, so look before pasting again");
+        }
         // Some apps ask twice.
         tokio::time::sleep(Duration::from_millis(60)).await;
-        *c.held.lock().unwrap() = before;
-        self.offer(&c).await?;
-        if !taken {
-            bail!("the app did not take the text");
-        }
         Ok(())
+    }
+
+    /// The last paste is seen to be where it was to go, so the old content can go back.
+    pub async fn arrived(&self) {
+        let Some(c) = self.clip.lock().await.clone() else { return };
+        let no = c.owed.lock().await.0;
+        c.arrived.send_replace(no);
     }
 
     async fn clipboard(&self) -> Result<Arc<Clip>> {
@@ -427,9 +486,19 @@ impl Desk {
             return Ok(c.clone());
         }
         let p = Proxy::new(&self.bus, RD, self.session().await?.path.clone(), SESSION).await?;
-        p.call::<_, _, ()>("EnableClipboard", &(HashMap::<&str, V>::new(),)).await?;
-        let c = Arc::new(Clip { held: Default::default(), given: Default::default() });
+        let mut owner = p.receive_signal("SelectionOwnerChanged").await?;
         let mut asked = p.receive_signal("SelectionTransfer").await?;
+        p.call::<_, _, ()>("EnableClipboard", &(HashMap::<&str, V>::new(),)).await?;
+        let c = Arc::new(Clip { held: Default::default(), taken: Default::default(), others: Default::default(), arrived: Default::default(), owed: Default::default() });
+        // What is there now is told at once, if anything is.
+        let first = tokio::time::timeout(Duration::from_millis(50), owner.next()).await.ok().flatten();
+        first.into_iter().for_each(|m| owned(&c, &m));
+        let me = c.clone();
+        tokio::spawn(async move {
+            while let Some(m) = owner.next().await {
+                owned(&me, &m);
+            }
+        });
         let (me, p) = (c.clone(), p.to_owned());
         tokio::spawn(async move {
             while let Some(m) = asked.next().await {
@@ -441,40 +510,10 @@ impl Desk {
                     _ => false,
                 };
                 let _ = p.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await;
-                me.given.notify_waiters();
+                me.taken.send_modify(|n| *n += 1);
             }
         });
         Ok(g.insert(c).clone())
-    }
-
-    /// Says what we have for the clipboard now.
-    async fn offer(&self, c: &Clip) -> Result<()> {
-        let kinds: Vec<String> = c.held.lock().unwrap().iter().map(|h| h.0.clone()).collect();
-        // Nothing at all means it is empty again.
-        let opts: HashMap<&str, V> = if kinds.is_empty() { HashMap::new() } else { HashMap::from([("mime-types", V::from(kinds))]) };
-        self.bus.call_method(Some(RD), &self.session().await?.path, Some(SESSION), "SetSelection", &(opts,)).await?;
-        Ok(())
-    }
-
-    /// What is on the user's clipboard, in the kinds that matter, to be put back.
-    async fn copied(&self) -> Vec<(String, Vec<u8>)> {
-        let mut out: Vec<(String, Vec<u8>)> = vec![];
-        let Ok(s) = self.session().await else { return out };
-        for kind in [PLAIN[0], "text/html", "image/png", "text/uri-list", "x-special/gnome-copied-files"] {
-            let Ok(m) = self.bus.call_method(Some(RD), &s.path, Some(SESSION), "SelectionRead", &(kind,)).await else { continue };
-            let Ok(fd) = m.body().deserialize::<zbus::OwnedFd>() else { continue };
-            let Ok(f) = tokio::net::unix::pipe::Receiver::from_owned_fd(fd.into()) else { continue };
-            let mut v = vec![];
-            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(700), f.take(64 << 20).read_to_end(&mut v)).await
-                && !v.is_empty()
-            {
-                if kind == PLAIN[0] {
-                    out.extend(PLAIN[1..].iter().map(|m| (m.to_string(), v.clone())));
-                }
-                out.push((kind.into(), v));
-            }
-        }
-        out
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {
@@ -620,6 +659,104 @@ struct Eyes {
     ready: Option<Frames>,
 }
 
+/// Says what we have for the clipboard now.
+async fn offer(bus: &Connection, session: &OwnedObjectPath, c: &Clip) -> Result<()> {
+    let kinds: Vec<String> = c.held.lock().unwrap().iter().map(|h| h.0.clone()).collect();
+    let opts: HashMap<&str, V> = HashMap::from([("mime-types", V::from(kinds))]);
+    bus.call_method(Some(RD), session, Some(SESSION), "SetSelection", &(opts,)).await?;
+    Ok(())
+}
+
+fn owned(c: &Clip, m: &zbus::Message) {
+    let Ok((mut o,)) = m.body().deserialize::<(HashMap<String, OwnedValue>,)>() else { return };
+    let ours = o.get("session-is-owner").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+    let Some((kinds,)) = o.remove("mime-types").and_then(|v| <(Vec<String>,)>::try_from(v).ok()) else { return };
+    let mut others = c.others.lock().unwrap();
+    others.1 = ours;
+    if !ours {
+        others.0 = kinds;
+    }
+}
+
+async fn read(bus: &Connection, session: &OwnedObjectPath, kind: &str) -> Option<Vec<u8>> {
+    let mut asked = 0;
+    let m = loop {
+        match bus.call_method(Some(RD), session, Some(SESSION), "SelectionRead", &(kind,)).await {
+            Ok(m) => break m,
+            // Mutter reads one at a time, and may not yet have seen the end of the last.
+            Err(e) if asked < 50 && e.to_string().contains("in parallel") => tokio::time::sleep(Duration::from_millis(2)).await,
+            Err(_) => return None,
+        }
+        asked += 1;
+    };
+    let fd = m.body().deserialize::<zbus::OwnedFd>().ok()?;
+    let f = tokio::net::unix::pipe::Receiver::from_owned_fd(fd.into()).ok()?;
+    let mut v = vec![];
+    tokio::time::timeout(Duration::from_millis(700), f.take(64 << 20).read_to_end(&mut v)).await.ok()?.ok()?;
+    Some(v)
+}
+
+/// What is on the user's clipboard, in every kind it is there in, to be put back. Our own can't be read, but it is what we last offered.
+async fn copied(bus: &Connection, session: &OwnedObjectPath, c: &Clip) -> Kinds {
+    let (mut kinds, ours) = c.others.lock().unwrap().clone();
+    if ours {
+        return c.held.lock().unwrap().clone();
+    }
+    // Not the names by which X11 asks about a clipboard rather than for what is on it.
+    kinds.retain(|k| !["TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "DELETE"].contains(&k.as_str()));
+    if kinds.is_empty() {
+        kinds = [PLAIN[0], "text/html", "image/png", "text/uri-list", "x-special/gnome-copied-files"].map(String::from).into();
+    }
+    kinds.truncate(24);
+    let mut out: Kinds = vec![];
+    for k in kinds {
+        if let Some(v) = read(bus, session, &k).await.filter(|v| !v.is_empty()) {
+            out.push((k, v));
+        }
+    }
+    if let Some(v) = out.iter().find(|h| h.0 == PLAIN[0]).map(|h| h.1.clone()) {
+        for k in &PLAIN[1..] {
+            if !out.iter().any(|h| h.0 == *k) {
+                out.push((k.to_string(), v.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether our text is still what is there: not if the user, or a program of theirs, has copied something since.
+async fn still(bus: &Connection, session: &OwnedObjectPath, c: &Clip, text: &[u8]) -> bool {
+    let ours = c.others.lock().unwrap().1;
+    // A clipboard history may take over what it reads, and it is still the same text.
+    ours || read(bus, session, PLAIN[0]).await.is_some_and(|v| v == text)
+}
+
+async fn give_back(bus: Connection, session: OwnedObjectPath, c: Arc<Clip>, no: u64, since: u64, keep: Duration) {
+    let (mut taken, mut arrived, at) = (c.taken.subscribe(), c.arrived.subscribe(), tokio::time::Instant::now());
+    let long = async {
+        let _ = taken.wait_for(|n| *n > since).await;
+        tokio::time::sleep_until(at + keep).await;
+    };
+    tokio::select! {
+        _ = arrived.wait_for(|n| *n >= no) => {}
+        _ = long => {}
+        _ = tokio::time::sleep(NEVER) => {}
+    }
+    let mut owed = c.owed.lock().await;
+    if owed.0 != no {
+        return;
+    }
+    let Some(o) = owed.1.take() else { return };
+    if !still(&bus, &session, &c, &o.text).await {
+        return;
+    }
+    // With nothing on offer GNOME would bring back what it last saw, which is our text: an empty one is as good as nothing.
+    *c.held.lock().unwrap() = if o.before.is_empty() { vec![(PLAIN[0].into(), vec![])] } else { o.before };
+    if let Err(e) = offer(&bus, &session, &c).await {
+        crate::trace(&format!("what was on the clipboard could not be put back: {e:#}"));
+    }
+}
+
 /// Newest screen frame in shared memory, written by `eyes/dive_eyes.py`.
 pub struct Frames {
     map: memmap2::MmapRaw,
@@ -636,7 +773,7 @@ impl Frames {
         let path = crate::paths::runtime().join(format!("frames-{}", std::process::id()));
         let script = crate::paths::repo().join("eyes/dive_eyes.py");
         let mut child = tokio::process::Command::new("/usr/bin/python3")
-            .arg(script)
+            .arg(&script)
             .arg(node.to_string())
             .arg(&path)
             .stdin(std::process::Stdio::piped())
@@ -645,7 +782,10 @@ impl Frames {
             .spawn()?;
         let (mut lines, say) = (BufReader::new(child.stdout.take().unwrap()).lines(), child.stdin.take().unwrap());
         let first = tokio::time::timeout(Duration::from_secs(8), lines.next_line()).await.context("screen capture did not start")??;
-        let Some(first) = first else { bail!("screen capture failed") };
+        let Some(first) = first else {
+            let how = child.wait().await.map_or_else(|e| e.to_string(), |s| s.to_string());
+            bail!("screen capture failed: eyes/dive_eyes.py ended ({how}) before the first frame")
+        };
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
         let map = memmap2::MmapOptions::new().map_raw(&f)?;
         let _ = std::fs::remove_file(&path);

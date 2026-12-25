@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 
+mod panels;
 mod web;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -77,6 +78,7 @@ pub struct App {
     unseen: AtomicBool,
     /// Where our own bead, answer and widgets are now.
     pub ours: Mutex<Vec<[f64; 4]>>,
+    panels: panels::Panels,
     /// Those of them that are the bead, which moves all the time and tells the model nothing.
     pub bead: Mutex<Vec<[f64; 4]>>,
     /// Sounds a program waits for, which the voice part then listens for.
@@ -178,6 +180,16 @@ fn stays(a: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `now` shows that `text` went into a field that held `was`: it is there once more than before, going by how it begins and ends.
+fn went_in(was: &str, now: &str, text: &str) -> bool {
+    // A field may break lines and set spaces in its own way.
+    let bare = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let (was, now, text) = (bare(was), bare(now), bare(text));
+    let n = text.chars().count().min(40);
+    let (head, tail) = (text.chars().take(n).collect::<String>(), text.chars().skip(text.chars().count() - n).collect::<String>());
+    n > 0 && now.matches(&head).count() > was.matches(&head).count() && now.matches(&tail).count() > was.matches(&tail).count()
 }
 
 /// What there is where something asked for isn't, so that nobody has to ask again: it was often called by another word than the page has.
@@ -334,7 +346,7 @@ fn news(old: &[String], now: &[String]) -> (Vec<String>, Vec<String>) {
     let whole = |l: &String| parts(l).iter().map(|p| bare(p)).collect::<Vec<_>>().join(" | ");
     let set = |all: &[String]| all.iter().map(whole).collect::<HashSet<_>>();
     let (was, is) = (set(old), set(now));
-    let id = |p: &str| p.split(' ').next().filter(|w| w.trim_start_matches('d').parse::<u32>().is_ok() && p.contains('"')).map(String::from);
+    let id = |p: &str| p.split(' ').next().filter(|w| w.trim_start_matches(['d', 'p']).parse::<u32>().is_ok() && p.contains('"')).map(String::from);
     let left: HashSet<String> = now.iter().flat_map(|l| parts(l)).map(|p| id(&p).unwrap_or(p)).collect();
     let mut add: Vec<String> = now.iter().filter(|l| !was.contains(&whole(l))).map(|l| format!("+ {l}")).collect();
     let gone = old.iter().filter(|l| !is.contains(&whole(l))).flat_map(|l| parts(l)).filter(|p| !p.is_empty() && !left.contains(&id(p).unwrap_or(p.clone())));
@@ -465,6 +477,7 @@ impl App {
             scenes: Default::default(),
             hosts: Default::default(),
             ours: Default::default(),
+            panels: Default::default(),
             bead: Default::default(),
             small: Default::default(),
             sounds: watch::channel(vec![]).0,
@@ -950,6 +963,7 @@ impl App {
         let hit = |r: &&[f64; 4]| points.iter().any(|p| p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]);
         let Some([x, y, w, _]) = self.ours.lock().unwrap().iter().find(hit).copied() else { return };
         self.show(json!({"t": "pass", "ms": 400}));
+        *self.panels.passing.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         // A pointer that already is over our window has to leave it, or the desktop goes on sending the clicks there.
         if let Some(d) = &self.desk {
@@ -1015,6 +1029,9 @@ impl App {
     /// Everything running stops now: queued actions, waits, reflexes and open questions.
     pub fn stop(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(d) = self.desk.clone() {
+            d.cut();
+        }
         self.stopped.notify_waiters();
         self.commands.lock().unwrap().iter().for_each(|g| end_group(*g));
         for (_, tx) in self.confirms.lock().unwrap().drain() {
@@ -1901,6 +1918,10 @@ impl App {
         if on.is_empty() {
             bail!("click needs a target");
         }
+        // Our own panel's, which a click by place would go through.
+        if let Some(n) = self.own_control(on) {
+            return self.press_own(n, button, count, set).await;
+        }
         if on.starts_with('d') && on[1..].parse::<u32>().is_ok() || self.here().await == Place::Desk {
             return self.desk_click(on, button, count, wait).await;
         }
@@ -2203,6 +2224,7 @@ impl App {
             self.arrive().await;
             // It may have come up while the field was looked for.
             self.known_front().await?;
+            let mut unseen = "";
             if let Some(n) = &n {
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
@@ -2213,7 +2235,7 @@ impl App {
                         if n.role == "spinner" {
                             d.key("ctrl+a").await?;
                         }
-                        self.write(d, text.trim(), false).await?;
+                        self.write(d, text.trim(), false, None).await?;
                         if !a.comes_to(n, v, 500).await {
                             bail!("\"{field}\" did not take {v}; it is at {}", n.value);
                         }
@@ -2228,7 +2250,7 @@ impl App {
                     a.focus(&parts[0].0).await;
                     for (p, i) in &parts {
                         for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
-                            self.write(d, &c.to_string(), false).await?;
+                            self.write(d, &c.to_string(), false, None).await?;
                         }
                         if !a.comes_to(p, date[*i].into(), 500).await {
                             bail!("\"{}\" did not take {}", p.name, date[*i]);
@@ -2252,11 +2274,11 @@ impl App {
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.
                     if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
-                        self.write(d, text, n.role == "terminal").await?;
+                        unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
                     }
                 }
             } else {
-                self.write(d, text, false).await?;
+                unseen = self.write(d, text, false, None).await?;
             }
             if enter {
                 self.known_front().await.map_err(|e| anyhow!("\"{text}\" was typed, but then Enter was not pressed: {e}"))?;
@@ -2265,7 +2287,7 @@ impl App {
             let w = self.windows().await;
             let whose = front(&w).map(|f| format!(" in {}", s(f, "app"))).unwrap_or_default();
             let into = if field.is_empty() { "typed where the keyboard was".into() } else { format!("typed into \"{field}\"") };
-            return Ok(format!("{into}{whose}{}", if enter { " and pressed Enter" } else { "" }));
+            return Ok(format!("{into}{whose}{}{unseen}", if enter { " and pressed Enter" } else { "" }));
         }
         let b = self.browser().await?;
         b.ready(Duration::from_millis(wait)).await;
@@ -2341,16 +2363,32 @@ impl App {
     }
 
     /// Types where the keyboard is, as long as it stays there: the user may go to another window at any moment, and the rest is not for that one.
-    async fn write(&self, d: &Desk, text: &str, terminal: bool) -> Result<()> {
+    /// What is pasted is looked for in the field `into`; returned is what there is to say about that.
+    async fn write(&self, d: &Desk, text: &str, terminal: bool, into: Option<&a11y::Node>) -> Result<&'static str> {
         if !Desk::by_keys(text) {
             self.known_front().await?;
-            return d.write(text, terminal).await;
+            let was = match (&self.a11y, into) {
+                (Some(a), Some(n)) => a.contents(n).await.map(|was| (a, n, was)),
+                _ => None,
+            };
+            // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
+            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 10 })).await?;
+            let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
+            let end = Instant::now() + Duration::from_millis(1000);
+            while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {
+                if Instant::now() > end {
+                    return Ok("; it isn't to be seen there, so check that it arrived");
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            d.arrived().await;
+            return Ok("");
         }
         for at in (0..text.len()).step_by(4) {
             self.known_front().await.map_err(|e| if at == 0 { e } else { anyhow!("of \"{text}\" only \"{}\" was typed, then: {e}", &text[..at]) })?;
-            d.write(&text[at..text.len().min(at + 4)], terminal).await?;
+            d.write(&text[at..text.len().min(at + 4)], terminal, Duration::ZERO).await?;
         }
-        Ok(())
+        Ok("")
     }
 
     /// Whether `on` is for running text, which may go in while it is still being written. None: not there yet.
@@ -2732,7 +2770,8 @@ impl App {
     }
 
     /// Only what changed since this worker's last look, when that is shorter.
-    fn delta(&self, who: &str, head: &str, lines: Vec<String>, full: bool, max: usize) -> String {
+    fn delta(&self, who: &str, head: &str, mut lines: Vec<String>, full: bool, max: usize) -> String {
+        lines.splice(0..0, self.panel_lines());
         let key = head.split(" [").next().unwrap_or(head).to_string();
         let old = self.scenes.lock().unwrap().insert(who.into(), (key.clone(), lines.clone()));
         let news = |n: usize| if who != "hub" { self.news.store(n, Ordering::Relaxed) };
@@ -3318,7 +3357,7 @@ impl App {
         Some([g(0)?, g(1)?, g(2)?, g(3)?])
     }
 
-    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32) -> Result<String> {
+    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, quit: Arc<AtomicBool>) -> Result<String> {
         self.confirm("Let a program use the mouse and keyboard".into(), &format!("up to {seconds} s")).await?;
         let epoch = self.epoch.load(Ordering::SeqCst);
         let d = self.desk.clone().ok_or_else(|| anyhow!("reflexes need the desktop"))?;
@@ -3331,7 +3370,7 @@ impl App {
             b.focus_page().await?;
         }
         let _h = self.hands.lock().await;
-        let r = reflex::run(d, code.into(), area, seconds.clamp(1.0, 600.0), (self.epoch.clone(), epoch)).await?;
+        let r = reflex::run(d, code.into(), area, seconds.clamp(1.0, 600.0), (self.epoch.clone(), epoch), quit).await?;
         Ok(serde_json::to_string(&r)?)
     }
 }

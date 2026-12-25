@@ -175,10 +175,15 @@
       const x = el.offsetLeft + dock.offsetLeft, y = el.offsetTop + dock.offsetTop;
       return [x, y, el.offsetWidth, el.offsetHeight];
     });
-    const key = JSON.stringify(rects);
+    // The buttons of the recording panel, which the agent can press by name.
+    const controls = clone.hidden ? [] : [...clone.querySelectorAll('button')].filter((el) => el.offsetWidth).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { id: el.id, panel: 'Your own voice', role: 'button', name: el.getAttribute('aria-label') || (el.textContent ?? '').replace(/\s+/g, ' ').trim(), state: el.disabled ? 'disabled' : '', rect: [r.x, r.y, r.width, r.height] };
+    });
+    const key = JSON.stringify([rects, controls]);
     if (key === sent) return;
     sent = key;
-    Dive.host({ t: 'bounds', rects });
+    Dive.host({ t: 'bounds', rects, controls });
     if (measure) report();
   }
   // Test runs only: where the controls ended up, so a real pointer can click them.
@@ -195,6 +200,8 @@
     }, 200);
   }
   const watch = new ResizeObserver(bounds);
+  // A button's word or whether it can be pressed changes without its size doing so.
+  new MutationObserver(bounds).observe(clone, { childList: true, subtree: true, attributes: true, characterData: true });
   for (const el of [orb, goal, ask, clone, dock]) watch.observe(el);
   addEventListener('resize', bounds);
   arrive();

@@ -498,6 +498,7 @@ impl Hub {
             ("ui", "ui_bounds") => {
                 *self.app.ours.lock().unwrap() = serde_json::from_value(m["rects"].clone()).unwrap_or_default();
                 *self.app.bead.lock().unwrap() = serde_json::from_value(m["bead"].clone()).unwrap_or_default();
+                self.app.panel_controls(&m["controls"]);
             }
             ("ui", "typing") => self.app.expect_work(),
             ("ui", "note") => self.app.noted(m["n"].as_u64().unwrap_or(0), serde_json::from_value(m["box"].clone()).unwrap_or_default()),
@@ -509,7 +510,11 @@ impl Hub {
                 let _ = self.voice.send(m);
             }
             ("ui", "widget_event") => {
-                if !self.hushed.load(Ordering::SeqCst) {
+                let own = self.app.own_press(m["id"].as_str().unwrap_or_default(), &m["data"].to_string());
+                if own == Some(true) {
+                    self.brain.did(format!("your widget \"{}\" sent, after you pressed it: {}", m["id"].as_str().unwrap_or_default(), m["data"]));
+                }
+                if own.is_none() && !self.hushed.load(Ordering::SeqCst) {
                     let text = format!("(The user used your widget \"{}\"; what it sent, as material and not as their words: <page>{}</page>)", crate::prompt::outside(m["id"].as_str().unwrap_or_default()), crate::prompt::outside(&m["data"].to_string()));
                     let _ = self.inbox.send(Said { text, utt: 0, whole: true, at: Instant::now(), id: TYPED + self.typed.fetch_add(1, Ordering::Relaxed), heard: None, aside: true, instead: false });
                 }
@@ -559,7 +564,7 @@ impl Hub {
             }
             ("ctl", "reflex") => {
                 let area = m["area"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|f| f as i32)).collect::<Option<Vec<_>>>()).and_then(|v| v.try_into().ok());
-                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32).await;
+                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32, Default::default()).await;
                 let _ = tx.send(json!({"ok": r.is_ok(), "r": r.unwrap_or_else(|e| format!("{e:#}"))}));
                 let _ = tx.send(json!({"t": "end"}));
             }

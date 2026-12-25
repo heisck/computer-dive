@@ -24,6 +24,7 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="Point"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Press"><arg type="b" name="down" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Rest"/>
+  <method name="Halt"/>
   <method name="KeepPicture"/>
   <method name="Glass"><arg type="s" name="name" direction="in"/><arg type="d" name="width" direction="in"/><arg type="s" name="lenses" direction="in"/><arg type="b" direction="out"/></method>
   <method name="GlassPose"><arg type="s" name="pose" direction="in"/><arg type="d" name="from" direction="in"/></method>
@@ -66,6 +67,7 @@ export default class ComputerDive extends Extension {
             Point: async (x, y) => new GLib.Variant('(b)', [await hand.point(x, y)]),
             Press: async down => new GLib.Variant('(b)', [await hand.press(down)]),
             Rest: () => hand.rest(),
+            Halt: () => hand.halt(),
             KeepPicture: () => hand.keep(),
             Glass: (name, width, lenses, sender) => new GLib.Variant('(b)', [glass.set(sender, name, width, lenses)]),
             GlassPose: (pose, from) => glass.pose(pose, from),

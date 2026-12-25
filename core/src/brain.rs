@@ -106,6 +106,8 @@ pub struct Brain {
     live: std::sync::OnceLock<Live>,
     /// The last program ended the job itself, so the engine needn't ask the model again.
     over: Arc<AtomicBool>,
+    /// Every program that has begun and not ended, for `cancel` to reach.
+    running: Mutex<Vec<Arc<Done>>>,
     /// Programs that go on by themselves while the model listens to the user.
     going: Mutex<Vec<Arc<Run>>>,
     /// How many programs are running now, and the sounds one of them has yet to see to.
@@ -211,7 +213,7 @@ const FRESH_AT: u64 = 30_000;
 impl Brain {
     pub fn new(app: Arc<App>, choice: Choice, token: String) -> Arc<Brain> {
         app.sharp.store(choice.provider == crate::settings::Provider::Claude, Ordering::Relaxed);
-        Arc::new(Brain {
+        let brain = Arc::new(Brain {
             app,
             choice,
             token,
@@ -236,6 +238,7 @@ impl Brain {
             more: Default::default(),
             live: Default::default(),
             over: Default::default(),
+            running: Default::default(),
             going: Default::default(),
             programs: Default::default(),
             sounds: Default::default(),
@@ -254,7 +257,18 @@ impl Brain {
             again: Default::default(),
             coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
-        })
+        });
+        crate::timed::start(Arc::downgrade(&brain));
+        brain
+    }
+
+    pub fn user_talking(&self) -> bool {
+        *self.app.talking.borrow()
+    }
+
+    /// How long they have not touched keyboard and mouse, where that can be told.
+    pub async fn idle(&self) -> Option<std::time::Duration> {
+        self.app.desk.as_ref()?.idle().await
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
@@ -432,6 +446,12 @@ impl Brain {
             self.rotate().await?;
         }
         let mut msg = String::new();
+        if !running {
+            // The model has no clock of its own, and times are asked for and spoken of.
+            let n = crate::timed::book().lock().unwrap().waiting();
+            let jobs = match n { 0 => String::new(), 1 => "; 1 timed job waits, later() lists it".into(), n => format!("; {n} timed jobs wait, later() lists them") };
+            msg += &format!("(Now {}{jobs}.)\n", crate::timed::spoken(crate::timed::now()));
+        }
         let notes = std::mem::take(&mut *self.notes.lock().unwrap());
         if !notes.is_empty() {
             msg += &format!("({})\n", notes.join("; "));
@@ -1189,10 +1209,18 @@ impl Brain {
         let (me, d) = (self.clone(), Arc::new(d));
         d.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
         let so_far = d.clone();
+        if !d.aside {
+            self.running.lock().unwrap().push(d.clone());
+        }
         tokio::spawn(async move {
             let first = me.fed(&mut rx, epoch).await;
             if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| c.trim_start().starts_with("cancel(")) {
-                me.going.lock().unwrap().iter().for_each(|r| r.so_far.end());
+                for r in me.running.lock().unwrap().iter().take_while(|r| !Arc::ptr_eq(r, &d)) {
+                    r.end();
+                }
+                if let Some(desk) = &me.app.desk {
+                    desk.cut();
+                }
             }
             let order = me.order.clone();
             let turn = order.lock().await;
@@ -1246,6 +1274,7 @@ impl Brain {
             let log = folded(&d.log.lock().unwrap());
             // More was said meanwhile: that has to be answered, with a fresh look at the screen.
             let over = !failed && picture.is_null() && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
+            me.running.lock().unwrap().retain(|r| !Arc::ptr_eq(r, &d));
             let _ = tx.send(Some(json!({"log": log, "failed": failed, "picture": picture, "over": over})));
             me.programs.fetch_sub(1, Ordering::SeqCst);
             drop(turn);
@@ -1295,7 +1324,12 @@ impl Brain {
     pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
         let (t0, waits) = (Instant::now(), what == "sleep" || a["do"] == "wait");
         let what_for = if a["do"].is_string() { format!("{} {}", a["do"].as_str().unwrap_or_default(), a["on"].as_str().or(a["text"].as_str()).unwrap_or_default()) } else { what.to_string() };
-        let r = self.serve(what, a, epoch, d).await;
+        // Nothing of a program that has been put an end to goes on: what it was at is dropped.
+        let r = tokio::select! {
+            biased;
+            r = self.serve(what, a, epoch, d) => r,
+            _ = d.ended() => Err(anyhow::anyhow!("ended")),
+        };
         let ms = t0.elapsed().as_millis() as u64;
         if !d.aside && ms > 0 {
             let mut t = self.turn.lock().unwrap();
@@ -1329,10 +1363,7 @@ impl Brain {
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
-                let r = tokio::select! {
-                    r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
-                    _ = d.ended() => bail!("ended"),
-                };
+                let r = if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await }?;
                 d.add(r.clone());
                 r.into()
             }
@@ -1348,14 +1379,21 @@ impl Brain {
                 if self.app.elsewhere().await {
                     bail!("there is no page() in this window, which is the user's own. Go on here all the same, where they see it: see, read, click, type, paste, key, scroll, media and reflex do it, and drag([place, place, …]) draws freehand");
                 }
-                self.app.act(&json!({"do": "script", "text": a["code"], "ms": 30_000}), epoch).await?;
+                let script = json!({"do": "script", "text": a["code"], "ms": 30_000});
+                tokio::select! {
+                    r = self.app.act(&script, epoch) => drop(r?),
+                    // What it left running in the page would go on.
+                    _ = d.ended() => {
+                        if let Some(b) = self.app.browser_ready() {
+                            b.halt_script().await;
+                        }
+                        bail!("ended")
+                    }
+                }
                 self.app.returned()
             }
             "run" => {
-                let r = tokio::select! {
-                    r = self.app.run(a["command"].as_str().unwrap_or_default()) => r?,
-                    _ = d.ended() => bail!("ended"),
-                };
+                let r = self.app.run(a["command"].as_str().unwrap_or_default()).await?;
                 match r.strip_prefix("exit 0\n") {
                     Some(t) => t.trim_end().into(),
                     None => bail!("{r}"),
@@ -1370,7 +1408,6 @@ impl Brain {
                 let t = tokio::select! {
                     r = engine::look_up(&self.choice, q) => r?,
                     _ = stop => bail!("stopped by the user"),
-                    _ = d.ended() => bail!("ended"),
                 };
                 let t = prompt::outside(&t);
                 d.add(format!("looked up \"{q}\": {t}"));
@@ -1383,6 +1420,20 @@ impl Brain {
                 }
                 self.app.show(json!({"t": "goal", "text": text}));
                 Value::Null
+            }
+            "later" => {
+                let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+                let mut book = crate::timed::book().lock().unwrap();
+                let told = if let Some(id) = a["drop"].as_u64() {
+                    format!("taken back: {}", book.remove(id as u32)?)
+                } else if a["when"].is_null() {
+                    let all = book.list();
+                    if all.is_empty() { "no timed jobs".into() } else { all.join("\n") }
+                } else {
+                    format!("set {}", book.add(&text("when"), &text("what"), &text("every"), crate::timed::now())?)
+                };
+                d.add(told.clone());
+                told.into()
             }
             "kept" => crate::learned::code(a["name"].as_str().unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("that program isn't kept any more"))?.into(),
             "went" => {
@@ -1437,7 +1488,7 @@ impl Brain {
                 self.app.show(v);
                 Value::Null
             }
-            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32).await?.into(),
+            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32, d.quit.clone()).await?.into(),
             "room" => self.app.rooms().await?,
             "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
             "listen" => {
@@ -1471,7 +1522,6 @@ impl Brain {
                 tokio::select! {
                     _ = self.app.pause(std::time::Duration::from_millis(a["ms"].as_u64().unwrap_or(0).min(60_000)), acted.filter(|_| a["rest"] == true)) => {}
                     _ = stop => bail!("stopped by the user"),
-                    _ = d.ended() => bail!("ended"),
                 }
                 Value::Null
             }

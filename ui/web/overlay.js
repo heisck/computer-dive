@@ -49,7 +49,7 @@
   Dive.on('draw', (m) => { shift(); ink.draw(m.id ?? 'default', m.shapes, m.ttl); });
   Dive.on('erase', (m) => ink.erase(m.id));
 
-  const changed = () => Dive.host({ t: 'bounds', rects: widgets?.rects() ?? [] });
+  const changed = () => Dive.host({ t: 'bounds', rects: widgets?.rects() ?? [], controls: widgets?.controls() ?? [] });
   /** @type {any} */
   let widgets = null;
   let keepout = [0, 0, 0, 0];
