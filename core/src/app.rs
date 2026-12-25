@@ -2822,7 +2822,10 @@ impl App {
                 // What was waited for is there: the rest of it follows.
                 Some("wait") => return self.comes(None, false).await,
                 // It has looked and wants more: that is something that wasn't there when it did.
-                Some("start") => return self.comes(self.seen.lock().unwrap().clone(), true).await,
+                Some("start") => {
+                    let seen = self.seen.lock().unwrap().clone();
+                    return self.comes(seen, true).await;
+                }
                 _ => return self.comes(None, true).await,
             };
             if *self.place.lock().unwrap() == Place::Desk {
