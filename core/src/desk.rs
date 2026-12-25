@@ -678,6 +678,36 @@ impl Frames {
         matches!(tokio::time::timeout(within, self.seq.wait_for(|n| what(*n))).await, Ok(Ok(_)))
     }
 
+    /// The number of the newest frame.
+    pub fn newest(&self) -> u64 {
+        // SAFETY: the header is there as long as the map is.
+        unsafe { (self.map.as_ptr() as *const AtomicU64).as_ref().unwrap().load(Ordering::Acquire) }
+    }
+
+    /// Goes through the newest frame row by row without a copy of all of it: `add` gets what there is so far, which row it is, and its bytes. Gives back the
+    /// frame's number with it.
+    pub fn each_row<T>(&self, new: impl Fn() -> T, mut add: impl FnMut(&mut T, usize, &[u8])) -> (T, u64) {
+        let mut row = vec![];
+        loop {
+            // SAFETY: as in `rows`.
+            unsafe {
+                let p = self.map.as_ptr();
+                let rd = |i: usize| (p as *const AtomicU64).add(i).as_ref().unwrap().load(Ordering::Acquire);
+                let (seq, w, h) = (rd(0), rd(1) as usize, rd(2) as usize);
+                let from = HEAD + (seq % 3) as usize * w * h * 4;
+                row.resize(w * 4, 0u8);
+                let mut all = new();
+                for y in 0..h {
+                    std::ptr::copy_nonoverlapping(p.add(from + y * w * 4), row.as_mut_ptr(), w * 4);
+                    add(&mut all, y, &row);
+                }
+                if rd(0) < seq + 2 {
+                    return (all, seq);
+                }
+            }
+        }
+    }
+
     /// Copies the newest frame out. Returns (width, height, capture time in µs since boot, BGRx bytes).
     pub fn latest(&self, out: &mut Vec<u8>) -> (usize, usize, u64) {
         self.rows(1, out)

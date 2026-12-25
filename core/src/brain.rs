@@ -75,6 +75,8 @@ pub struct Brain {
     token: String,
     engine: Mutex<Option<Engine>>,
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// The last call that came to us before we saw it being written, and so is running already.
+    early: Mutex<String>,
     /// Keeps parallel `act` calls in the order they were written.
     order: Arc<tokio::sync::Mutex<()>>,
     turn: Mutex<Turn>,
@@ -217,6 +219,7 @@ impl Brain {
             token,
             engine: Default::default(),
             runs: Default::default(),
+            early: Default::default(),
             order: Default::default(),
             turn: Default::default(),
             busy: watch::channel(false).0,
@@ -485,6 +488,7 @@ impl Brain {
             // Said during a turn that ended without another action: nothing left to hurry.
             let _ = futures_util::FutureExt::now_or_never(self.more.notified());
             crate::trace("looking");
+            crate::mark("looking");
             self.app.begin();
             self.sent.store(false, Ordering::SeqCst);
             self.added.store(false, Ordering::SeqCst);
@@ -498,8 +502,10 @@ impl Brain {
             let look = async {
                 let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
                 // The model goes by this look, so that is where it works from here on.
+                crate::mark("look");
                 self.app.works_here().await;
                 screen += &self.app.also_open().await;
+                crate::mark("also open");
                 (screen, if ours { String::new() } else { self.app.pointed().await })
             };
             let ((mut screen, this), small) = tokio::join!(look, sketch);
@@ -546,6 +552,7 @@ impl Brain {
             self.history.lock().unwrap().push((text.into(), String::new()));
         }
         crate::trace(&format!("asked: {text}"));
+        crate::mark("asked");
         self.sent.store(true, Ordering::SeqCst);
         crate::record::add("told", json!({"message": msg, "while_working": running}));
         if !running {
@@ -867,7 +874,7 @@ impl Brain {
                         self.thought();
                         let b = &e["content_block"];
                         let name = b["name"].as_str().unwrap_or_default();
-                        if name.rsplit("__").next() == Some("go") {
+                        if name.rsplit("__").next() == Some("go") && b["id"].as_str() != Some(self.early.lock().unwrap().as_str()) {
                             // Words followed by more work were about the work, which isn't for them to read.
                             let talk = {
                                 let mut t = self.turn.lock().unwrap();
@@ -1001,13 +1008,22 @@ impl Brain {
             self.turn.lock().unwrap().over = true;
             return self.finish(&m, false);
         }
-        self.app.settle().await;
-        let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+        let past = r["picture"].as_f64();
+        let shot = (past.is_none() && (!r["picture"].is_null() || self.app.by_place())).then(|| area(&r["picture"]));
+        let (screen, mut picture) = self.app.outcome("lead", 90, shot).await;
+        if let Some(secs) = past {
+            picture = Some(self.app.past(secs).await);
+        }
         if self.moved_on(epoch) {
             return self.finish(&m, true);
         }
-        let picture = if r["picture"].is_null() { "" } else { " For the picture, take it again." };
-        let _ = self.write(Cmd::User(format!("(Your program has ended.{picture})\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+        let screen = screen.unwrap_or_else(|e| e.to_string());
+        let text = format!("(Your program has ended.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen));
+        let _ = self.write(match picture {
+            Some(Ok((n, j))) => Cmd::Seen(format!("{text}\n{n}"), j),
+            Some(Err(e)) => Cmd::User(format!("{text}\n(no picture: {e:#})")),
+            None => Cmd::User(text),
+        });
     }
 
     /// The model has been asked. As long as nothing comes of it, the label under the icon says that it is thinking, and when it takes longer than usual.
@@ -1246,6 +1262,7 @@ impl Brain {
             let log = folded(&d.log.lock().unwrap());
             // More was said meanwhile: that has to be answered, with a fresh look at the screen.
             let over = !failed && picture.is_null() && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
+            crate::mark("over");
             let _ = tx.send(Some(json!({"log": log, "failed": failed, "picture": picture, "over": over})));
             me.programs.fetch_sub(1, Ordering::SeqCst);
             drop(turn);
@@ -1555,7 +1572,8 @@ impl Brain {
         }
         let started = self.runs.lock().unwrap().remove(use_id);
         let run = started.unwrap_or_else(|| {
-            // It wasn't seen being written (another CLI, or it was cut): run it from the finished arguments.
+            // It wasn't seen being written (another CLI, or it was cut, or the call was here first): run it from the finished arguments.
+            *self.early.lock().unwrap() = use_id.into();
             let r = self.begin();
             let all = Code::whole(args["code"].as_str().unwrap_or_default());
             for (i, s) in all.iter().enumerate() {
@@ -1628,6 +1646,7 @@ with just the answer. A new program waits for this one to end, unless its first 
             j.came_to(r["log"].as_str().unwrap_or_default());
         }
         let looked = Instant::now();
+        crate::mark("looks");
         crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
         let log = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
         let told = |still: &[String]| if still.is_empty() { log.clone() } else { format!("{log}\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; ")) };
@@ -1653,6 +1672,7 @@ with just the answer. A new program waits for this one to end, unless its first 
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             } => ("(the page is still loading)".into(), None, vec![]),
         };
+        crate::mark("seen");
         let mut done = told(&still);
         if let Some(a) = self.advice() {
             done += &a;
@@ -1668,6 +1688,7 @@ with just the answer. A new program waits for this one to end, unless its first 
             picture = Some(self.app.screenshot(shot.flatten()).await);
         }
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
+        crate::mark("result");
         let Some(picture) = picture else { return Ok(Out::Text(text)) };
         // Without it, what the program did still has to be told, or it would be done again.
         Ok(match picture {

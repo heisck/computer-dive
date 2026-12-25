@@ -81,17 +81,12 @@ pub fn shrink(px: &[u8], w: usize, [x, y, aw, ah]: [usize; 4], step: f64, out: [
     rgb
 }
 
-/// How many pixels of two pictures of one size differ by more than `by`, but for those in `except` (left, top, right, bottom).
-fn differ(a: &[u8], b: &[u8], w: usize, by: u8, except: &[[usize; 4]]) -> usize {
+/// How many pixels of two pictures of one size differ by more than a little.
+fn differ(a: &[u8], b: &[u8]) -> usize {
     if a.len() != b.len() {
         return usize::MAX;
     }
-    let rows = a.chunks_exact((w * 3).max(1)).zip(b.chunks_exact((w * 3).max(1))).enumerate().filter(|(_, (a, b))| a != b);
-    rows.map(|(y, (a, b))| {
-        let pixels = a.as_chunks::<3>().0.iter().zip(b.as_chunks::<3>().0).enumerate();
-        pixels.filter(|(x, (a, b))| (0..3).any(|c| a[c].abs_diff(b[c]) > by) && !except.iter().any(|r| *x >= r[0] && *x < r[2] && y >= r[1] && y < r[3])).count()
-    })
-    .sum()
+    a.as_chunks::<3>().0.iter().zip(b.as_chunks::<3>().0).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8)).count()
 }
 
 /// So many are kept, which is some seconds of a screen that never rests: under a megabyte.
@@ -99,30 +94,23 @@ const KEPT: usize = 24;
 /// Less than this part of it is a caret that blinks or a clock that ticks, and no new picture to look back at.
 const SAME: f64 = 0.0004;
 
-/// The small picture of the screen as it is, ready to be sent, and those before it. All of it only ever in memory.
+/// The last small pictures of the screen. All of it only ever in memory.
 #[derive(Default)]
 pub struct Small {
-    now: Option<(Vec<u8>, Arc<Vec<u8>>)>,
     /// The last one kept, as it was before it was written down, and all that are, with the time each was new.
     last: Vec<u8>,
     kept: VecDeque<(Instant, Arc<Vec<u8>>)>,
 }
 
 impl Small {
-    /// The one that is ready, if the screen still looks like it but for what is in `except`.
-    pub fn ready(&self, rgb: &[u8], w: usize, except: &[[usize; 4]]) -> Option<Arc<Vec<u8>>> {
-        self.now.as_ref().filter(|n| differ(&n.0, rgb, w, 0, except) == 0).map(|n| n.1.clone())
-    }
-
-    pub fn put(&mut self, rgb: Vec<u8>, w: usize, at: Instant, picture: Arc<Vec<u8>>) {
-        if differ(&self.last, &rgb, w, 8, &[]) as f64 > SAME * (rgb.len() / 3) as f64 {
-            self.last.clone_from(&rgb);
-            self.kept.push_back((at, picture.clone()));
+    pub fn put(&mut self, rgb: Vec<u8>, at: Instant, picture: Arc<Vec<u8>>) {
+        if differ(&self.last, &rgb) as f64 > SAME * (rgb.len() / 3) as f64 {
+            self.last = rgb;
+            self.kept.push_back((at, picture));
             if self.kept.len() > KEPT {
                 self.kept.pop_front();
             }
         }
-        self.now = Some((rgb, picture));
     }
 
     /// Up to `most` of those the screen went through since `from`, evenly, the one it had then first; without the last, which is what it shows now.
@@ -174,33 +162,17 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_picture_is_only_given_while_the_screen_looks_like_it() {
-        let (w, h) = (64, 36);
-        let (rgb, mut s) = (vec![200u8; w * h * 3], Small::default());
-        assert!(s.ready(&rgb, w, &[]).is_none());
-        s.put(rgb.clone(), w, Instant::now(), Arc::new(vec![1]));
-        assert!(s.ready(&rgb, w, &[]).is_some());
-        // One pixel, by as little as can be, is a change; in our own icon it isn't.
-        let mut other = rgb.clone();
-        other[(10 * w + 20) * 3] += 1;
-        assert!(s.ready(&other, w, &[]).is_none() && s.ready(&other, w, &[[0, 0, 20, 36]]).is_none());
-        assert!(s.ready(&other, w, &[[20, 10, 21, 11]]).is_some());
-        // A screen of another size is another screen.
-        assert!(s.ready(&rgb[..w * 30 * 3], w, &[]).is_none());
-    }
-
-    #[test]
     fn looks_back_evenly_and_never_far() {
         let (w, h, t, mut s) = (960, 540, Instant::now(), Small::default());
         let sec = Duration::from_secs;
         for i in 0..40u8 {
             let p = Arc::new(vec![i]);
-            s.put(vec![i + i % 2 * 100; w * h * 3], w, t + sec(i as u64), p.clone());
+            s.put(vec![i + i % 2 * 100; w * h * 3], t + sec(i as u64), p.clone());
             // The same again, and a caret: nothing to look back at.
             let mut caret = vec![i + i % 2 * 100; w * h * 3];
-            s.put(caret.clone(), w, t + sec(i as u64), Arc::new(vec![100]));
+            s.put(caret.clone(), t + sec(i as u64), Arc::new(vec![100]));
             (200..212).for_each(|y| caret[(y * w + 300) * 3..][..6].fill(255));
-            s.put(caret, w, t + sec(i as u64), Arc::new(vec![100]));
+            s.put(caret, t + sec(i as u64), Arc::new(vec![100]));
         }
         let which = |from: u64, most| s.since(t + sec(from), most).iter().map(|k| k.1[0]).collect::<Vec<_>>();
         assert_eq!(which(37, 3), [37, 38]);

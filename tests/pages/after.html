@@ -1,0 +1,23 @@
+<!doctype html><title>after</title>
+<style>body{font:16px sans-serif;margin:20px}button{padding:10px 24px;margin:6px}#out{height:220px;padding:20px;font-size:28px;width:700px}#side{position:fixed;right:30px;top:20px}
+.spin{width:40px;height:40px;border:6px solid #ccc;border-top-color:#06c;border-radius:50%;animation:s 1s linear infinite}@keyframes s{to{transform:rotate(1turn)}}li{margin:2px 0}</style>
+<h1>What comes after</h1><p><button onclick="go()">Go</button> <a href="#a">Help</a> <a href="#b">Orders</a> <input placeholder="Search"></p>
+<div id="out">nothing yet</div><div id="side"></div><ul id="list"></ul>
+<script>
+// after.html?KIND: what a click on Go brings. Something beside it may move all the time.
+const kind = location.search.slice(1) || "at-once", out = document.getElementById("out"), side = document.getElementById("side"); let n = 0; document.title = "after " + kind;
+document.getElementById("list").innerHTML = Array.from({length: 14}, (_, i) => `<li>Order ${1000 + i} for <a href="#o${i}">customer ${i + 1}</a>, paid, ${i * 3 + 2} kg</li>`).join("");
+const answer = (k, more = "") => { out.style.background = k % 2 ? "#fd8" : "#8df"; out.textContent = "answer number " + k + more; };
+function film(w, h) { const c = document.createElement("canvas"); c.width = w; c.height = h; side.append(c); const g = c.getContext("2d"); let t = 0;
+  (function draw() { t++; for (let y = 0; y < h; y += 20) for (let x = 0; x < w; x += 20) { g.fillStyle = `hsl(${(x + y + t * 4) % 360} 60% ${40 + (x * y + t) % 30}%)`; g.fillRect(x, y, 20, 20); } requestAnimationFrame(draw); })(); }
+if (kind == "spinner") side.innerHTML = '<div class="spin"></div>';
+if (kind == "film") film(640, 360);
+if (kind == "game") film(1400, 760);
+function go() { const k = ++n;
+  if (kind == "idle") return;
+  if (kind == "fade") { out.style.transition = "background .4s"; out.style.background = k % 2 ? "#f88" : "#8f8"; setTimeout(() => out.textContent = "answer number " + k, 400); }
+  else if (kind == "pieces") { answer(k); for (let i = 1; i < 5; i++) setTimeout(() => answer(k, " part 2 3 4 5".slice(0, 5 + i * 2)), i * 90); }
+  else if (kind == "asked") fetch("/late?" + k).finally(() => answer(k));
+  else if (kind == "waits") { out.innerHTML = '<div class="spin"></div>'; fetch("/later?" + k).finally(() => answer(k)); }
+  else answer(k); }
+</script>

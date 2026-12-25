@@ -1,5 +1,5 @@
 //! The hub's state and everything the agent can do.
-use crate::change::{Glance, Watch};
+use crate::change::{Glance, Squares, Stir, Tiles, Watch};
 use crate::picture::{self, Kind, Small};
 use crate::{a11y, browser::{Browser, Frame}, cdp, desk::{Desk, Frames, Hold}, gate, matching, paths, place, reflex, system};
 use anyhow::{Context, Result, anyhow, bail};
@@ -19,9 +19,13 @@ pub enum Place {
     Desk,
 }
 
-/// The sounds the voice part can tell apart (`voice/dive_sounds.py`), and the word they are known by.
 /// Between two clicks that follow each other: a frame, so that a page can draw the one before the next.
 const PACE: Duration = Duration::from_millis(17);
+/// How old a picture may be of what never rests.
+const FRESH: Duration = Duration::from_millis(150);
+/// After so long at rest a window is read once more, for text that came late.
+const LATER: Duration = Duration::from_millis(900);
+/// The sounds the voice part can tell apart (`voice/dive_sounds.py`), and the word they are known by.
 const SOUNDS: [(&str, &str); 4] = [("finger snap", "snap"), ("clap", "clap"), ("knock", "knock"), ("doorbell", "bell")];
 
 pub struct App {
@@ -77,6 +81,13 @@ pub struct App {
     scene: Mutex<String>,
     /// What the screen has done since it began.
     view: Mutex<Option<Arc<Watch>>>,
+    /// The screen from frame to frame, and what has been made of it already.
+    stir: Arc<Mutex<Stir>>,
+    ready: Ready,
+    /// When a wait that is going on will be over at the latest.
+    due: Mutex<Option<Instant>>,
+    /// When the last action began.
+    began: Mutex<Option<Instant>>,
     /// When the last action was over.
     ended: Mutex<Option<Instant>>,
     /// The screen on the last whole picture the model was given.
@@ -238,6 +249,51 @@ impl Note {
     }
 }
 
+/// The window in use, as it was read.
+#[derive(Clone)]
+struct Seen {
+    windows: Vec<Value>,
+    look: Option<a11y::Look>,
+    /// The largest part of it that shows something its text says nothing about, and how much of it that is; as far as that was looked for.
+    drawn: Option<Option<([f64; 4], f64)>>,
+}
+
+/// The screen at the moment something was made of it.
+#[derive(Clone)]
+struct Then {
+    tiles: Arc<Tiles>,
+    /// What moved by itself.
+    busy: Squares,
+    at: Instant,
+}
+
+struct Shot {
+    then: Then,
+    view: View,
+    picture: Arc<Vec<u8>>,
+}
+
+struct Words {
+    then: Then,
+    /// How long the screen had been at rest: an app's text comes a little after its picture.
+    rested: Duration,
+    seen: Seen,
+    /// The other windows and tabs, if somebody may be about to ask for something.
+    open: Option<String>,
+}
+
+/// What the model is sent of the screen, made as soon as that has come to rest, so that it is there when it is wanted.
+#[derive(Default)]
+struct Ready {
+    large: Mutex<Option<Arc<Shot>>>,
+    small: Mutex<Option<Arc<Shot>>>,
+    words: tokio::sync::Mutex<Option<Words>>,
+    /// What is being made just now, and of which screen.
+    drawing: tokio::sync::Mutex<()>,
+    drawn: Mutex<Option<Then>>,
+    read: Mutex<Option<Then>>,
+}
+
 /// The screen or a part of it, made smaller.
 struct View {
     rgb: Vec<u8>,
@@ -249,6 +305,7 @@ struct View {
     dense: f64,
     /// Of the whole screen.
     glance: Option<Glance>,
+    tiles: Arc<Tiles>,
 }
 
 impl View {
@@ -447,6 +504,10 @@ impl App {
             legible: Default::default(),
             acted: Default::default(),
             ended: Default::default(),
+            began: Default::default(),
+            due: Default::default(),
+            stir: Default::default(),
+            ready: Default::default(),
             pictured: Default::default(),
             news: Default::default(),
             writing: Default::default(),
@@ -737,13 +798,15 @@ impl App {
         }
     }
 
-    /// Sees to the capture of the screen: has it at the ready from the start, has the small picture made while somebody speaks or a job runs (`busy`),
-    /// and ends it once nobody has needed it for a while. Kept on through a film it takes a good part of a core for nothing.
+    /// Sees to the capture of the screen: has it at the ready from the start, has what the model will want of it made while somebody speaks or a job runs
+    /// (`busy`), and ends it once nobody has needed it for a while. Kept on through a film it takes a good part of a core for nothing.
     pub async fn keep_eyes(self: Arc<Self>, busy: watch::Receiver<bool>) {
         let Some(d) = self.desk.clone() else { return };
         if d.frames().await.is_ok() {
             d.rest().await;
         }
+        // When the last small picture was made, and of which frame.
+        let mut small = (Instant::now(), 0);
         loop {
             let Some(f) = d.frames_now() else {
                 d.looked.notified().await;
@@ -751,31 +814,183 @@ impl App {
             };
             let mut seq = f.seq.clone();
             seq.mark_unchanged();
-            if *busy.borrow() {
+            let working = *busy.borrow();
+            if working {
                 d.needed();
             }
             let quiet = d.unneeded();
+            let mut next = Duration::from_secs(1);
             if quiet > Duration::from_secs(30) {
                 drop(f);
                 d.rest().await;
                 *self.small.lock().await = Small::default();
+                (*self.ready.large.lock().unwrap(), *self.ready.small.lock().unwrap(), *self.ready.words.lock().await) = Default::default();
             } else if quiet < Duration::from_secs(3) {
-                let _ = self.small(f).await;
+                next = self.prepare(&f, working).min(next);
+                // Where nothing ever rests, a picture made more often would be too old all the same.
+                const APART: Duration = Duration::from_millis(400);
+                if f.newest() != small.1 {
+                    if small.0.elapsed() >= APART {
+                        small = (Instant::now(), f.newest());
+                        let me = self.clone();
+                        tokio::spawn(async move { me.small(f).await.map(drop) });
+                    } else {
+                        next = next.min(APART);
+                    }
+                }
             } else {
                 drop(f);
             }
-            // Frames only come when something changes. Where nothing ever rests, a picture made more often would be too old all the same.
-            let _ = tokio::time::timeout(Duration::from_secs(1), seq.changed()).await;
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            // Frames only come when something changes.
+            if tokio::time::timeout(next.max(Duration::from_millis(4)), seq.changed()).await.is_ok() {
+                let soon = |t: &Mutex<Option<Instant>>| t.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                tokio::time::sleep(Duration::from_millis(if quiet > Duration::from_secs(3) { 400 } else if soon(&self.began) || soon(&self.ended) { 24 } else { 80 })).await;
+            }
         }
     }
 
-    /// A large part of the window last looked at that shows something its text says nothing about; as far as the screen is being looked at.
-    fn undescribed(&self, a: &a11y::Desktop) -> Option<([f64; 4], f64)> {
+    /// Takes in the newest frame and has made what is missing. Gives back how long it can wait until it is worth looking again if nothing changes.
+    fn prepare(self: &Arc<Self>, f: &Arc<Frames>, working: bool) -> Duration {
+        let ms = Duration::from_millis;
+        let rest = self.rested(f);
+        let now = |then: &Mutex<Option<Then>>| then.lock().unwrap().as_ref().is_some_and(|t| self.same(t, Duration::MAX));
+        let next = std::cell::Cell::new(ms(1000));
+        let at = |when: Duration, made: bool| {
+            if !made && rest < when {
+                next.set(next.get().min(when - rest));
+            }
+            !made && rest >= when
+        };
+        if self.sharp.load(Ordering::Relaxed) && (working || self.blind.load(Ordering::Relaxed) || self.pictorial.load(Ordering::Relaxed)) {
+            let have = self.ready.large.lock().unwrap().clone();
+            // What never rests is taken again shortly before a wait is over.
+            let left = self.due.lock().unwrap().map(|t| t.saturating_duration_since(Instant::now())).filter(|t| !t.is_zero());
+            let fresh = if left.is_some_and(|t| t < FRESH) { FRESH } else { Duration::MAX };
+            if at(ms(80), now(&self.ready.drawn) || have.is_some_and(|s| self.same(&s.then, fresh))) {
+                let (me, f) = (self.clone(), f.clone());
+                tokio::spawn(async move { me.draw(f).await.map(drop) });
+            }
+            next.set(left.map_or(next.get(), |t| next.get().min(t.saturating_sub(FRESH / 2))));
+        }
+        if *self.place.lock().unwrap() == Place::Desk && self.a11y.is_some() {
+            let far = self.view.lock().unwrap().as_ref().is_some_and(|v| v.now().far > crate::change::NEW);
+            let have = match self.ready.words.try_lock() {
+                Ok(w) => w.as_ref().filter(|w| self.same(&w.then, Duration::MAX)).map(|w| w.rested),
+                Err(_) => Some(Duration::MAX).filter(|_| now(&self.ready.read)),
+            };
+            // Read once more after a while, for what came late.
+            let when = if have.is_some() { LATER } else if far { ms(150) } else { ms(280) };
+            if at(when, have.is_some_and(|r| r >= LATER)) {
+                let me = self.clone();
+                tokio::spawn(async move { me.read_ahead(working, rest).await });
+            }
+        }
+        next.get()
+    }
+
+    /// How long nothing has happened on the screen, but for what moves by itself, nor been done.
+    fn rested(&self, f: &Frames) -> Duration {
+        let bead = self.bead.lock().unwrap().clone();
+        let mut s = self.stir.lock().unwrap();
+        s.see(f, self.desk.as_ref().map_or(1.0, |d| d.dense()));
+        [s.last(&bead), *self.began.lock().unwrap(), *self.ended.lock().unwrap()].into_iter().flatten().max().map_or(Duration::from_secs(60), |t| t.elapsed())
+    }
+
+    /// The screen as it is now.
+    fn then(&self, tiles: Arc<Tiles>) -> Then {
+        Then { tiles, busy: self.stir.lock().unwrap().busy(), at: Instant::now() }
+    }
+
+    /// Whether nothing was done since and the screen is the same to the last pixel, but for our own icon and what moves by itself. How old something may be
+    /// that shows more than a little of that: `fresh`.
+    fn same(&self, then: &Then, fresh: Duration) -> bool {
+        let Some((d, f)) = self.desk.as_ref().and_then(|d| Some((d, d.frames_now()?))) else { return false };
+        if self.began.lock().unwrap().is_some_and(|t| t > then.at) {
+            return false;
+        }
+        let bead = self.bead.lock().unwrap().clone();
+        let mut s = self.stir.lock().unwrap();
+        s.see(&f, d.dense());
+        let (alone, rest) = s.since(&then.tiles, &then.busy, &bead);
+        rest == 0.0 && (alone < 0.01 || then.at.elapsed() < fresh)
+    }
+
+    /// Makes the large picture of the screen as it is.
+    async fn draw(&self, f: Arc<Frames>) -> Result<Arc<Shot>> {
+        let _one = self.ready.drawing.lock().await;
+        let now = self.stir.lock().unwrap().now();
+        *self.ready.drawn.lock().unwrap() = Some(self.then(now));
+        let s = self.shoot(f, self.wide(), self.kind()).await;
+        *self.ready.drawn.lock().unwrap() = None;
+        let s = s?;
+        *self.ready.large.lock().unwrap() = Some(s.clone());
+        Ok(s)
+    }
+
+    async fn shoot(&self, f: Arc<Frames>, widest: f64, kind: Kind) -> Result<Arc<Shot>> {
+        let mut then = self.then(Default::default());
+        let mut view = self.view(f, None, widest).await?;
+        then.tiles = view.tiles.clone();
+        let (view, picture) = tokio::task::spawn_blocking(move || kind.encode(&view.rgb, view.w as u32, view.h as u32).map(|p| { view.rgb = vec![]; (view, Arc::new(p)) })).await??;
+        Ok(Arc::new(Shot { then, view, picture }))
+    }
+
+    /// Reads the window in use ahead of time. `rested`: how long the screen has been at rest.
+    async fn read_ahead(&self, working: bool, rested: Duration) {
+        let Some(a) = &self.a11y else { return };
+        let Ok(mut words) = self.ready.words.try_lock() else { return };
+        let now = self.stir.lock().unwrap().now();
+        let then = self.then(now);
+        *self.ready.read.lock().unwrap() = Some(then.clone());
+        let read = async {
+            let all = self.windows().await;
+            let w = front(&all)?;
+            // Our own browser is asked as a page.
+            if self.browser_ready().is_some_and(|b| b.owns(w)) {
+                return None;
+            }
+            let pid = w["pid"].as_u64().unwrap_or(0);
+            let look = a.see(&all, None).await.ok();
+            if !look.as_ref().is_some_and(|l| l.window.flat.len() > 1) && self.legible.lock().unwrap().contains(&pid) {
+                return None;
+            }
+            let drawn = look.as_ref().and_then(|l| self.undescribed(l));
+            let open = if working { None } else { Some(self.open_beside(&all).await) };
+            Some((Seen { windows: all, look, drawn: Some(drawn) }, open))
+        };
+        let got = read.await;
+        *words = got.filter(|_| self.same(&then, Duration::MAX)).map(|(seen, open)| Words { then, rested, seen, open });
+        *self.ready.read.lock().unwrap() = None;
+    }
+
+    /// What the window in use says, if that was read ahead and still holds.
+    async fn at_hand<T>(&self, take: impl FnOnce(&Words) -> T) -> Option<T> {
+        // One that is being read is worth waiting for only if it will.
+        let words = match self.ready.words.try_lock() {
+            Ok(w) => w,
+            Err(_) if self.ready.read.lock().unwrap().as_ref().is_some_and(|t| self.same(t, Duration::MAX)) => self.ready.words.lock().await,
+            Err(_) => return None,
+        };
+        let w = words.as_ref().filter(|w| self.same(&w.then, Duration::MAX))?;
+        let rest = self.rested(&*self.desk.as_ref()?.frames_now()?);
+        (w.rested >= LATER || rest < LATER + Duration::from_millis(200)).then(|| take(w))
+    }
+
+    /// The same as `at_hand`, made the window that is meant.
+    async fn seen_ahead(&self) -> Option<Seen> {
+        let seen = self.at_hand(|w| w.seen.clone()).await?;
+        if let (Some(a), Some(l)) = (&self.a11y, &seen.look) {
+            a.keep(l);
+        }
+        Some(seen)
+    }
+
+    /// A large part of a window that was read which shows something its text says nothing about; as far as the screen is being looked at.
+    fn undescribed(&self, l: &a11y::Look) -> Option<([f64; 4], f64)> {
         let d = self.desk.as_ref()?;
         let (f, mut px) = (d.frames_now()?, vec![]);
         let (w, h, _) = f.latest(&mut px);
-        let (view, told) = a.told();
+        let (view, told) = l.told();
         place::Map::read(&px, w, h, d.size().0 as f64, None)?.untold(view?, &told)
     }
 
@@ -790,7 +1005,7 @@ impl App {
         let d = self.desk.as_ref()?;
         let (f, dense, me) = (d.frames_now()?, d.dense(), self.me.clone());
         let before = Glance::take(&f, dense, &mut vec![]);
-        Some(Arc::new(Watch::start(&f, dense, before, move || me.upgrade().map(|a| a.avoid()).unwrap_or_default())))
+        Some(Arc::new(Watch::start(&f, dense, before, self.stir.clone(), move || me.upgrade().map(|a| a.avoid()).unwrap_or_default())))
     }
 
     /// Presses places one after the other, as fast as an app can take them.
@@ -1184,6 +1399,11 @@ impl App {
         (now["pid"] != was["pid"] && now["id"].as_u64().is_some_and(|id| b.all.contains(&id)) && (b.gone || b.at.elapsed() > LATE || idle.is_some_and(|t| t + Duration::from_millis(40) < b.at.elapsed()))).then(|| (was["id"].as_u64().unwrap_or(b.id), if was["id"] == b.id { b.title.clone() } else { s(was, "title").into() }))
     }
 
+    /// Whether the window in front is the one the work is in, with nothing to go back to.
+    fn at_work(&self, all: &[Value]) -> bool {
+        self.bench.lock().unwrap().as_ref().is_none_or(|b| b.odd.is_none() && front(all).is_some_and(|w| w["id"].as_u64() == Some(b.id)))
+    }
+
     /// Brings the window the work is in to the front again, so that it goes on there and is seen. Not in the middle of a word the user is typing elsewhere.
     pub async fn back_to_work(&self) {
         let Some(d) = &self.desk else { return };
@@ -1270,6 +1490,9 @@ impl App {
         if self.desk.is_some() && *self.place.lock().unwrap() == Place::Desk && !matches!(what, "say" | "wait" | "read") {
             *self.scene.lock().unwrap() = self.windows_now().await;
             *self.view.lock().unwrap() = self.watch();
+        }
+        if !matches!(what, "say" | "wait" | "read" | "screenshot") {
+            *self.began.lock().unwrap() = Some(Instant::now());
         }
         match what {
             "open" => {
@@ -1983,18 +2206,24 @@ impl App {
     }
 
     /// The windows, and what the one in use says. One that could be read before is given a moment: while its title changes it can't be found.
-    async fn read_front(&self, a: &a11y::Desktop) -> (Vec<Value>, Option<a11y::Window>) {
+    async fn read_front(&self, a: &a11y::Desktop) -> Seen {
         let end = Instant::now() + Duration::from_millis(300);
         loop {
-            let w = self.others().await;
-            let seen = a.look(&w, None).await.ok();
-            let pid = w.iter().find(|w| w["focused"] == true).and_then(|w| w["pid"].as_u64()).unwrap_or(0);
-            if seen.as_ref().is_some_and(|l| l.flat.len() > 1) {
-                self.legible.lock().unwrap().insert(pid);
-                return (w, seen);
-            }
-            if Instant::now() > end || !self.legible.lock().unwrap().contains(&pid) {
-                return (w, seen);
+            let windows = self.others().await;
+            crate::mark("windows");
+            let look = a.see(&windows, None).await.ok();
+            crate::mark("tree");
+            let pid = front(&windows).and_then(|w| w["pid"].as_u64()).unwrap_or(0);
+            let told = look.as_ref().is_some_and(|l| l.window.flat.len() > 1);
+            if told || Instant::now() > end || !self.legible.lock().unwrap().contains(&pid) {
+                if told {
+                    self.legible.lock().unwrap().insert(pid);
+                }
+                match &look {
+                    Some(l) => a.keep(l),
+                    None => a.lose(),
+                }
+                return Seen { windows, look, drawn: None };
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
@@ -2067,7 +2296,7 @@ impl App {
                 // What was just clicked may still be about to give the keyboard to a field.
                 let end = Instant::now() + Duration::from_millis(400);
                 loop {
-                    let seen = self.read_front(a).await.1.is_some();
+                    let seen = self.read_front(a).await.look.is_some();
                     if let Some(n) = a.focused_field() {
                         break Some(n);
                     }
@@ -2463,13 +2692,19 @@ impl App {
 
     /// The other windows, and the tabs of the user's browser, which nothing else tells of while another window covers them.
     pub async fn also_open(&self) -> String {
-        let all = self.windows().await;
+        match self.at_hand(|w| w.open.clone()).await.flatten() {
+            Some(t) => t,
+            None => self.open_beside(&self.windows().await).await,
+        }
+    }
+
+    async fn open_beside(&self, all: &[Value]) -> String {
         let mut out = vec![];
         for w in all.iter().filter(|w| w["focused"] != true && w["w"] != 0 && !s(w, "title").is_empty()).take(12) {
             let hidden = if w["minimized"] == true { ", minimized" } else { "" };
             out.push(format!("{} \"{}\"{hidden}", s(w, "app"), clip(s(w, "title"), 60)));
         }
-        let tabs = tokio::time::timeout(Duration::from_millis(900), self.their_tabs(&all)).await.unwrap_or_default();
+        let tabs = tokio::time::timeout(Duration::from_millis(900), self.their_tabs(all)).await.unwrap_or_default();
         let mut t = if out.is_empty() { String::new() } else { format!("\n(Also open, behind this: {}. open('its title') brings one to the front.)", out.join("; ")) };
         if !tabs.is_empty() {
             t += &format!("\n(Tabs in their browser: {}. tab('words of its title') goes to one, from any window.)", tabs.iter().take(20).map(|t| format!("\"{}\"", clip(t, 40))).collect::<Vec<_>>().join(", "));
@@ -2509,7 +2744,7 @@ impl App {
     }
 
     /// `seen`: what the window in use says, if it has just been read.
-    async fn describe(&self, who: &str, full: bool, max: usize, which: Option<&str>, seen: Option<(Vec<Value>, Option<a11y::Window>)>) -> Result<String> {
+    async fn describe(&self, who: &str, full: bool, max: usize, which: Option<&str>, seen: Option<Seen>) -> Result<String> {
         if let Some(w) = which {
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let l = a.look(&self.windows().await, Some(w)).await?;
@@ -2523,14 +2758,17 @@ impl App {
             self.pictorial.store(false, Ordering::Relaxed);
         }
         let said = self.browser_ready().map(|b| if aside { b.saying() } else { b.said() }).unwrap_or_default();
-        let desk = seen.is_some() || self.here().await == Place::Desk;
-        if desk {
+        // Programs wait for words to come up, and what was read ahead would never tell them.
+        let seen = if seen.is_none() && !matches!(who, "program" | "ctl") { self.seen_ahead().await } else { seen };
+        if seen.is_some() || self.here().await == Place::Desk {
             let a = self.a11y.as_ref().unwrap();
-            let (w, seen) = match seen {
+            let Seen { windows: w, look, drawn } = match seen {
                 Some(s) => s,
                 None => self.read_front(a).await,
             };
-            if let Some(l) = seen {
+            if let Some(look) = look {
+                let drawn = drawn.unwrap_or_else(|| self.undescribed(&look));
+                let l = look.window;
                 *self.names.lock().unwrap() = a.names();
                 if let Some(b) = self.browser_ready() {
                     b.named().await;
@@ -2561,7 +2799,7 @@ impl App {
                         head += " [still loading]";
                     }
                     let mut lines = if who == "program" { l.flat } else { l.text };
-                    if let Some(([x, y, w, h], share)) = self.undescribed(a) {
+                    if let Some(([x, y, w, h], share)) = drawn {
                         if share > 0.1 {
                             lines.push(format!("(something is drawn at [{x:.0},{y:.0},{w:.0},{h:.0}] of which nothing can be read: see the picture)"));
                         }
@@ -2674,29 +2912,33 @@ impl App {
 
     /// The screen as it is once what was done has come to rest, and a picture of it if one is wanted (Some; of an area, if given).
     pub async fn outcome(&self, who: &str, max: usize, shot: Option<Option<[i32; 4]>>) -> (Result<String>, Option<Result<(String, Vec<u8>)>>) {
-        self.back_to_work().await;
+        // Read since the last thing that was done, so the work is still where it was.
+        let ahead = self.at_hand(|w| self.at_work(&w.seen.windows)).await == Some(true);
+        if !ahead {
+            self.back_to_work().await;
+        }
         // Nobody looks at it again after this, so it isn't followed any longer. Without an action since, it only is while it is being read.
         let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
-        let (Some(v), Some(a), Place::Desk) = (view, &self.a11y, self.here().await) else {
+        let (Some(v), Some(a), true) = (view, &self.a11y, ahead || self.here().await == Place::Desk) else {
             self.settle().await;
             let seen = self.look(who, false, max).await;
             return (seen, match shot { Some(area) => { self.still().await; Some(self.screenshot(area).await) } None => None });
         };
         let end = Instant::now() + Duration::from_millis(900);
-        let mut most = 500;
+        let mut most = 700;
         loop {
             let t = Instant::now();
             let calm = v.calm(self.over(), Duration::from_millis(most)).await;
             let began = Instant::now();
+            crate::mark("calm");
             let m = v.now();
-            let picture = async {
-                let area = shot?;
-                if !calm {
-                    self.still().await;
+            let words = async {
+                match self.seen_ahead().await {
+                    Some(s) => s,
+                    None => self.read_front(a).await,
                 }
-                Some(self.screenshot(area).await)
             };
-            let (seen, picture) = tokio::join!(self.read_front(a), picture);
+            let (seen, picture) = tokio::join!(words, async { Some(self.screenshot(shot?).await) });
             crate::debug(&format!("outcome: rest {} ms ({calm}, {:.4} different, moved {} ms ago, done {} ms ago), look {} ms", (began - t).as_millis(), m.far, (began - m.since).as_millis(), (began - self.over()).as_millis(), began.elapsed().as_millis()));
             // It moved on while it was being read: what was read may be half of the one and half of the other.
             if calm && v.now().faint > began && Instant::now() < end {
@@ -2704,7 +2946,7 @@ impl App {
             }
             let told = self.describe(who, false, max, None, Some(seen)).await;
             // Seen to change and still changing, and not a word of it: an app's text comes a little after its picture.
-            if !calm && most == 500 && m.far > crate::change::NEW && told.as_ref().is_ok_and(|l| l.ends_with("\nnothing changed")) {
+            if !calm && most == 700 && m.far > crate::change::NEW && told.as_ref().is_ok_and(|l| l.ends_with("\nnothing changed")) {
                 most = 150;
                 continue;
             }
@@ -2727,8 +2969,8 @@ impl App {
     /// Lets the page finish reacting before it is described.
     pub async fn settle(&self) {
         if *self.place.lock().unwrap() == Place::Desk {
-            let view = self.view.lock().unwrap().take();
-            if let Some(v) = view.filter(|v| v.lives()) {
+            let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
+            if let Some(v) = view {
                 v.calm(self.over(), Duration::from_millis(500)).await;
                 return;
             }
@@ -2782,6 +3024,7 @@ impl App {
             let Some(b) = self.browser_ready() else { return std::future::pending().await };
             Self::at_rest(&b, quiet).await
         };
+        *self.due.lock().unwrap() = Some(Instant::now() + max);
         let _ = tokio::time::timeout(max, rest).await;
     }
 
@@ -2809,27 +3052,10 @@ impl App {
         pictures.await;
         let Some(d) = &self.desk else { return };
         let Ok(f) = d.frames().await else { return };
-        // Frames only come when something changes. What never rests, like a video, is taken as it is; something small that
-        // keeps moving, like our own icon at work, doesn't count.
-        let mut px = vec![];
-        let mut sample = || {
-            let (w, _, _) = f.latest(&mut px);
-            px.chunks_exact(w.max(1) * 4).step_by(8).flat_map(|r| r.as_chunks::<4>().0.iter().step_by(8).map(|p| p[1])).collect::<Vec<u8>>()
-        };
-        let moved = |a: &[u8], b: &[u8]| a.len() != b.len() || a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 12).count() * 100 > a.len();
-        let (end, mut seq) = (Instant::now() + Duration::from_millis(700), f.seq.clone());
-        seq.mark_unchanged();
-        let (mut was, mut since) = (sample(), Instant::now());
-        while Instant::now() < end
-            && let Some(left) = Duration::from_millis(110).checked_sub(since.elapsed())
-        {
-            if !matches!(tokio::time::timeout(left, seq.changed()).await, Ok(Ok(()))) {
-                return;
-            }
-            let now = sample();
-            if moved(&was, &now) {
-                (was, since) = (now, Instant::now());
-            }
+        // What never rests, like a video, is taken as it is.
+        let end = Instant::now() + Duration::from_millis(700);
+        while let Some(left) = Duration::from_millis(110).checked_sub(self.rested(&f)).filter(|_| Instant::now() < end) {
+            tokio::time::sleep(left.max(Duration::from_millis(5))).await;
         }
     }
 
@@ -3029,7 +3255,19 @@ impl App {
     }
 
     pub async fn screenshot(&self, area: Option<[i32; 4]>) -> Result<(String, Vec<u8>)> {
-        self.grab(area, self.wide(), self.kind()).await
+        let Some(f) = (if area.is_none() { self.frames().await.ok() } else { None }) else { return self.grab(area, self.wide(), self.kind()).await };
+        // One that is being made just now of the same screen will do as well.
+        if self.ready.drawn.lock().unwrap().as_ref().is_some_and(|t| self.same(t, FRESH)) {
+            drop(self.ready.drawing.lock().await);
+        }
+        let have = self.ready.large.lock().unwrap().clone().filter(|s| self.same(&s.then, FRESH));
+        let s = match have {
+            Some(s) => s,
+            None => self.shoot(f, self.wide(), self.kind()).await?,
+        };
+        crate::mark("encoded");
+        self.given(&s.view);
+        Ok((s.view.told(), s.picture.to_vec()))
     }
 
     /// As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
@@ -3041,29 +3279,35 @@ impl App {
     /// at once far more often than with the text alone, and it is soon sent.
     pub async fn sketch(&self) -> Result<(String, Vec<u8>)> {
         let Ok(f) = self.frames().await else { return self.grab(None, self.wide() / 2.0, Kind::Webp).await };
-        let (v, p) = self.small(f).await?;
-        self.given(&v);
+        let s = self.small(f).await?;
+        let (v, p) = (&s.view, &s.picture);
+        self.given(v);
+        crate::mark("sketch");
         Ok((v.told(), p.to_vec()))
     }
 
     /// The small picture of the screen as it is this moment: the one that is ready, unless anything but our own icon has changed since it was made.
-    async fn small(&self, f: Arc<Frames>) -> Result<(View, Arc<Vec<u8>>)> {
+    async fn small(&self, f: Arc<Frames>) -> Result<Arc<Shot>> {
         let mut small = self.small.lock().await;
-        let (at, v) = (Instant::now(), self.view(f, None, self.wide() / 2.0).await?);
-        let k = v.w as f64 / self.desk.as_ref().map_or(1.0, |d| d.size().0 as f64);
-        let bead: Vec<_> = self.bead.lock().unwrap().iter().map(|r| [(r[0] * k) as usize, (r[1] * k) as usize, ((r[0] + r[2]) * k).ceil() as usize, ((r[1] + r[3]) * k).ceil() as usize]).collect();
-        if let Some(p) = small.ready(&v.rgb, v.w, &bead) {
-            return Ok((v, p));
+        let have = self.ready.small.lock().unwrap().clone();
+        if let Some(s) = have.filter(|s| self.same(&s.then, FRESH)) {
+            return Ok(s);
         }
-        let (v, p) = tokio::task::spawn_blocking(move || Kind::Webp.encode(&v.rgb, v.w as u32, v.h as u32).map(|p| (v, Arc::new(p)))).await??;
-        small.put(v.rgb.clone(), v.w, at, p.clone());
-        Ok((v, p))
+        let mut then = self.then(Default::default());
+        let mut v = self.view(f, None, self.wide() / 2.0).await?;
+        then.tiles = v.tiles.clone();
+        let (rgb, w, h) = (std::mem::take(&mut v.rgb), v.w, v.h);
+        let (rgb, p) = tokio::task::spawn_blocking(move || Kind::Webp.encode(&rgb, w as u32, h as u32).map(|p| (rgb, Arc::new(p)))).await??;
+        small.put(rgb, then.at, p.clone());
+        let s = Arc::new(Shot { then, view: v, picture: p });
+        *self.ready.small.lock().unwrap() = Some(s.clone());
+        Ok(s)
     }
 
     /// What the screen showed over the last seconds, as far as it was looked at: up to three small pictures, and the one of now.
     pub async fn past(&self, secs: f64) -> Result<(String, Vec<u8>)> {
         let from = Instant::now().checked_sub(Duration::from_secs_f64(secs.clamp(0.5, 60.0))).ok_or_else(|| anyhow!("no pictures of that time"))?;
-        let (_, now) = self.small(self.frames().await?).await?;
+        let now = self.small(self.frames().await?).await?.picture.clone();
         let before = self.small.lock().await.since(from, 3);
         let when: Vec<String> = before.iter().map(|b| format!("{:.1} s ago", b.0.elapsed().as_secs_f64())).chain(["now".into()]).collect();
         let kind = self.kind();
@@ -3102,7 +3346,7 @@ impl App {
             let (aw, ah) = ((aw.max(1) as usize).min(w - x), (ah.max(1) as usize).min(h - y));
             let step = (aw as f64 / widest).max(1.0);
             let (ow, oh) = ((aw as f64 / step) as usize, (ah as f64 / step) as usize);
-            View { rgb: picture::shrink(&px, w, [x, y, aw, ah], step, [ow, oh]), w: ow, h: oh, area: [x, y, aw, ah], step, dense, glance: area.is_none().then(|| Glance::of(&px, w, dense)) }
+            View { rgb: picture::shrink(&px, w, [x, y, aw, ah], step, [ow, oh]), w: ow, h: oh, area: [x, y, aw, ah], step, dense, glance: area.is_none().then(|| Glance::of(&px, w, dense)), tiles: Arc::new(if area.is_none() { Tiles::of(&px, w) } else { Tiles::default() }) }
         })
         .await?)
     }
@@ -3118,11 +3362,14 @@ impl App {
     async fn grab(&self, area: Option<[i32; 4]>, widest: f64, kind: Kind) -> Result<(String, Vec<u8>)> {
         if let Ok(f) = self.frames().await {
             let v = self.view(f, area, widest).await?;
+            crate::mark("frame");
             if widest < f64::MAX {
                 self.given(&v);
             }
             let told = v.told();
-            return Ok((told, tokio::task::spawn_blocking(move || kind.encode(&v.rgb, v.w as u32, v.h as u32)).await??));
+            let p = tokio::task::spawn_blocking(move || kind.encode(&v.rgb, v.w as u32, v.h as u32)).await??;
+            crate::mark("encoded");
+            return Ok((told, p));
         }
         let b = self.browser().await?;
         Ok(("the browser page".into(), b.screenshot().await?))

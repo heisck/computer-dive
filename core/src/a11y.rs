@@ -130,6 +130,25 @@ impl Node {
     }
 }
 
+/// A window as it was read, with all that is needed to find its controls again.
+#[derive(Clone)]
+pub struct Look {
+    pub window: Window,
+    nodes: Vec<Node>,
+    words: Vec<Node>,
+    gaps: Vec<[f64; 4]>,
+    stood: (Option<Value>, Option<[f64; 4]>),
+}
+
+impl Look {
+    /// What shows of the page in it, or of the window; and where everything is that is told of it.
+    pub fn told(&self) -> (Option<[f64; 4]>, Vec<[f64; 4]>) {
+        let side = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0);
+        let view = self.stood.1.or_else(|| self.stood.0.as_ref().map(|w| ["x", "y", "w", "h"].map(|k| side(w, k))));
+        (view, self.nodes.iter().chain(&self.words).filter_map(|n| n.area).chain(self.gaps.iter().copied()).collect())
+    }
+}
+
 /// The page a browser shows, or an app built like one.
 #[derive(Clone, Debug, Default)]
 pub struct Page {
@@ -190,6 +209,7 @@ pub struct Desktop {
     stood: Mutex<(Option<Value>, Option<[f64; 4]>)>,
 }
 
+#[derive(Clone)]
 pub struct Window {
     pub app: String,
     pub title: String,
@@ -720,15 +740,35 @@ impl Desktop {
         self.call::<_, (i32, i32, i32, i32)>(&at, "org.a11y.atspi.Component", "GetExtents", &(1u32,)).await.ok()
     }
 
-    /// The window in use as text, or the one called `which`.
+    /// The window in use as text, or the one called `which`. Its controls are the ones that are meant from here on.
     pub async fn look(&self, windows: &[Value], which: Option<&str>) -> Result<Window> {
-        let active = self.the(windows, which).await;
-        if active.is_err() {
-            // Or a name would still find a control in the window that was there before.
-            self.last.lock().unwrap().clear();
-            self.words.lock().unwrap().clear();
+        let r = self.see(windows, which).await;
+        match &r {
+            Ok(l) => self.keep(l),
+            Err(_) => self.lose(),
         }
-        let (app, frame, app_name, title) = active?;
+        r.map(|l| l.window)
+    }
+
+    /// No window is meant any longer, or a name would still find a control in the one that was there before.
+    pub fn lose(&self) {
+        self.last.lock().unwrap().clear();
+        self.words.lock().unwrap().clear();
+    }
+
+    /// Makes what was seen the window that is meant.
+    pub fn keep(&self, l: &Look) {
+        self.page.lock().unwrap().clone_from(&l.window.page);
+        self.stood.lock().unwrap().clone_from(&l.stood);
+        self.last.lock().unwrap().clone_from(&l.nodes);
+        self.words.lock().unwrap().clone_from(&l.words);
+        self.gaps.lock().unwrap().clone_from(&l.gaps);
+        self.text.lock().unwrap().clone_from(&l.window.text);
+    }
+
+    /// The same without making it the one that is meant.
+    pub async fn see(&self, windows: &[Value], which: Option<&str>) -> Result<Look> {
+        let (app, frame, app_name, title) = self.the(windows, which).await?;
         let mut items = self.items(&app, &frame).await;
         if !paged(&items) && self.rouse(&app, &frame).await {
             let end = Instant::now() + Duration::from_millis(1200);
@@ -1144,15 +1184,10 @@ impl Desktop {
         if !rim.is_empty() {
             text.push(format!("(the browser's own: {})", clip(&rim.join(" | "), 200)));
         }
-        self.page.lock().unwrap().clone_from(&page_now);
-        *self.stood.lock().unwrap() = (mine.cloned(), view);
         // The window goes by the page in it, with the browser's name after it.
         let title = page_now.tabs.get(page_now.tab).map(|t| t.1.clone()).filter(|t| !t.is_empty()).unwrap_or(title);
-        *self.last.lock().unwrap() = nodes;
-        *self.words.lock().unwrap() = words;
-        *self.gaps.lock().unwrap() = sheet;
-        self.text.lock().unwrap().clone_from(&text);
-        Ok(Window { app: app_name, title, text, flat, mute, pictorial: drawn * 5 > room, page: page_now })
+        let window = Window { app: app_name, title, text, flat, mute, pictorial: drawn * 5 > room, page: page_now };
+        Ok(Look { window, nodes, words, gaps: sheet, stood: (mine.cloned(), view) })
     }
 
     /// Finds a control by `d12` or by name in the last description.
@@ -1259,15 +1294,6 @@ impl Desktop {
         let least = if count.contains(&words.len()) { words.len() } else { 1 };
         let found = l.iter().zip(count).filter(|(_, n)| *n >= least).map(|(t, _)| t);
         found.take(120).map(String::as_str).collect::<Vec<_>>().join("\n")
-    }
-
-    /// What shows of the page in the window last looked at, or of the window; and where everything is that was told of it.
-    pub fn told(&self) -> (Option<[f64; 4]>, Vec<[f64; 4]>) {
-        let (window, view) = self.stood.lock().unwrap().clone();
-        let side = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0);
-        let view = view.or_else(|| window.map(|w| ["x", "y", "w", "h"].map(|k| side(&w, k))));
-        let of = |all: &Mutex<Vec<Node>>| all.lock().unwrap().iter().filter_map(|n| n.area).collect::<Vec<_>>();
-        (view, [of(&self.last), of(&self.words), self.gaps.lock().unwrap().clone()].concat())
     }
 
     /// The keyboard is in a field that doesn't say what is in it, as in editors that draw their text themselves.
