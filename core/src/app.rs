@@ -93,6 +93,8 @@ pub struct App {
     pub pictorial: AtomicBool,
     /// Processes whose windows could be read as text.
     legible: Mutex<HashSet<u64>>,
+    /// Programs that had nothing to read for as long as one is waited for, so it isn't waited for again.
+    textless: Mutex<HashSet<u64>>,
     /// The model takes large pictures as they are.
     pub sharp: AtomicBool,
     /// What the last script returned, whole, for `paste`.
@@ -445,6 +447,7 @@ impl App {
             sharp: Default::default(),
             pictorial: Default::default(),
             legible: Default::default(),
+            textless: Default::default(),
             acted: Default::default(),
             ended: Default::default(),
             pictured: Default::default(),
@@ -1611,12 +1614,13 @@ impl App {
         }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
             // The app that is for this kind of file, which may already be open.
+            let before = self.windows().await;
             let o = tokio::process::Command::new("xdg-open").arg(f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await?;
             if !o.success() {
                 bail!("no app here opens {}", f.display());
             }
             self.set_place(Place::Desk);
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            self.came_up(&before, f).await;
             return Ok(format!("opened {}", f.display()));
         }
         let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site or open window called \"{t}\"; give the full address, or a file's whole path"))?;
@@ -1689,16 +1693,52 @@ impl App {
                 let _ = self.raise(w).await;
             }
         };
-        // Until it has something to show, so that the next step doesn't come too early.
-        let end = Instant::now() + Duration::from_millis(if shown { 400 } else { 2500 });
-        while let Some(a) = &self.a11y
-            && Instant::now() < end
-            && !a.look(&self.others().await, None).await.is_ok_and(|w| !w.text.is_empty())
-        {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
+        self.readable(shown).await;
         let called = if its.is_empty() || its == name { String::new() } else { format!(", as \"{its}\"") };
         Ok(format!("{name} is in front{called}"))
+    }
+
+    /// Until the window in front has something to show, so that the next step doesn't come too early. `open`: it was there already.
+    async fn readable(&self, open: bool) {
+        let Some(a) = &self.a11y else { return };
+        let pid = front(&self.windows().await).and_then(|w| w["pid"].as_u64()).unwrap_or(0);
+        let never = self.textless.lock().unwrap().contains(&pid) && !self.legible.lock().unwrap().contains(&pid);
+        let end = Instant::now() + Duration::from_millis(match open { false => 2500, true if never => 0, true => 400 });
+        while Instant::now() < end {
+            if a.look(&self.others().await, None).await.is_ok_and(|w| !w.text.is_empty()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        if pid != 0 {
+            self.textless.lock().unwrap().insert(pid);
+        }
+    }
+
+    /// After a file was handed to its app: until a window that shows it, or another one, is in front, and it can be used.
+    async fn came_up(&self, before: &[Value], file: &std::path::Path) {
+        let (whole, name) = (file.to_string_lossy(), file.file_name().unwrap_or_default().to_string_lossy());
+        let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
+        let was = front(before).map(id);
+        // Where it goes into a window that stays in front without saying so, or nothing tells of windows, this is all there is to go by.
+        let end = Instant::now() + Duration::from_millis(if before.is_empty() { 600 } else { 3000 });
+        let mut raised = 0;
+        while Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let all = self.windows().await;
+            if let Some(f) = front(&all)
+                && (matching::holds_file(s(f, "title"), &name) || matching::holds_file(s(f, "title"), &whole) || was != Some(id(f)))
+            {
+                return self.readable(before.iter().any(|w| id(w) == id(f))).await;
+            }
+            // GNOME may open the window behind the current one; bring it forward.
+            if let Some(w) = all.iter().filter(|w| w["w"] != 0).map(id).find(|i| !before.iter().any(|w| id(w) == *i))
+                && raised != w
+            {
+                raised = w;
+                let _ = self.raise(w).await;
+            }
+        }
     }
 
     /// Brings the browser out from behind another app's window, so that what was opened there is what is seen and used.
