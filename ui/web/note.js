@@ -4,7 +4,7 @@
 // Light Markdown only: **bold**, `code`, line breaks, short lists.
 // The words are laid out once, when they come; writing them only uncovers them, so a frame costs next to nothing.
 (() => {
-  const { glide } = window.Motion, { font } = window.dive;
+  const { glide } = window.Motion;
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   const PAD_X = 16, PAD_Y = 11, SPEED = 60, WITHIN = 0.35; // characters per second at least; seconds behind the model at most
   const PLAIN = 17, LARGEST = 160; // the usual letter size (core/src/place.rs counts with the same), and the largest
@@ -271,7 +271,7 @@
     look(m) {
       this.el.style.setProperty('--size', `${Math.max(12, Math.min(LARGEST, Number(m.size) || PLAIN))}px`);
       if (typeof m.color === 'string' && CSS.supports('color', m.color)) { this.color = m.color; this.el.classList.add('coloured'); this.paint(); }
-      if (m.font) this.body.style.fontFamily = font(m.font);
+      if (m.font) window.dive.face(this.body, m.font);
       this.tone = m.tone === 'warn' || m.tone === 'ask' ? m.tone : 'done';
       this.el.dataset.tone = this.tone;
     }
@@ -308,7 +308,14 @@
       const stands = this.open && !this.leaves;
       if (stands && this.final && text.trim() === this.text.trim() && (looks(m) || !m.at)) { if (m.n) this.n = m.n; return this.restyle(m); }
       if (!stands || this.final) this.begin({ ...again, ...m });
-      else { if (m.tone) this.look(m); this.move(m); this.layout(0); }
+      else {
+        const size = this.el.style.getPropertyValue('--size');
+        if (m.tone) this.look(m);
+        this.move(m);
+        // A look that came after the words: larger letters don't stay squeezed into the column chosen for small ones.
+        if (this.shown && this.el.style.getPropertyValue('--size') !== size) this.widen(Math.max(this.wide, Math.min(m.at?.[2] ?? 440 * bigger(m.size), this.stage.screen()[0] - 32)));
+        this.layout(0);
+      }
       this.text = text;
       this.final = true;
       // All of it is known before any of it is seen: its lines can be made about equally long, with no word left alone.
@@ -328,17 +335,21 @@
         if (m.at) this.move(m, true);
         else {
           if (m.bare !== undefined) this.ground({ bare: m.bare, plain: m.plain ?? (this.el.classList.contains('plain') && !this.el.classList.contains('outlined')), dark: m.dark ?? this.dark });
-          // Bigger words get a wider column, and move left and up only as far as they must.
-          const width = m.size ? Math.min(440 * bigger(size), W - 32) : this.wide;
-          this.body.style.maxWidth = `${width - 2 * PAD_X}px`;
-          this.x = this.px = Math.max(16, Math.min(this.x, W - 16 - this.body.offsetWidth - 2 * PAD_X));
-          this.y = this.py = Math.max(16, Math.min(this.y, this.stage.screen()[1] - 24 - this.lines.offsetHeight - 2 * PAD_Y));
-          this.widest(width);
+          this.widen(m.size ? Math.min(440 * bigger(size), W - 32) : this.wide);
           this.layout(0);
         }
         this.wake();
         this.changing = setTimeout(() => { this.el.classList.remove('marked'); this.finish(); }, 260);
       }, 280);
+    }
+
+    /** Bigger words get a wider column, and move left and up only as far as they must. */
+    widen(width) {
+      const [W, H] = this.stage.screen();
+      this.body.style.maxWidth = `${width - 2 * PAD_X}px`;
+      this.x = this.px = Math.max(16, Math.min(this.x, W - 16 - this.body.offsetWidth - 2 * PAD_X));
+      this.y = this.py = Math.max(16, Math.min(this.y, H - 24 - this.lines.offsetHeight - 2 * PAD_Y));
+      this.widest(width);
     }
 
     update() {

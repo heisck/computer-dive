@@ -2956,6 +2956,20 @@ impl App {
         if let Some(px) = place::size(&sh["size"]) {
             sh["size"] = px.into();
         }
+        // Text may be placed as words are: `at` a point, a part of the screen, a control; [x,y,w,h] also says how wide.
+        if sh["k"] == "text" && sh["x"].is_null() && !sh["at"].is_null() {
+            let (x, y) = match self.wish(&sh["at"]).await {
+                Some(place::Wish::At(x, y) | place::Wish::Near(x, y)) => (x, y),
+                Some(place::Wish::Beside([x, y, w, _])) => (x + w + 10.0, y),
+                Some(place::Wish::Within([x, y, w, _])) => {
+                    sh["w"] = w.into();
+                    (x, y)
+                }
+                Some(place::Wish::Side { x, y, screen }) => (16.0 + x * (screen.0 - 32.0), 16.0 + y * (screen.1 - 90.0)),
+                None => bail!("there is no {} on the screen to write by", sh["at"]),
+            };
+            (sh["x"], sh["y"]) = (x.into(), y.into());
+        }
         if sh["k"] == "grid" {
             let (rows, cols) = (num(&sh, "rows").unwrap_or(3.0).clamp(1.0, 40.0), num(&sh, "cols").unwrap_or(3.0).clamp(1.0, 40.0));
             let (sw, sh_) = self.desk.as_ref().map_or((1280.0, 800.0), |d| (d.size().0 as f64, d.size().1 as f64));

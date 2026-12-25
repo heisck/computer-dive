@@ -277,6 +277,34 @@ await test('answer: the next one waits until this one is read, whole or in piece
   await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
 });
+await test('overlay: text in a font asked for is set in type, as wide as asked or with the room it needs, and `none` fills nothing', async () => {
+  const long = 'A long note in large red letters that needs some room to be read well';
+  await send(overlay, { t: 'draw', id: 'w', shapes: [
+    { k: 'text', text: long, x: 1100, y: 100, size: 44, w: 700, color: 'red', font: 'serif' },
+    { k: 'text', text: long, x: 1150, y: 400, size: 44, font: 'Handy Name' },
+    { k: 'text', text: 'Bare', x: 100, y: 600, font: 'mono', fill: 'none' },
+  ] });
+  await overlay.waitForTimeout(400);
+  const boxes = await overlay.locator('.typed').evaluateAll((all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.right]; }));
+  assert.equal(boxes.length, 3, 'not all set in type');
+  assert.equal(await overlay.locator('.callout').count(), 0);
+  const wide = await overlay.evaluate(() => innerWidth);
+  assert.ok(boxes[0][2] > 600 && boxes[1][2] > 380 && boxes.every((b) => b[3] <= wide - 15), JSON.stringify(boxes));
+  assert.equal(boxes[2][0], 100);
+  await send(overlay, { t: 'erase', id: 'w' });
+  await overlay.waitForTimeout(300);
+});
+await test('answer: a look that comes after the words widens the column for larger letters', async () => {
+  const text = 'These words were already being written before their look was known to anyone at all';
+  await send(answer, { t: 'say_delta', text, start: true, n: 51, at: [100, 300, 400] });
+  await answer.waitForTimeout(900);
+  await send(answer, { t: 'say', text, n: 51, tone: 'done', size: 44, color: 'red', at: [100, 300, 900] });
+  await answer.waitForTimeout(1500);
+  const box = await answer.locator('.note .text').boundingBox();
+  assert.ok(box && box.width > 600 && Math.abs(box.x - 116) < 2, JSON.stringify(box));
+  await send(answer, { t: 'erase' });
+  await answer.waitForTimeout(400);
+});
 await test('answer: how long a text takes to read follows from all of it, as the core counts', async () => {
   const texts = ['Done.', 'word '.repeat(40), 'word '.repeat(200), 'Run `cargo build --release` in /home/me/project/core\nthen 4111222233334444', 'See [the page](https://a.org/very/long/address?x=1) **now**', '图书馆九点开门'];
   assert.deepEqual(await answer.evaluate((all) => all.map((t) => /** @type {any} */ (window).Note.reading(t)), texts), [2000, 13200, 61200, 5925, 2400, 2250]);

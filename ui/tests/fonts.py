@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Every font the model is told of (core/src/prompt.rs) is the one drawn, by draw() and by say(), checked on the pixels of the real host:
+
+  scripts/headless.sh python3 ui/tests/fonts.py
+"""
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from desktop import Desktop  # noqa: E402
+from fake_core import FakeCore  # noqa: E402
+
+SAMPLE = "Grumpy wizards 0123"
+NONE = "no font of this name"  # falls back to our own, Adwaita Sans
+OURS = {"Adwaita Sans", "Noto Sans"}  # our own look is one of these, by what the system calls its own
+
+
+def families():
+    out = subprocess.run(["fc-list", ":lang=en", "family"], capture_output=True, text=True, check=True).stdout
+    names = {line.split(",")[0].strip() for line in out.splitlines()}
+    return sorted(n for n in names if n and not n.startswith((".", "Noto Sans ", "Noto Serif ")))[:60]
+
+
+def main():
+    time.sleep(2.0)
+    d = Desktop()
+    d.hide_overview()
+    app = subprocess.Popen([sys.executable, os.path.join(HERE, "backdrop.py"), "--light"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    core, host = FakeCore(), None
+    try:
+        d.pump(2.0)
+        host = core.start_host("--exit-with-core")
+        assert core.connected.wait(15), "the host never connected"
+        d.pump(1.5)
+        names = families() + ["serif", "mono", "hand", "round"]
+        cells = [(40 + 440 * (i % 3), 120 + 40 * (i // 3), 420, 38) for i in range(len(names))]
+
+        def crop(box):
+            x, y, w, h = box
+            return [d.pixel(i, j) for j in range(y, y + h) for i in range(x, x + w)]
+
+        def inked(a, b):
+            return sum(max(abs(i - j) for i, j in zip(p, q)) > 90 for p, q in zip(a, b))
+
+        def drawn(font_of):
+            core.send("erase")
+            d.pump(0.6)
+            blank = [crop(c) for c in cells]
+            core.send("draw", id="f", shapes=[{"k": "text", "text": SAMPLE, "font": font_of(n), "size": 24, "color": "black", "x": c[0], "y": c[1]} for n, c in zip(names, cells)])
+            d.pump(3.0)
+            return blank, [crop(c) for c in cells]
+
+        blank, ours = drawn(lambda _: NONE)
+        assert all(inked(a, b) > 200 for a, b in zip(blank, ours)), "not all of the sample was drawn"
+        _, asked = drawn(lambda n: n)
+        d.shot(os.path.join(HERE, "shots", "fonts-draw.png"))
+        same = [n for n, a, b in zip(names, ours, asked) if n not in OURS and inked(a, b) < 40]
+        assert not same, f"draw() wrote these in our own font instead: {same}"
+        core.send("erase")
+
+        def said(font, n):
+            core.drain()
+            core.send("say", text=SAMPLE, tone="done", font=font, at=[300, 300, 500], plain=True, dark=False, now=True, n=n)
+            core.expect("note", 6)
+            d.pump(0.5)
+            got = crop((300, 300, 420, 50))
+            core.send("erase")
+            d.pump(0.5)
+            return got
+
+        ours = said(NONE, 1)
+        same = [n for i, n in enumerate(names) if n not in OURS and inked(ours, said(n, i + 2)) < 40]
+        assert not same, f"say() wrote these in our own font instead: {same}"
+        assert inked(said("Adwaita Sans", 100), said("Noto Sans", 101)) > 200, "say() draws the two we may be written in alike"
+        print(f"{len(names)} fonts drawn as asked, by draw() and say()")
+    finally:
+        for p in (host, app):
+            if p:
+                p.terminate()
+        core.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -6,6 +6,8 @@
     purple: '#8250df', pink: '#e93d82', black: '#101114', white: '#ffffff', gray: '#7b808c', grey: '#7b808c' };
   const num = (v, fallback = 0) => (Number.isFinite(+v) ? +v : fallback);
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  /** Whether something is to be filled: 'none' and 'transparent' ask for the opposite. */
+  const filled = (/** @type {any} */ v) => !!v && !/^(none|transparent)$/i.test(v);
   const FRAME = 16;
 
   const color = (c, fallback = ACCENT) => {
@@ -128,7 +130,7 @@
     shape(s, halos, inks, layer, plan) {
       const c = color(s.color);
       const width = Math.min(40, Math.max(1, num(s.width, 4)));
-      const fill = s.fill ? (s.fill === true ? `color-mix(in srgb, ${c} 14%, transparent)` : color(s.fill, c)) : null;
+      const fill = filled(s.fill) ? (s.fill === true ? `color-mix(in srgb, ${c} 14%, transparent)` : color(s.fill, c)) : null;
       const opts = { c, width, fill };
       const x = num(s.x), y = num(s.y);
       const add = (d, extra) => this.stroke(d, { ...opts, ...extra }, halos, inks, plan);
@@ -171,13 +173,16 @@
 
     // Plain text is handwritten; text with `fill` is a callout card, set in type so longer notes stay readable, and so is text in a font asked for.
     text(s, c, width, halos, inks, layer, plan, appear) {
-      const x = num(s.x), y = num(s.y), size = Math.min(160, Math.max(11, num(s.size, s.fill ? 15 : 30)));
+      const fill = filled(s.fill), y = num(s.y), size = Math.min(160, Math.max(11, num(s.size, fill ? 15 : 30)));
       const string = String(s.text ?? '').slice(0, 600);
-      const room = Math.max(120, num(s.w) || innerWidth - x - 16);
+      // As wide as asked; else what there is to the right of it, but never a narrow column for want of room there: then it begins further left.
+      const room = Math.min(innerWidth - 32, Math.max(120, num(s.w) || Math.max(innerWidth - num(s.x) - 16, 440)));
+      const left = (/** @type {number} */ wide) => Math.min(num(s.x), Math.max(16, innerWidth - 16 - wide));
       const scale = size / 19;
-      const written = s.fill || (s.font && !/^(hand|cursive)/i.test(s.font)) ? null : window.Hand.layout(string, room / scale);
+      const hand = !s.font || window.dive.font(s.font) === window.dive.font('hand');
+      const written = fill || !hand ? null : window.Hand.layout(string, room / scale);
       if (written) {
-        const weight = s.width ? width : Math.max(2, size / 11);
+        const x = left((written.width + 3) * scale), weight = s.width ? width : Math.max(2, size / 11);
         for (const stroke of written.strokes) {
           const tx = x + (stroke.x * scale), ty = y + stroke.y * scale;
           const value = `translate(${tx + 14 * scale * 0.12} ${ty}) scale(${scale}) skewX(-7)`;
@@ -186,21 +191,22 @@
         return;
       }
       const card = document.createElement('div');
-      card.className = s.fill ? 'callout' : 'typed';
+      card.className = fill ? 'callout' : 'typed';
       card.textContent = string;
       card.style.fontSize = `${size}px`;
-      card.style.maxWidth = `${s.fill && !num(s.w) ? Math.min(room, 320 + size * 4) : room}px`;
-      card.style.fontFamily = window.dive.font(s.font);
-      card.style.left = `${x}px`;
+      card.style.width = 'max-content';
+      card.style.maxWidth = `${fill && !num(s.w) ? Math.min(room, 320 + size * 4) : room}px`;
+      window.dive.face(card, s.font);
       card.style.top = `${y}px`;
       // A card stands on glass (lens.js). Its place is shifted with the whole layer, so it is asked where it is.
-      if (s.fill) {
+      if (fill) {
         card.dataset.glass = '';
         /** @type {any} */ (card).lensBox = () => { const r = card.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
       }
       if (s.color) { card.style.setProperty('--accent-ink', c); card.style.setProperty('--edge', halo(c)); }
-      if (s.color && s.fill) card.style.color = c;
+      if (s.color && fill) card.style.color = c;
       layer.append(card);
+      card.style.left = `${left(card.offsetWidth)}px`;
       appear(card, [{ clipPath: 'inset(0 100% 0 0)', opacity: 0 }, { clipPath: 'inset(0 0 0 0)', opacity: 1 }], 160);
     }
 

@@ -336,7 +336,7 @@ impl Letters {
     }
 
     fn width(&self, t: &str) -> f64 {
-        t.chars().map(|c| self.wide(c)).sum::<f64>() * if self.other { 1.1 } else { 1.0 }
+        t.chars().map(|c| self.wide(c)).sum::<f64>() * if self.other { 1.15 } else { 1.0 }
     }
 }
 

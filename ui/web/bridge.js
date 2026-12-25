@@ -5,7 +5,7 @@
   const tauri = window.__TAURI__;
   const sent = [];
   // The fonts a text can be asked for in: by one of these words, or by a font's own name; '' for the usual one.
-  const FONTS = { sans: '', serif: '"Noto Serif", Georgia, serif', mono: 'ui-monospace, "Adwaita Mono", monospace', hand: '"Z003", "Segoe Print", "Bradley Hand", cursive', round: 'ui-rounded, Nunito, "Varela Round", sans-serif' };
+  const FONTS = { sans: '', serif: '"Noto Serif", Georgia, serif', mono: 'ui-monospace, "Adwaita Mono", monospace', hand: '"Z003", "Segoe Print", "Bradley Hand", cursive', round: 'ui-rounded, Nunito, "Varela Round", Comfortaa, sans-serif' };
   const dive = (window.dive = {
     sent, // browser tests read what the page sent
     on(type, fn) { handlers[type] = fn; },
@@ -25,6 +25,12 @@
       if (typeof name !== 'string' || !name.trim()) return '';
       const known = name.trim().toLowerCase().replace(/^(sans)[- ]serif$/, '$1').replace(/^(mono)space$|^(hand)(writing|written)$|^cursive$/, (m, a, b) => a ?? b ?? 'hand');
       return FONTS[known] ?? `"${name.replace(/["\\\n]/g, '')}", var(--font)`;
+    },
+    // A family asked for by name may come in two kinds of file, one of which can't be drawn, and that one is what a weight between
+    // regular and bold, or a narrow family at the usual width, gets. So it is asked for at the plain weight, and as narrow as its name says.
+    face(/** @type {HTMLElement} */ el, /** @type {any} */ name) {
+      const family = dive.font(name), named = family.endsWith(', var(--font)');
+      Object.assign(el.style, { fontFamily: family, fontWeight: named ? '400' : '', fontStretch: named && /\b(narrow|condensed)\b/i.test(name) ? 'semi-condensed' : '' });
     },
   });
   tauri?.event.listen('dive', (event) => dive.recv(event.payload));
