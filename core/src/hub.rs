@@ -257,6 +257,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
     };
     if !flag("--no-ui") {
+        hub.app.watched.store(true, Ordering::Relaxed);
         part("/usr/bin/python3".into(), repo.join("ui/host/dive_ui.py"));
     }
     let (h, mut want) = (hub.clone(), hub.app.sounds.subscribe());

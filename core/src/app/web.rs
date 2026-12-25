@@ -309,6 +309,7 @@ impl App {
         if let (Some(b), Some(w)) = (a.place(tab).await, front(&self.windows().await)) {
             let n = |k: &str| w[k].as_f64().unwrap_or(0.0);
             self.cursor(n("x") + b[0] + (b[2] / 2.0).min(70.0), n("y") + b[1] + b[3] / 2.0, "click");
+            self.arrive().await;
         }
         a.show_tab(tab).await;
     }

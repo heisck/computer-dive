@@ -11,8 +11,8 @@
   const RING = 68;
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   // The streak: how long it takes to fade (ms), how often the way is looked at (ms), the speeds at which it begins and is at its
-  // strongest (pixels each ms), and how much of it shows then.
-  const FADES = 260, EVERY = 8, SLOW = 1.6, FAST = 5, MOST = 0.55;
+  // strongest, in pixels in the time of the flight, so that it goes by how far it flies however quickly; and how much of it shows then.
+  const FADES = 260, EVERY = 8, SLOW = 260, FAST = 1370, MOST = 0.55;
   const SOFT = 14; // its newest end is fainter for so many ms: the screen may show the cursor a frame ahead of it
   const side = () => 2 * Math.ceil(30 * Pointer.unit); // how large the cursor's sprite is, with room for it to turn and stretch
   const RIPPLES = [{ after: 0, lasts: 420, r: 21, wide: 2 }, { after: 70, lasts: 510, r: 30, wide: 1.25 }];
@@ -135,7 +135,7 @@
 
     /** Notes where it is, if it is fast enough to leave a streak there. */
     mark(now) {
-      const { x, y, flight, round } = this.courier, much = calm.matches ? 0 : Math.min(1, Math.max(0, (Math.hypot(flight.vx, flight.vy) - SLOW) / (FAST - SLOW))) * (1 - round);
+      const { x, y, flight, round } = this.courier, much = calm.matches ? 0 : Math.min(1, Math.max(0, (Math.hypot(flight.vx, flight.vy) * (flight.seg?.T ?? 0) - SLOW) / (FAST - SLOW))) * (1 - round);
       if (!much && !this.way.at(-1)?.[3]) return;
       const [a, b] = this.middle(1, 1), s = flight.seg, room = 60; // for its arc, and how wide it is
       const box = [Math.min(x, s?.x1 ?? x) - room, Math.min(y, s?.y1 ?? y) - room, Math.max(x, s?.x1 ?? x) + room, Math.max(y, s?.y1 ?? y) + room];

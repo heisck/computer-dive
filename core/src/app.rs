@@ -22,6 +22,31 @@ pub enum Place {
 /// The sounds the voice part can tell apart (`voice/dive_sounds.py`), and the word they are known by.
 /// Between two clicks that follow each other: a frame, so that a page can draw the one before the next.
 const PACE: Duration = Duration::from_millis(17);
+/// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
+const ARRIVE: Duration = Duration::from_millis(70 + 30);
+/// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
+const RUN: Duration = Duration::from_millis(300);
+
+/// Where the cursor was last sent, when, the how manyeth of a run that was, and when it gets there.
+#[derive(Default)]
+struct Cursor {
+    to: Option<(f64, f64)>,
+    left: Option<Instant>,
+    run: u32,
+    lands: Option<Instant>,
+}
+
+impl Cursor {
+    fn send(&mut self, x: f64, y: f64, now: Instant) {
+        // Where it is, or is on its way to, there is nothing more to see.
+        if self.to.is_some_and(|t| (t.0 - x).hypot(t.1 - y) < 24.0) {
+            return;
+        }
+        self.run = if self.left.is_some_and(|t| now - t < RUN) { self.run + 1 } else { 0 };
+        self.lands = (self.run < 3).then_some(now + ARRIVE);
+        (self.to, self.left) = (Some((x, y)), Some(now));
+    }
+}
 const SOUNDS: [(&str, &str); 4] = [("finger snap", "snap"), ("clap", "clap"), ("knock", "knock"), ("doorbell", "bell")];
 
 pub struct App {
@@ -71,6 +96,9 @@ pub struct App {
     careful: bool,
     /// Where the cursor last went: what the agent says belongs near it.
     spot: Arc<Mutex<Option<(f64, f64)>>>,
+    pointer: Mutex<Cursor>,
+    /// Our windows are shown: the cursor is there to be seen.
+    pub watched: AtomicBool,
     /// When we last did something.
     acted: Mutex<Option<Instant>>,
     /// The windows there were before the last action in an app.
@@ -456,6 +484,8 @@ impl App {
             careful,
             returned: Default::default(),
             spot: Default::default(),
+            pointer: Default::default(),
+            watched: Default::default(),
             scene: Default::default(),
             view: Default::default(),
             pressed: Default::default(),
@@ -829,10 +859,14 @@ impl App {
     async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         let _h = self.hands.lock().await;
+        if let Some(&(x, y)) = places.first() {
+            self.cursor(x, y, "click");
+        }
         // To tell afterwards whether they did anything.
         let _ = d.frames().await;
         self.clear_way(places).await;
         let page = self.arm(places.len() as u32 * count).await;
+        self.arrive().await;
         for (i, &(x, y)) in places.iter().enumerate() {
             if i == 0 || i + 1 == places.len() {
                 let now = self.glance();
@@ -840,7 +874,9 @@ impl App {
                 p.first = p.first.take().or_else(|| now.clone());
                 p.last = now;
             }
-            self.cursor(x, y, "click");
+            if i > 0 {
+                self.cursor(x, y, "click");
+            }
             d.click(x, y, button, count).await?;
             self.pressed.lock().unwrap().at.push((x, y));
             if i + 1 < places.len() {
@@ -859,6 +895,7 @@ impl App {
         }
         self.cursor(a.0, a.1, "drag");
         self.clear_way(&[a, b]).await;
+        self.arrive().await;
         let d = d.clone();
         tokio::spawn(async move { d.drag(a, b).await }).await??;
         self.cursor(b.0, b.1, "drag");
@@ -985,6 +1022,8 @@ impl App {
         }
         self.show(json!({"t": "predict", "box": null}));
         self.show(json!({"t": "cursor", "act": "idle"}));
+        // It goes home.
+        self.pointer.lock().unwrap().to = None;
         self.show(json!({"t": "goal", "text": ""}));
     }
 
@@ -1037,8 +1076,20 @@ impl App {
     fn cursor(&self, x: f64, y: f64, act: &str) {
         *self.spot.lock().unwrap() = Some((x, y));
         self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": act}));
+        if self.watched.load(Ordering::Relaxed) {
+            self.pointer.lock().unwrap().send(x, y, Instant::now());
+        }
         if let Some(d) = self.desk.clone() {
             tokio::spawn(async move { d.keep_picture().await });
+        }
+    }
+
+    /// Before what the cursor is to be seen doing: until it is there. It was sent as soon as the place was known, so most of
+    /// the way has usually been covered by now.
+    async fn arrive(&self) {
+        let lands = self.pointer.lock().unwrap().lands;
+        if let Some(at) = lands {
+            tokio::time::sleep_until(at.into()).await;
         }
     }
 
@@ -1106,11 +1157,12 @@ impl App {
     async fn raise(&self, id: u64) -> Result<bool> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         self.went.store(id, Ordering::SeqCst);
-        let r = d.focus_window(id).await?;
         if let Some(w) = self.windows().await.iter().find(|w| w["id"] == id) {
             let n = |k: &str| w[k].as_f64().unwrap_or(0.0);
             self.cursor(n("x") + n("w") / 2.0, n("y") + 18.0, "click");
+            self.arrive().await;
         }
+        let r = d.focus_window(id).await?;
         Ok(r)
     }
 
@@ -1320,6 +1372,7 @@ impl App {
                 }
                 let p = Self::screen(&v);
                 self.cursor(p.0, p.1, "click");
+                self.arrive().await;
                 let n = b.eval(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
                 Ok(format!("clicked all {n} \"{}\"", s(&v, "name")))
             }
@@ -1840,6 +1893,7 @@ impl App {
                 self.press_all(&[(x, y)], button, count).await?;
             } else {
                 self.cursor(x, y, "click");
+                self.arrive().await;
                 self.browser().await?.click(x, y, button, count).await?;
             }
             return Ok(format!("clicked {x:.0},{y:.0}"));
@@ -1866,6 +1920,7 @@ impl App {
         let p = Self::screen(&v);
         self.cursor(p.0, p.1, "click");
         let b = self.browser().await?;
+        self.arrive().await;
         b.click(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0), button, count).await?;
         if s(&v, "role") == "link" || v["submit"] == true {
             // Long enough for the browser to report that a page load has begun.
@@ -1941,6 +1996,7 @@ impl App {
                 let v = self.web_target(on, wait).await?;
                 let p = Self::screen(&v);
                 self.cursor(p.0, p.1, "move");
+                self.arrive().await;
                 self.browser().await?.hover(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0)).await?;
                 return Ok(format!("pointing at \"{}\"", s(&v, "name")));
             }
@@ -1949,6 +2005,7 @@ impl App {
         let _h = self.hands.lock().await;
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         self.clear_way(&[(x, y)]).await;
+        self.arrive().await;
         d.move_to(x, y).await?;
         d.flush().await?;
         *d.aim.lock().unwrap() = Some((x, y));
@@ -2058,6 +2115,7 @@ impl App {
         }
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
+        self.arrive().await;
         if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(n).await? {
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2142,6 +2200,7 @@ impl App {
             if let Some(n) = &n {
                 self.bring(n).await;
             }
+            self.arrive().await;
             // It may have come up while the field was looked for.
             self.known_front().await?;
             if let Some(n) = &n {
@@ -2262,6 +2321,7 @@ impl App {
         }
         let p = Self::screen(&v);
         self.cursor(p.0 - v["box"][2].as_f64().unwrap_or(0.0) / 2.0 + 14.0, p.1, "type");
+        self.arrive().await;
         if v["focused"] != true {
             b.click(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0), "left", 1).await?;
         }
@@ -2423,6 +2483,7 @@ impl App {
         let path = along(&all);
         self.cursor(a.0, a.1, "drag");
         self.clear_way(&path).await;
+        self.arrive().await;
         let line = path.clone();
         // On its own, so a halt can't leave the button held down.
         let mut hand = tokio::spawn(async move { d.stroke(line).await });
@@ -3394,6 +3455,24 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_work_waits_for_a_flight_there_is_to_see_and_not_for_a_run_of_them() {
+        let (mut c, t) = (super::Cursor::default(), std::time::Instant::now());
+        let ms = std::time::Duration::from_millis;
+        c.send(100.0, 100.0, t);
+        assert_eq!(c.lands, Some(t + super::ARRIVE));
+        // The same place again, or nearly: it is there.
+        c.send(105.0, 98.0, t + ms(2000));
+        assert_eq!(c.lands, Some(t + super::ARRIVE));
+        let run: Vec<bool> = (1..7).map(|i| {
+            c.send(100.0 * f64::from(i) + 200.0, 100.0, t + ms(3000 + 110 * i as u64));
+            c.lands.is_some()
+        }).collect();
+        assert_eq!(run, [true, true, true, false, false, false]);
+        c.send(50.0, 50.0, t + ms(9000));
+        assert!(c.lands.is_some());
+    }
 
     #[test]
     fn how_long_a_text_takes_to_read_follows_from_all_of_it() {

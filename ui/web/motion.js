@@ -1,8 +1,9 @@
 // How the agent's cursor moves. Its work is often quicker than the eye, so the cursor visits every place in turn and
-// hurries when it falls behind; the work itself never waits for it. No page here, so tests can run it on its own.
+// hurries when it falls behind. Where it is to act it gets there at once, so that the work can wait for it (core app.rs). No page here, so tests can run it on its own.
 (() => {
   const MAX_MS = 300;
-  /** How long a flight of `d` pixels takes. @param {number} d */
+  const FLY = 70; // ms to where it is to act, however far; the core counts with it
+  /** How long a flight of `d` pixels takes, on its way to write or home. @param {number} d */
   const flightMs = (d) => Math.min(MAX_MS, 130 + d * 0.16);
   /** One flight from (x0, y0) to (x1, y1): entry tangent (mx, my), arc (bx, by), start t0, duration T.
    * @typedef {{x0: number, y0: number, x1: number, y1: number, mx: number, my: number, bx: number, by: number, t0: number, T: number}} Segment */
@@ -62,7 +63,7 @@
   }
 
   /** A place to visit. @typedef {{x: number, y: number, act: string}} Stop */
-  const PAUSE = { click: 70, type: 40, scroll: 40, drag: 0, move: 0 };
+  const idly = (/** @type {Stop} */ s) => s.act === 'pen' || s.act === 'home'; // nothing waits for it there
   const FAR_BEHIND = 6; // more places waiting than this, and the oldest are skipped
   const glide = (v, to, dt, rate) => (Math.abs(to - v) < 0.002 ? to : v + (to - v) * (1 - Math.exp(-dt * rate)));
 
@@ -75,7 +76,6 @@
       this.stops = [];
       /** @type {Stop | null} */
       this.now = null;
-      this.free = 0;       // when it may leave for the next place
       this.angle = 0;      // radians away from its resting direction
       this.stretch = 0;    // along its flight
       this.squash = 0;     // pressed against something
@@ -90,6 +90,11 @@
 
     /** @param {Stop} stop @param {number} now */
     visit(stop, now) {
+      // Work doesn't queue behind a flight to write or home: from wherever it is, it turns.
+      if (!idly(stop)) {
+        this.stops = this.stops.filter((s) => !idly(s));
+        if (this.now && idly(this.now)) this.now = null;
+      }
       const before = this.stops[this.stops.length - 1] ?? this.now;
       // Drags stream their positions; only the newest matters.
       if (stop.act === 'drag' && before?.act === 'drag') { this.stops = []; this.now = stop; this.flight.to(stop.x, stop.y, 60, now); return; }
@@ -101,10 +106,10 @@
     press() { this.squash = 1; }
 
     next(now) {
-      if (this.now || !this.stops.length || now < this.free) return;
+      if (this.now || !this.stops.length) return;
       this.now = /** @type {Stop} */ (this.stops.shift());
       const far = Math.hypot(this.now.x - this.x, this.now.y - this.y);
-      this.flight.to(this.now.x, this.now.y, far < 1 ? 0 : flightMs(far) / (1 + this.stops.length * 0.6), now);
+      this.flight.to(this.now.x, this.now.y, far < 1 ? 0 : (idly(this.now) ? flightMs(far) : FLY) / (1 + this.stops.length * 0.6), now);
     }
 
     /** @param {number} now */
@@ -115,7 +120,6 @@
       if (this.now && !this.flight.active) {
         const stop = this.now;
         this.now = null;
-        this.free = now + (PAUSE[stop.act] ?? 0) / (1 + this.stops.length * 0.6);
         this.arrived(stop);
       }
       this.next(now);
@@ -131,6 +135,6 @@
   }
   Courier.REST = Math.atan2(-18.6, -7.5); // at rest the tip points up and a little to the left
 
-  const api = { Flight, Courier, MAX_MS, flightMs, glide };
+  const api = { Flight, Courier, FLY, MAX_MS, flightMs, glide };
   if (typeof module !== 'undefined') module.exports = api; else window.Motion = api;
 })();
