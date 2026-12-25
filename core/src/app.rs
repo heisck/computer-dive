@@ -124,6 +124,8 @@ struct Bench {
     id: u64,
     pid: u64,
     title: String,
+    /// The window that was in front when this one came up.
+    from: u64,
     /// All windows there were.
     all: Vec<u64>,
     at: Instant,
@@ -1099,7 +1101,9 @@ impl App {
                 Some(b) if !meant && !self.went_to(w) && (other || w["id"].as_u64() == Some(b.id)) => b.odd.clone().or_else(|| other.then(|| (b.id, b.title.clone()))),
                 _ => None,
             };
-            *b = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
+            let id = w["id"].as_u64().unwrap_or(0);
+            let from = b.as_ref().map_or(0, |b| if b.id == id { b.from } else { b.id });
+            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
     }
 
@@ -1153,6 +1157,10 @@ impl App {
             None
         } else if id == b.id {
             b.odd.take().map(|o| o.1)
+        } else if id == b.from && !all.iter().any(|w| w["id"] == b.id) {
+            // A dialog or the like that has closed: there is nothing to go on in but what it came from.
+            (b.id, b.pid, b.title) = (id, pid, s(now, "title").into());
+            None
         } else if pid != b.pid && b.all.contains(&id) {
             (b.id, b.pid) = (id, pid);
             Some(std::mem::replace(&mut b.title, s(now, "title").into()))
@@ -1584,6 +1592,8 @@ impl App {
                     },
                 };
                 match v["error"].as_str() {
+                    // It may play in the user's browser or another program.
+                    Some(e) if e.starts_with("no video or audio") && self.desk.is_some() => self.their_media(op, &to).await.map_err(|_| anyhow!("{e}")),
                     Some(e) => bail!("{e}"),
                     None => Ok(format!("{op}: at {}s of {}s{}", v["t"], v["d"], if v["paused"] == true { ", paused" } else { "" })),
                 }
@@ -1837,13 +1847,30 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
+            let mut on = String::new();
             if self.desk.is_some() {
-                self.press_all(&[(x, y)], button, count).await?;
+                // Looked up in what is known already, so that it costs nothing; a canvas or picture has no controls to tell of.
+                let mut at = (x, y);
+                if self.here().await == Place::Desk && let Some(a) = &self.a11y && !self.blind.load(Ordering::Relaxed) && !self.pictorial.load(Ordering::Relaxed) {
+                    match a.under(x, y) {
+                        Some(n) => {
+                            let inside = |b: [f64; 4]| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
+                            // Just beside a small control: onto it, where it is now.
+                            if !n.area.is_some_and(inside) && let Some(b) = a.now(n.clone(), &self.others().await).await.and_then(|n| n.area) {
+                                at = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                            }
+                            on = format!(", on {} \"{}\"{}", n.role, n.name, if n.has(24) { "" } else { ", which is disabled" });
+                        }
+                        None if !a.names().is_empty() => on = ", where no control was seen: look whether it did anything".into(),
+                        None => {}
+                    }
+                }
+                self.press_all(&[at], button, count).await?;
             } else {
                 self.cursor(x, y, "click");
                 self.browser().await?.click(x, y, button, count).await?;
             }
-            return Ok(format!("clicked {x:.0},{y:.0}"));
+            return Ok(format!("clicked {x:.0},{y:.0}{on}"));
         }
         if on.is_empty() {
             bail!("click needs a target");
@@ -1896,7 +1923,10 @@ impl App {
     /// Whether the window in use says `q`: what shows first, and only where that doesn't, the whole of its page.
     async fn desk_has(&self, q: &str) -> bool {
         let Some(a) = self.looked().await else { return false };
-        !a.read(q).is_empty() || Self::on_page(a, q).await.is_some_and(|t| matching::norm(&t).contains(&matching::norm(q)))
+        // By what click goes by, or the very words: else it is said to be there and then isn't found.
+        let words = matching::norm(q);
+        let has = |t: &str| matching::norm(t).contains(&words);
+        a.sought(q).map_or(true, |n| n.is_some()) || a.find_words(q).is_some() || a.read(q).lines().any(has) || Self::on_page(a, q).await.is_some_and(|t| has(&t))
     }
 
     /// Clicks every control of that name in the window in use, down to the end of its page.
@@ -1972,10 +2002,14 @@ impl App {
             let seen = a.look(&w, None).await;
             // A bare number is a control's, unless something is called so: "7" of a calculator.
             let number = || on.chars().all(|c| c.is_ascii_digit()).then(|| a.find(&format!("d{on}"))).flatten();
-            if let Some(n) = a.find(on).or_else(|| a.find_words(on)).or_else(number) {
+            let found = a.sought(on).map_err(|names| anyhow!("\"{on}\" could be any of: {}; say which", names.join(" | ")))?;
+            if let Some(n) = found.or_else(|| a.find_words(on)).or_else(number) {
                 return Ok(n);
             }
             if a.gone(on).await {
+                if let Some(n) = a.again(on) {
+                    return Ok(n);
+                }
                 bail!("{on} is no longer there; look again");
             }
             // Elsewhere on the page, perhaps.
@@ -1991,7 +2025,7 @@ impl App {
                 // So that the next try is right.
                 let names = a.names();
                 let near = matching::nearest(on, names.iter().map(String::as_str));
-                let there = if near.is_empty() { String::new() } else { format!("; there is: {}", near.join(" | ")) };
+                let there = if near.is_empty() { "; nothing of it can be read by name, so click its place on a picture()".into() } else { format!("; there is: {}", near.join(" | ")) };
                 bail!("no \"{on}\" in {t}{there}");
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2049,7 +2083,13 @@ impl App {
     }
 
     async fn desk_click(&self, on: &str, button: &str, count: u32, wait: u64) -> Result<String> {
-        let n = self.desk_node(on, wait).await?;
+        let mut n = self.desk_node(on, wait).await?;
+        // One that is off for a moment comes on: while something is saved or loaded.
+        let end = Instant::now() + Duration::from_millis(wait.min(2000));
+        while !n.has(24) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            n = self.desk_node(on, 0).await?;
+        }
         if !n.has(24) {
             bail!("\"{}\" is disabled", n.name);
         }

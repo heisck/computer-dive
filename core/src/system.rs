@@ -151,7 +151,8 @@ pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String>
     };
     if let Some(w) = want {
         let end = Instant::now() + Duration::from_millis(1200);
-        while state().await != w {
+        // One that has stopped is as good as paused.
+        while { let is = state().await; is != w && !(w == "Paused" && is == "Stopped") } {
             if Instant::now() > end { bail!("\"{title}\" is still {}", state().await.to_lowercase()) }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

@@ -182,10 +182,16 @@
   const HINT = { button: ["button", "summary", "tab", "menuitem"], link: ["link"], box: ["textbox", "searchbox", "combobox"], field: ["textbox", "searchbox", "combobox"], bar: ["searchbox", "textbox", "combobox"], input: ["textbox", "searchbox", "combobox"], tab: ["tab"], checkbox: ["checkbox", "switch"], menu: ["button", "menuitem", "combobox"], video: ["link"], icon: ["button", "link"], option: ["option", "menuitem", "radio"] };
   const ORD = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1, "1st": 0, "2nd": 1, "3rd": 2, top: 0 };
   // Scores how well an element fits "Subscribe", "search box", "first video"... 0 means no.
+  const BEYOND = new Set("all later everything forever permanently anyway selected others without not no dont and as never always out".split(" "));
+  const FINAL = new Set("delete remove discard erase clear reset send pay buy purchase order submit publish post follow unfollow block report merge format empty revoke deactivate uninstall transfer withdraw".split(" "));
   const score = (q, hint, n, r) => {
     if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
     if (!n) return 0;
-    let s = n === q ? 100 : n.startsWith(q + " ") ? 84 : (" " + n + " ").includes(" " + q + " ") ? 74 : 0;
+    if (n === q) return 100 + (hint ? HINT[hint].includes(r) ? 12 : -8 : 0) - (r === "item" ? 6 : 0);
+    // As matching.rs: more in a name than was asked can mean something else, and what can't be taken back goes by its whole name.
+    const asked = q.split(" "), beyond = n.split(" ").filter((b) => !asked.includes(b) && !asked.includes(b.replace(/e?s$/, "")));
+    if (beyond.some((b) => BEYOND.has(b)) || asked.length === 1 && FINAL.has(q) && beyond.length) return 0;
+    let s = n.startsWith(q + " ") ? 84 : (" " + n + " ").includes(" " + q + " ") ? 74 : 0;
     if (!s) { const w = q.split(" "), nw = n.split(" "); const hit = w.filter((a) => nw.some((b) => a === b || (a.length > 3 && b.startsWith(a)) || (b.length > 4 && a.startsWith(b)))).length; if (hit === w.length) s = 64; else if (w.length > 2 && hit / w.length >= 0.7) s = 50; }
     if (s && s < 100) s -= Math.min(10, (n.length - q.length) / 12);
     if (s && hint) s += HINT[hint].includes(r) ? 12 : -8;
