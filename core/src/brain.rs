@@ -1250,6 +1250,7 @@ impl Brain {
         let (tx, done) = watch::channel(None);
         let (me, d) = (self.clone(), Arc::new(d));
         d.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
+        *d.acted.lock().unwrap() = Some("start".into());
         let so_far = d.clone();
         tokio::spawn(async move {
             let first = me.fed(&mut rx, epoch).await;
@@ -1381,14 +1382,25 @@ impl Brain {
         if matches!(what, "run" | "reflex" | "draw" | "widget") {
             self.app.hold.free().await;
         }
-        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "over" | "goal" | "lookup" | "kept" | "went" | "remember") {
+        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "met" | "over" | "goal" | "lookup" | "kept" | "went" | "remember") {
             self.began();
         }
-        if !matches!(what, "act" | "log" | "over" | "goal" | "went" | "remember") {
+        if !matches!(what, "act" | "log" | "met" | "over" | "goal" | "went" | "remember") {
             d.read.store(true, Ordering::Relaxed);
         }
-        // What a guessed wait waits for: the last thing it did to the page or app, if nothing else came between.
-        let acted = if matches!(what, "log" | "picture" | "goal" | "kept" | "went" | "remember") { None } else { std::mem::replace(&mut *d.acted.lock().unwrap(), a["do"].as_str().filter(|_| what == "act").map(Into::into)) };
+        // What a guessed wait goes by: the last thing done to the page or app, or what it has seen come.
+        let acted = if matches!(what, "log" | "picture" | "goal" | "kept" | "went" | "remember" | "over") {
+            None
+        } else {
+            let mut acted = d.acted.lock().unwrap();
+            match what {
+                // Words said in between change nothing on the screen.
+                "act" if a["do"] == "say" => acted.clone(),
+                "act" => std::mem::replace(&mut *acted, a["do"].as_str().map(Into::into)),
+                "met" => acted.replace("wait".into()),
+                _ => acted.take(),
+            }
+        };
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
@@ -1533,10 +1545,14 @@ impl Brain {
             }
             "voice" => self.app.speech.voice(a["name"].as_str().unwrap_or_default()).await?,
             "clone" => self.app.speech.open().await?,
+            "met" => Value::Null,
             "sleep" => {
                 let stop = self.app.stopped.notified();
+                let ms = std::time::Duration::from_millis(a["ms"].as_u64().unwrap_or(0).min(60_000));
+                // A time they named is theirs.
+                let timed = ms > crate::app::LONG_WAIT && self.goal.lock().unwrap().as_ref().is_some_and(|g| ["second", "minute", "hour"].iter().any(|w| g.text.to_lowercase().contains(w)));
                 tokio::select! {
-                    _ = self.app.pause(std::time::Duration::from_millis(a["ms"].as_u64().unwrap_or(0).min(60_000)), acted.filter(|_| a["rest"] == true)) => {}
+                    _ = self.app.pause(ms, acted.as_deref(), a["rest"] == true && !d.aside && !timed) => {}
                     _ = stop => bail!("stopped by the user"),
                     _ = d.ended() => bail!("ended"),
                 }

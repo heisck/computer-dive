@@ -452,7 +452,7 @@ fn work(rx: mpsc::Receiver<Job>, tokio: tokio::runtime::Handle) -> anyhow::Resul
 }
 
 fn one(ctx: &Ctx<'_>, j: &Job) -> Result<bool, String> {
-    let code = guess(&j.code).map_or_else(|| globals(&j.code), |ms| format!("wait({ms}, \"rest\")"));
+    let code = globals(&j.code);
     let ready: bool = ctx.globals().get::<_, Function>("__whole").and_then(|f| f.call((code.as_str(),))).unwrap_or(true);
     if !ready && !j.last {
         return Ok(false);
@@ -476,12 +476,6 @@ fn one(ctx: &Ctx<'_>, j: &Job) -> Result<bool, String> {
             Err(if why == "interrupted" { format!("`{line}` ran for over 3 s without touching the screen, so it was ended") } else { format!("`{line}`: {why}") })
         }
     }
-}
-
-/// A bare `wait(800)` between two steps: a guess at how long the last one takes to show.
-fn guess(code: &str) -> Option<u64> {
-    let c = code.trim().trim_end_matches(';');
-    c.strip_prefix("wait(").or_else(|| c.strip_prefix("sleep("))?.strip_suffix(')')?.trim().parse().ok().filter(|ms| *ms <= 5000)
 }
 
 fn why(e: &rquickjs::CaughtError) -> String {

@@ -4,6 +4,9 @@
   const middle = (b) => `${b.cx ?? b.x + (b.w ?? 0) / 2},${b.cy ?? b.y + (b.h ?? 0) / 2}`;
   const spot = (on) => on == null ? undefined : typeof on === "object" ? String(on.id ?? on.name ?? (typeof on.x === "number" && typeof on.y === "number" ? middle(on) : on)) : String(on);
   let source = "";
+  /** A plain number to wait is a guess at how long something takes to show, unless it sets a pace: written beside a loop, or come to again. */
+  let loops = false, waited = new Set();
+  const guessed = () => { const from = String(new Error().stack), again = waited.has(from); waited.add(from); return !loops && !again; };
   /** A value that was never found turns into a word when it is put in a text; going on with it would do or say something made up. */
   const whole = (a) => {
     for (const v of ["open", "click", "tab", "say"].includes(a.do) ? [a.on, a.text, ...a.many ?? []] : []) {
@@ -70,11 +73,11 @@
     log: (...a) => { host("log", { text: a.map(words).join(" ") }); },
     wait: (what, ms) => {
       if (typeof ms === "object") ms = ms?.ms;
-      if (typeof what === "number") return void host("sleep", { ms: what, rest: ms === "rest" });
+      if (typeof what === "number") return void host("sleep", { ms: what, rest: guessed() });
       if (typeof what !== "function") return act({ do: "wait", text: String(what), ms });
       for (const end = Date.now() + (ms ?? 10000); ;) {
         let v; try { v = what(); } catch (e) { if (!words(e).startsWith("the page went away")) throw e; }     // on its way to the next page
-        if (v) return v;
+        if (v) { host("met"); return v; }
         if (Date.now() > end) throw new Error(`still not so after ${ms ?? 10000} ms`);
         host("sleep", { ms: 40 });
       }
@@ -104,7 +107,11 @@
   /** @type {any} */ (Number.prototype).toLocaleString = local("NumberFormat", () => ({}));
   Object.assign(globalThis, all, { location, document, Intl, sleep: (ms) => all.wait(ms), console: { log: all.log, error: all.log } });
   const Fn = /** @type {FunctionConstructor} */ ((async () => {}).constructor);
-  globalThis.__source = (code) => { source = (source + code).slice(-40000); };
+  globalThis.__source = (code) => {
+    source = (source + code).slice(-40000);
+    loops = /\b(for|while)\b|\.(forEach|map|reduce)\s*\(/.test(code.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, ""));
+    waited = new Set();
+  };
   globalThis.__whole = (code) => { try { new Fn(code); return true; } catch { return false; } };
   /** The programs it has kept from earlier, each by its name; the code is only fetched when one is called. */
   let mine = [];

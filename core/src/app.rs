@@ -95,6 +95,8 @@ pub struct App {
     legible: Mutex<HashSet<u64>>,
     /// Programs that had nothing to read for as long as one is waited for, so it isn't waited for again.
     textless: Mutex<HashSet<u64>>,
+    /// The screen as the model or its program last had it told.
+    seen: Mutex<Option<Glance>>,
     /// The model takes large pictures as they are.
     pub sharp: AtomicBool,
     /// What the last script returned, whole, for `paste`.
@@ -159,6 +161,8 @@ fn instead(all: &str) -> String {
 const LATE: Duration = Duration::from_millis(1000);
 /// Someone who used the keyboard or mouse this lately is in the middle of something.
 const BUSY: Duration = Duration::from_millis(700);
+/// A wait longer than this is for a job, not for a page or an app to follow what was done.
+pub const LONG_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Pressed {
@@ -448,6 +452,7 @@ impl App {
             pictorial: Default::default(),
             legible: Default::default(),
             textless: Default::default(),
+            seen: Default::default(),
             acted: Default::default(),
             ended: Default::default(),
             pictured: Default::default(),
@@ -788,12 +793,22 @@ impl App {
         Some(Glance::take(&*d.frames_now()?, d.dense(), &mut vec![]))
     }
 
+    /// The same, the screen being looked at from now if it wasn't.
+    async fn watching(&self, before: Option<Glance>) -> Option<Arc<Watch>> {
+        let f = self.desk.as_ref()?.frames().await.ok()?;
+        Some(self.follow(f, before))
+    }
+
     /// Follows the screen from here on, if anything looks at it.
     fn watch(&self) -> Option<Arc<Watch>> {
-        let d = self.desk.as_ref()?;
-        let (f, dense, me) = (d.frames_now()?, d.dense(), self.me.clone());
-        let before = Glance::take(&f, dense, &mut vec![]);
-        Some(Arc::new(Watch::start(&f, dense, before, move || me.upgrade().map(|a| a.avoid()).unwrap_or_default())))
+        Some(self.follow(self.desk.as_ref()?.frames_now()?, None))
+    }
+
+    /// Follows these frames, told apart from how the screen looked `before`; None: from now.
+    fn follow(&self, f: Arc<Frames>, before: Option<Glance>) -> Arc<Watch> {
+        let (dense, me) = (self.desk.as_ref().map_or(1.0, |d| d.dense()), self.me.clone());
+        let before = before.unwrap_or_else(|| Glance::take(&f, dense, &mut vec![]));
+        Arc::new(Watch::start(&f, dense, before, move || me.upgrade().map(|a| a.avoid()).unwrap_or_default()))
     }
 
     /// Presses places one after the other, as fast as an app can take them.
@@ -2558,6 +2573,7 @@ impl App {
         // The hub looks for itself, also in the middle of a long program: what the model is still to be told stays for the model.
         let aside = who == "hub";
         if !aside {
+            *self.seen.lock().unwrap() = self.glance();
             self.unseen.store(false, Ordering::Relaxed);
             self.blind.store(false, Ordering::Relaxed);
             self.pictorial.store(false, Ordering::Relaxed);
@@ -2792,18 +2808,26 @@ impl App {
         let _ = b.eval(&format!("__dive.settle({q},{m})")).await;
     }
 
-    /// Waits for `max`; after something was `done`, only until what came of it is there and has come to rest.
-    pub async fn pause(&self, max: Duration, done: Option<String>) {
+    /// Waits for `max`. A `guess` at how long something takes to show ends sooner: once that has come and is at rest.
+    /// `done` is what it follows: an action, "wait" for something that has been seen to come, "start" at the head of a program, or None.
+    pub async fn pause(&self, max: Duration, done: Option<&str>, guess: bool) {
         let rest = async {
-            let quiet = match done.as_deref() {
+            let quiet = match done {
+                _ if !guess => return std::future::pending().await,
+                // So long a wait is for a job: over only once it has been seen at work and then done.
+                _ if max > LONG_WAIT => return self.worked().await,
                 Some("click" | "press" | "key" | "open" | "back" | "forward" | "tab" | "scroll" | "hover" | "drag") => 150,
                 // Pages look things up a moment after the last letter.
                 Some("type" | "paste") => 400,
-                _ => return std::future::pending().await,
+                // What was waited for is there: the rest of it follows.
+                Some("wait") => return self.comes(None, false).await,
+                // It has looked and wants more: that is something that wasn't there when it did.
+                Some("start") => return self.comes(self.seen.lock().unwrap().clone(), true).await,
+                _ => return self.comes(None, true).await,
             };
             if *self.place.lock().unwrap() == Place::Desk {
                 let view = self.view.lock().unwrap().clone();
-                if let Some(v) = view.filter(|v| done.as_deref() != Some("open") && v.lives()) {
+                if let Some(v) = view.filter(|v| done != Some("open") && v.lives()) {
                     return v.rest(self.over()).await;
                 }
                 // An app doesn't say when it is ready; a window that has come or gone, and stays so, does.
@@ -2823,6 +2847,52 @@ impl App {
             Self::at_rest(&b, quiet).await
         };
         let _ = tokio::time::timeout(max, rest).await;
+    }
+
+    /// Until the screen is at rest; with `new`, only once it also differs from how it looked `before` (None: now) by more than a clock or a mark.
+    async fn comes(&self, before: Option<Glance>, new: bool) {
+        let Some(v) = self.watching(before).await else { return std::future::pending().await };
+        loop {
+            tokio::time::sleep(Duration::from_millis(12)).await;
+            self.desk.as_ref().inspect(|d| d.needed());
+            let m = v.now();
+            let quiet = if m.far > crate::change::NEW { 180 } else { 600 };
+            if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= Duration::from_millis(quiet) {
+                return;
+            }
+            if !v.lives() {
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    /// Until something that went on for a while on the screen, such as a page coming in or an answer being written, has stopped and stayed so.
+    /// What never moves says nothing of how far a job is, and what never stops isn't over.
+    async fn worked(&self) {
+        let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
+        let (mut at, mut run) = (v.now().since, None::<(Instant, Instant)>);
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.desk.as_ref().inspect(|d| d.needed());
+            if !v.lives() {
+                // It only follows for a while.
+                let Some(again) = self.watching(None).await else { return std::future::pending().await };
+                at = again.now().since;
+                v = again;
+            }
+            let moved = v.now().since;
+            if moved != at {
+                at = moved;
+                run = Some(run.filter(|r| moved - r.1 < Duration::from_secs(1)).map_or((moved, moved), |r| (r.0, moved)));
+            }
+            if run.is_some_and(|r| r.1 - r.0 >= Duration::from_secs(2) && r.1.elapsed() >= Duration::from_secs(3)) {
+                // What plays is waited for in full, also where its picture stands still.
+                if let Some(d) = &self.desk && crate::system::playing(&d.bus).await {
+                    return std::future::pending().await;
+                }
+                return;
+            }
+        }
     }
 
     /// Until the page has loaded, waits for no answer and nothing on it has moved for `quiet` ms.
