@@ -30,6 +30,22 @@
       new MutationObserver(tidy).observe(document.body, { childList: true, subtree: true });
       const report = () => parent.postMessage({ dive: 'height', h: Math.ceil(document.body.getBoundingClientRect().height) }, '*');
       new ResizeObserver(report).observe(document.body); report();
+      // The agent is told what there is to press here and where, so that it can press it by name.
+      let told = '', due = 0;
+      const controls = () => {
+        due = 0;
+        const list = [...document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button], [onclick]')].slice(0, 60).map((el) => {
+          const r = el.getBoundingClientRect();
+          const name = (el.getAttribute('aria-label') || [...el.labels ?? []].map((l) => l.textContent).join(' ') || (el.matches('input, select, textarea') ? (el.matches('[type=button], [type=submit], [type=reset]') ? el.value : el.placeholder || el.title || el.name) : el.textContent || el.title) || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
+          const role = el.matches('input[type=checkbox]') ? 'checkbox' : el.matches('input[type=radio]') ? 'radio' : el.matches('input[type=range]') ? 'slider' : el.matches('select') ? 'combobox' : el.matches('input:not([type=button], [type=submit], [type=reset]), textarea') ? 'textbox' : el.matches('a') ? 'link' : 'button';
+          return { role, name, state: el.disabled ? 'disabled' : el.checked ? 'checked' : '', rect: [r.x, r.y, r.width, r.height] };
+        }).filter((c) => c.name && c.rect[2] && c.rect[3]);
+        const now = JSON.stringify(list);
+        if (now !== told) { told = now; parent.postMessage({ dive: 'controls', list }, '*'); }
+      };
+      const soon = () => { due ||= setTimeout(controls, 100); };
+      new MutationObserver(soon).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+      addEventListener('change', soon); addEventListener('resize', soon); addEventListener('scroll', soon, true); soon();
     });`;
 
   class Widgets {
@@ -73,6 +89,7 @@
       const { dataset, classList } = document.documentElement;
       frame.srcdoc = `<!doctype html><html data-theme="${dataset.theme === 'dark' ? 'dark' : 'light'}"${classList.contains('lensed') ? ' data-glass' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">` +
         `<style>${this.kit}</style><script>${PREAMBLE}</script></head><body>${String(html ?? '')}</body></html>`;
+      item.controls = [];
       frame.onload = () => frame.contentWindow?.postMessage({ dive: 'glass', on: document.documentElement.classList.contains('lensed') }, '*');
       if (item.frame) item.frame.replaceWith(frame); else item.card.append(frame);
       item.frame = frame;
@@ -136,12 +153,27 @@
         if (data.dive === 'height' && !item.fixed && data.h > 0) {
           item.frame.style.height = `${Math.min(data.h, innerHeight - 100)}px`;
           this.place(item);
+        } else if (data.dive === 'controls' && Array.isArray(data.list)) {
+          item.controls = data.list.slice(0, 60);
+          this.changed();
         } else if (data.dive === 'close') { this.close(id); this.send(id, { type: 'closed' }); }
         else if (data.dive === 'event' && (item.frame.matches(':hover') || document.activeElement === item.frame)) { // by the user's hand, not by itself
           const text = JSON.stringify(data.data ?? null);
           if (text.length <= 16384) this.send(id, JSON.parse(text));
         }
       }
+    }
+
+    /** What there is to press, where it stands in this page. */
+    controls() {
+      return [...this.items].flatMap(([id, item]) => {
+        const f = item.frame.getBoundingClientRect();
+        return (item.controls ?? []).flatMap((c, i) => {
+          const [x, y, w, h] = c.rect.map(Number);
+          // Only what shows of the frame can be pressed.
+          return x + w / 2 < 0 || y + h / 2 < 0 || x + w / 2 > f.width || y + h / 2 > f.height ? [] : [{ id: `${id}#${i}`, widget: id, panel: item.head.firstElementChild?.textContent || id, role: String(c.role), name: String(c.name).slice(0, 60), state: String(c.state), rect: [f.x + x, f.y + y, w, h] }];
+        });
+      });
     }
 
     rects() {

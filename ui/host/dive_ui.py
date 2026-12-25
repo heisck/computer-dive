@@ -97,7 +97,7 @@ def rounded(x, y, w, h):
 
 class Page:
     def __init__(self, app, name, window, related=None):
-        self.app, self.name, self.window, self.ready, self.queue, self.rects = app, name, window, False, [], []
+        self.app, self.name, self.window, self.ready, self.queue, self.rects, self.controls = app, name, window, False, [], [], []
         manager = WebKit2.UserContentManager()
         manager.register_script_message_handler_in_world("dive", "dive")
         manager.connect("script-message-received::dive", self.received)
@@ -564,7 +564,11 @@ class App:
 
     def report_bounds(self):
         # So the core can refuse to click inside our own windows.
-        self.core and self.core.send({"t": "ui_bounds", "rects": self.desktop_rects(), "bead": self.desktop_rects("panel")})
+        controls = []
+        for page in (p for p in self.pages.values() if p.controls):
+            _, x, y = page.window.get_window().get_origin()
+            controls += [{**c, "id": f"{page.name}:{c['id']}", "rect": [round(x / self.scale + c["rect"][0]), round(y / self.scale + c["rect"][1]), round(c["rect"][2]), round(c["rect"][3])]} for c in page.controls]
+        self.core and self.core.send({"t": "ui_bounds", "rects": self.desktop_rects(), "bead": self.desktop_rects("panel"), "controls": controls})
 
     # -- dragging and theme --------------------------------------------------------------------------------------------
     def drag(self, message):
@@ -729,6 +733,7 @@ class App:
             self.pages["answer"].post([{"t": "pen", **{k: float(message[k]) for k in ("x", "y") if k in message}}])
         elif kind == "bounds":
             rects = [r for r in message.get("rects", []) if len(r) == 4][:32]
+            page.controls = [c for c in message.get("controls", []) if len(c.get("rect", [])) == 4][:80]
             if page.name == "panel":
                 self.panel_rects = rects
                 self.keep_clear()

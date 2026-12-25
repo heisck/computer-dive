@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, oneshot, watch};
 
+mod panels;
 mod web;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -52,6 +53,7 @@ pub struct App {
     unseen: AtomicBool,
     /// Where our own bead, answer and widgets are now.
     pub ours: Mutex<Vec<[f64; 4]>>,
+    panels: panels::Panels,
     /// Those of them that are the bead, which moves all the time and tells the model nothing.
     pub bead: Mutex<Vec<[f64; 4]>>,
     /// Sounds a program waits for, which the voice part then listens for.
@@ -298,7 +300,7 @@ fn news(old: &[String], now: &[String]) -> (Vec<String>, Vec<String>) {
     let whole = |l: &String| parts(l).iter().map(|p| bare(p)).collect::<Vec<_>>().join(" | ");
     let set = |all: &[String]| all.iter().map(whole).collect::<HashSet<_>>();
     let (was, is) = (set(old), set(now));
-    let id = |p: &str| p.split(' ').next().filter(|w| w.trim_start_matches('d').parse::<u32>().is_ok() && p.contains('"')).map(String::from);
+    let id = |p: &str| p.split(' ').next().filter(|w| w.trim_start_matches(['d', 'p']).parse::<u32>().is_ok() && p.contains('"')).map(String::from);
     let left: HashSet<String> = now.iter().flat_map(|l| parts(l)).map(|p| id(&p).unwrap_or(p)).collect();
     let mut add: Vec<String> = now.iter().filter(|l| !was.contains(&whole(l))).map(|l| format!("+ {l}")).collect();
     let gone = old.iter().filter(|l| !is.contains(&whole(l))).flat_map(|l| parts(l)).filter(|p| !p.is_empty() && !left.contains(&id(p).unwrap_or(p.clone())));
@@ -429,6 +431,7 @@ impl App {
             scenes: Default::default(),
             hosts: Default::default(),
             ours: Default::default(),
+            panels: Default::default(),
             bead: Default::default(),
             small: Default::default(),
             sounds: watch::channel(vec![]).0,
@@ -891,6 +894,7 @@ impl App {
         let hit = |r: &&[f64; 4]| points.iter().any(|p| p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]);
         let Some([x, y, w, _]) = self.ours.lock().unwrap().iter().find(hit).copied() else { return };
         self.show(json!({"t": "pass", "ms": 400}));
+        *self.panels.passing.lock().unwrap() = Some(Instant::now() + Duration::from_millis(440));
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         // A pointer that already is over our window has to leave it, or the desktop goes on sending the clicks there.
         if let Some(d) = &self.desk {
@@ -1827,6 +1831,10 @@ impl App {
         if on.is_empty() {
             bail!("click needs a target");
         }
+        // Our own panel's, which a click by place would go through.
+        if let Some(n) = self.own_control(on) {
+            return self.press_own(n, button, count, set).await;
+        }
         if on.starts_with('d') && on[1..].parse::<u32>().is_ok() || self.here().await == Place::Desk {
             return self.desk_click(on, button, count, wait).await;
         }
@@ -2668,7 +2676,8 @@ impl App {
     }
 
     /// Only what changed since this worker's last look, when that is shorter.
-    fn delta(&self, who: &str, head: &str, lines: Vec<String>, full: bool, max: usize) -> String {
+    fn delta(&self, who: &str, head: &str, mut lines: Vec<String>, full: bool, max: usize) -> String {
+        lines.splice(0..0, self.panel_lines());
         let key = head.split(" [").next().unwrap_or(head).to_string();
         let old = self.scenes.lock().unwrap().insert(who.into(), (key.clone(), lines.clone()));
         let news = |n: usize| if who != "hub" { self.news.store(n, Ordering::Relaxed) };
