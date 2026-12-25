@@ -16,7 +16,7 @@ html, body { width: 100%; height: 100%; }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -1px 0 rgba(255, 255, 255, .05), 0 0 0 .5px rgba(0, 0, 0, .5), 0 12px 38px rgba(8, 12, 30, .24); }
 .note .bubble > :nth-child(2) b { left: -100px; width: 208px; }
 .note .bubble > :nth-child(3) b { left: auto; right: var(--out); }
-.note .text { position: relative; margin: 11px 16px; width: max-content; overflow: hidden auto; font-size: var(--size); line-height: 1.45; font-weight: 520; letter-spacing: -.008em;
+.note .text { position: relative; margin: 11px 16px; width: max-content; overflow: hidden auto; font-size: var(--size); line-height: 1.45; font-weight: 540; letter-spacing: -.008em;
   color: var(--pen); overflow-wrap: anywhere; pointer-events: auto; -webkit-user-select: text; user-select: text; }
 .note .text::-webkit-scrollbar { width: 0; }
 .note .gap { margin-top: .5em; }
@@ -30,18 +30,19 @@ html, body { width: 100%; height: 100%; }
 ::highlight(fresh) { color: color-mix(in srgb, var(--pen) 75%, transparent); }
 .note .b { font-weight: 700; }
 .note .c { font: .9em/1.4 ui-monospace, "Adwaita Mono", monospace; white-space: pre-wrap; }
-.note.plain { --pen: #0d0f14; }
-.note.plain.on-dark { --pen: #fff; }
+/* Without a bubble each letter has an edge, dark around light ones and the other way round: unseen on the ground it was written on, and all there
+   is to read it by once that ground has changed. Where no bubble is wanted whatever is there, it is wider. */
+.note.plain { --pen: #0d0f14; --edge: rgba(255, 255, 255, .94); }
+.note.plain.on-dark { --pen: #fff; --edge: rgba(12, 13, 18, .92); }
 .note.plain .bubble { display: none; }
-.note.plain .text { font-weight: 560; }
 .note.coloured .text { font-weight: 650; }
-/* no bubble, over anything: an edge around each letter, dark around light ones and the other way round */
-.note.outlined { --edge: rgba(255, 255, 255, .94); }
-.note.outlined.on-dark { --edge: rgba(12, 13, 18, .92); }
-.note.outlined .text { font-weight: 680; -webkit-text-stroke: calc(2.5px + var(--size) * .07) var(--edge); paint-order: stroke fill; }
+.note.plain .text { -webkit-text-stroke: 3.5px var(--edge); paint-order: stroke fill; }
+.note.outlined .text { font-weight: 680; -webkit-text-stroke-width: calc(2.5px + var(--size) * .07); }
 .note[data-tone="warn"] .bubble b { box-shadow: inset 0 0 0 1.5px rgba(255, 184, 77, .85), 0 12px 38px rgba(8, 12, 30, .24); }
-/* real glass lies under it (lens.js) */
+/* Real glass lies under it (lens.js). That comes a moment after the words and can be gone altogether, so the words keep a dark ground of their own
+   inside its rim: white ones are never on a white page. */
 .lensed .note .bubble b { background: none; box-shadow: none; }
+.lensed .note .bubble b::after { content: ''; position: absolute; inset: 3px; border-radius: inherit; background: rgba(14, 16, 21, .78); }
 .lensed .note[data-tone="warn"] .bubble b { box-shadow: inset 0 0 0 1.5px rgba(255, 184, 77, .85); }
 .note .marks { position: absolute; inset: 4px 8px; border: 1.5px dashed #2f6bff; border-radius: 8px; opacity: 0; transition: opacity .12s; }
 .note.marked .marks { opacity: 1; }

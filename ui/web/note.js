@@ -397,8 +397,9 @@
       if (this.px !== this.x || this.py !== this.y) { this.px = near(this.px, this.x, 24); this.py = near(this.py, this.y, 24); this.place(); }
       // While it writes, the bubble has room for the dot too; then it closes in on the words.
       const w = this.chars < this.total || !this.final ? Math.min(this.w + 14, Math.max(this.w, this.wide)) : this.w;
-      this.vw = Math.max(near(this.vw, w, 30), 2 * CAP, this.w - PAD_X + 8); // never behind the letters
-      this.vh = near(this.vh, this.h, 26);
+      // Never behind the letters: they would stand on whatever is there.
+      this.vw = Math.max(near(this.vw, w, 30), 2 * CAP, this.w - PAD_X + 8);
+      this.vh = Math.max(near(this.vh, this.h, 26), this.h - PAD_Y + 4);
       this.grow();
       if (this.chars < this.total) this.lead();
       // The end may bring no new letter (it ended in a space or a line break), and is the end all the same.
@@ -425,7 +426,7 @@
       this.tip = [x, t, b];
       this.uncover();
       // An outline can't be made see-through that way, so it is clipped as well; the marked letters see to it that this is painted.
-      this.lines.style.clipPath = this.chars < this.total && this.el.classList.contains('outlined') ? `polygon(-20px -20px, 9999px -20px, 9999px ${t}px, ${x + 1}px ${t}px, ${x + 1}px ${b}px, -20px ${b}px)` : '';
+      this.lines.style.clipPath = this.chars < this.total && this.el.classList.contains('plain') ? `polygon(-20px -20px, 9999px -20px, 9999px ${t}px, ${x + 1}px ${t}px, ${x + 1}px ${b}px, -20px ${b}px)` : '';
       this.fit(Math.max(before?.right ?? 0, x), word.deep);
     }
 

@@ -177,6 +177,65 @@ def main():
         d.pump(0.5)
         check("and it is wiped away", not dark(spot[0] + 8, spot[1] + 22))
 
+        # white words can be read on a white page, and the glass is where they are
+        def light(p):
+            return sum(k * (c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4) for k, c in zip((0.2126, 0.7152, 0.0722), p))
+
+        def seen(x, y, w, h):
+            return [d.pixel(i, j) for j in range(int(y), int(y + h)) for i in range(int(x), int(x + w))]
+
+        def contrast(box):
+            """The letters against what most of their line is."""
+            x, y, w, _ = box
+            lights = sorted(map(light, seen(x + 16, y + 11, w - 32, 24)))
+            return (lights[int(len(lights) * 0.97)] + 0.05) / (lights[len(lights) // 2] + 0.05)
+
+        def differs(a, b):
+            return max(abs(i - j) for p, q in zip(a, b) for i, j in zip(p, q))
+
+        def written(**how):
+            core.drain()
+            core.send("say", tone="done", **how)
+            box = core.expect("note")["box"]
+            d.pump(0.7)
+            return box
+
+        d.pump(0.5)
+        # On the white part of the screen, right of its labels.
+        words, around = "These words are white.", (432, 420, 207, 110)
+        clean = seen(*around)
+        box = written(text=words, at=[420, 440, 220], n=5)
+        check("white words on a white page can be read", contrast(box) > 4.5)
+        core.drain()
+        core.send("say", text=words, tone="done", at=[420, 620, 220], size=17, n=5)
+        moved = core.expect("note")["box"]
+        d.pump(1.2)
+        check("moved, they can still be read", abs(moved[1] - 620) < 4 and contrast(moved) > 4.5)
+        check("and nothing of the box stays behind", differs(clean, seen(*around)) < 8)
+        if EXTENSION:
+            under = lambda b: min(sum(d.pixel(b[0] + b[2] - 30, b[1] + b[3] + i)) for i in range(1, 6))
+            check("the glass went with them: its shadow lies under them", under(moved) < 3 * 245)
+            # As when it comes late, or cannot be drawn: the page is told of glass, and there is none.
+            d.bus.call_sync("org.computerdive.Shell", "/org/computerdive/Shell", "org.computerdive.Shell", "Glass",
+                            GLib.Variant("(sds)", ("answer", 1.0, "[]")), None, 0, 2000, None)
+            d.pump(0.6)
+            check("without the glass they can be read just as well", under(moved) > 3 * 245 and contrast(moved) > 4.5)
+        for colour in ("#ff2222", "gold"):
+            core.send("erase")
+            d.pump(0.4)
+            check(f"{colour} words can be read on a white page", contrast(written(text=words, at=[420, 440, 220], color=colour, n=6)) > 3)
+        core.send("erase")
+        d.pump(0.4)
+        # White words with no bubble, as on a dark page that has since turned white: only the edge of each letter is left to read them by.
+        plain = written(text=words, at=[420, 440, 220], plain=True, dark=True, n=7)
+        if not EXTENSION:
+            inked = sum(light(p) < 0.1 for p in seen(plain[0] + 14, plain[1] + 9, plain[2] - 28, 28))
+            check("white words on a ground that turned white keep a dark edge", inked > 200)
+        else:
+            check("with glass there is always a bubble behind them", contrast(plain) > 4.5)
+        core.send("erase")
+        d.pump(0.5)
+
         # typing: the panel takes the keyboard only for as long as the user types
         core.drain()
         click("orb")

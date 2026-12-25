@@ -7,6 +7,7 @@ import Cogl from 'gi://Cogl';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
+import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -266,6 +267,7 @@ class Pane {
     _signals = [];
     width = 0;
     _gone = 0;
+    _moved = 0;
 
     /** @param {string} title @param {string} owner the bus name that asked for them */
     constructor(title, owner) {
@@ -314,7 +316,9 @@ class Pane {
                 const meta = found.meta_window;
                 this._signals = /** @type {[any, number][]} */ ([
                     ...['position-changed', 'size-changed'].map(what => [meta, meta.connect(what, () => this.place())]),
+                    // One of our override-redirect windows moves without its MetaWindow saying so: only its actor tells.
                     [found, found.connect('notify::visible', () => this.place())],
+                    ...['notify::position', 'notify::size'].map(what => [found, found.connect(what, () => this._follows())]),
                     [found, found.connect('destroy', () => {
                         this.window = null;
                         this._signals = [];
@@ -324,6 +328,15 @@ class Pane {
             }
         }
         this.place();
+    }
+
+    // Before the next frame is drawn: in the middle of laying one out, moving the glass is too late for it.
+    _follows() {
+        this._moved ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._moved = 0;
+            this.place();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     place() {
@@ -371,6 +384,8 @@ class Pane {
     destroy() {
         if (this._gone)
             GLib.source_remove(this._gone);
+        if (this._moved)
+            global.compositor.get_laters().remove(this._moved);
         this._leave();
         this.lenses.forEach(lens => lens.destroy());
         this.lenses.clear();

@@ -35,6 +35,11 @@
   --shadow: 0 14px 34px -12px rgba(0, 0, 0, .65), 0 0 0 1px rgba(0, 0, 0, .35);
   color-scheme: dark;
 }
+/* Real glass lies under these (lens.js). It comes a moment after the words and can be gone altogether, so they keep a ground of their own inside
+   its rim. */
+.lensed :is(#goal, #ask, .widget, .callout) { isolation: isolate; }
+.lensed :is(#goal, #ask) { position: relative; }
+.lensed :is(#goal, #ask, .widget, .callout)::before { content: ''; position: absolute; inset: 3px; z-index: -1; border-radius: inherit; background: color-mix(in srgb, var(--solid) 78%, transparent); pointer-events: none; }
 .glass { background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--sheen), var(--shadow); }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { background: transparent; color: var(--ink); font-family: var(--font); overflow: hidden; }

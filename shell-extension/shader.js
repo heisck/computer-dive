@@ -79,10 +79,12 @@ if (inside > 0.0) {
         colour = behind(p);
     }
     if (u_look.x > 0.5) {
-        // Behind text: toned down just as much as it takes to read on it, more where what is behind would get in the way.
+        // Behind text: toned down as much as it takes to read on it, more where what is behind would get in the way. Only at the rim: further in,
+        // the page's own ground does that, which is there with the words (ui/web/answer.css, tokens.css).
         float light = dot(colour, vec3(0.299, 0.587, 0.114));
-        colour = u_look.x < 1.5 ? mix(colour, vec3(0.98, 0.99, 1.0), mix(0.8, 0.4, light))
-                                : mix(colour, vec3(0.055, 0.063, 0.082), mix(0.5, 0.78, light));
+        float rim = 1.0 - smoothstep(2.0, 4.0, depth);
+        colour = u_look.x < 1.5 ? mix(colour, vec3(0.98, 0.99, 1.0), mix(0.8, 0.4, light) * rim)
+                                : mix(colour, vec3(0.055, 0.063, 0.082), mix(0.5, 0.78, light) * rim);
     }
     // Two lights, from the upper left and from the lower right. n points out of the glass, y down.
     float facing = dot(n, normalize(vec2(-0.6, -0.8)));
