@@ -757,6 +757,24 @@ What that costs, % of a core over 5 s each, once (`eyes.py`, load 5 to 7):
 A second run of the last two (10 each, load 4 to 10): Writer 272 against 150 ms, Calc 595 (570–652) against 543 (397–642). LibreOffice's time went into `Cache.GetItems`, 667 ms for 2016 items, most of them not on
 the screen. Its menus stood there twice; the rest is as before. The letters went up, not down, because what the document says was missing before. The first three had nothing worth cutting.
 
+## 28. All of it together (2026-12-24/25, `bench/flow.py chrome 3`, 1920×1080 at 125%, private headless GNOME, i5-1335U shared with other work)
+
+The core pushed earlier that evening (16852a5, with its own scripts) and the one with the picture kept ready, by turns, on the settings page; a stand-in answers for the model at once. Median (quartiles), ms:
+
+| | Before sending | First act | All |
+|---|--:|--:|--:|
+| First after a quiet time, old (n=4) | 162 (160–175) | 155 | 698 |
+| the same, new (n=4) | 88 (74–92) | 81 | 621 |
+| The ones after it, old (n=30) | 41 (37–44) | 41 | 562 |
+| the same, new (n=30) | 40 (37–45) | 40 | 563 |
+
+So only the first one is sooner. With the model: `varied.py` form, hall, mail, files, sheet, shopping and seats once each, all right, in 8, 5, 4, 5, 12, 9 and 4 s, the first step after 1.5 to 2.8 s.
+
+**A film can still halt a job.** In `noise.py video` the film's "oh no he stopped" was now and then taken for the user's: the job was halted in 2 of 7 runs with the new core, one of them on an overloaded laptop, and in 1 of 6 with the old one. The listener is the same in both. Not corrected.
+
+**Keys and the window in front.** A key sent through GNOME's input method (IBus) goes to whichever window has the keyboard when it comes back from there. With the desktop so busy that this takes longer than a look at the windows, up to four letters can still land in a window that comes up at that moment; Enter was not seen to.
+Having GNOME itself refuse keys for another window (a keyboard of the extension's own) did not help, since the keys wait after that check; it was taken out again.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
