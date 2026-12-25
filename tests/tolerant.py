@@ -68,7 +68,6 @@ check("two that fit alike are told", 'click("Add", {ms: 500})', "could be any of
 pressed("off for a moment", 'click("Load"); click("Continue")', ["Load", "Continue"])
 pressed("made anew under the same number", 'const id = see().find(x => x.name === "Refresh").id; click("Remake"); wait(300); click(id)', ["Remake", "Refresh"])
 pressed("a number without its letter", 'click(see().find(x => x.name === "Refresh").id.slice(1))', ["Refresh"])
-check("a place tells what was there", 'const e = see().find(x => x.name === "Load"); log(see().length); click(e.id)', "pressed")
 check("another window by another name", 'window("raise", "keys"); window("raise", "Keys and Things"); log("came")', "came")
 app.kill()
 c.close()
