@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Stands in for the Claude CLI, to time everything around the model: it answers at once with the program FAKE_CLAUDE/asks.json has for the request, runs it
-through the real tool server, and notes in FAKE_CLAUDE/log when each request came and what it would have to be sent with. The last picture it was given is kept as FAKE_CLAUDE/picture."""
+through the real tool server, and notes in FAKE_CLAUDE/log when each request came and what it would have to be sent with. The last picture it was given is kept as FAKE_CLAUDE/picture, the last text as FAKE_CLAUDE/last."""
 import base64, json, os, pathlib, subprocess, sys, time
 at = pathlib.Path(os.environ["FAKE_CLAUDE"]); args = sys.argv[1:]
 if args[:2] == ["auth", "status"]: print('{"loggedIn": true}'); sys.exit()
@@ -21,6 +21,7 @@ if opt("--mcp-config"):
     pc = subprocess.Popen([s["command"], *s["args"]], env={**os.environ, **s["env"]}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "0"}}); rpc("notifications/initialized", {}, False); system += len(json.dumps(rpc("tools/list", {})))
 def parts(content):
+    (at / "last").write_text(content if isinstance(content, str) else "\n".join(b.get("text", "") for b in content))
     if isinstance(content, list) and (p := [b.get("data") or b["source"]["data"] for b in content if b["type"] == "image"]): (at / "picture").write_bytes(base64.b64decode(p[-1]))
     return [("text", len(content.encode()))] if isinstance(content, str) else [(b["type"], len(b.get("text", "").encode()) or len(b.get("data") or b.get("source", {}).get("data", ""))) for b in content]
 def start():
@@ -42,6 +43,7 @@ for line in sys.stdin:
         event({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": tool, "name": "mcp__pc__go"}})
         event({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps({"code": code})}})
         event({"type": "content_block_stop", "index": 0}); event({"type": "message_stop"})
+        if not os.environ.get("FAKE_EAGER"): time.sleep(.05)  # the real one is some time about it, too
         r = rpc("tools/call", {"name": "go", "arguments": {"code": code}, "_meta": {"claudecode/toolUseId": tool}}); talk += parts(r.get("content") or [])
         out({"type": "control_request", "request_id": tool, "request": {"subtype": "hook_callback", "callback_id": "over", "input": {}}})
         while (a := json.loads(sys.stdin.readline())).get("type") != "control_response": pass

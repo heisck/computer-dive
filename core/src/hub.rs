@@ -398,6 +398,7 @@ impl Hub {
                         Err(e) => (json!([{"type": "text", "text": format!("{e:#}")}]), true),
                     };
                     let _ = tx.send(json!({"id": m["id"], "content": content, "error": error}));
+                    crate::mark("sent");
                 });
             }
             ("voice", "clause") => {

@@ -134,6 +134,15 @@ impl Map {
         (n * 3 > (x2.saturating_sub(x)) * (y2.saturating_sub(y))).then(|| ([x, y, x2 - x, y2 - y].map(|v| v as f64 * CELL), n as f64 / ((r - l) * (b - t)) as f64))
     }
 
+    /// Whether something still stands where there `was` something, without being `told` of any more.
+    pub fn lost(&self, was: &[[f64; 4]], told: &[[f64; 4]]) -> bool {
+        let told: Vec<_> = told.iter().map(|b| self.squares(*b, 1)).collect();
+        was.iter().map(|b| self.squares(*b, 0)).any(|[l, t, r, b]| {
+            let open = (t..b).flat_map(|y| (l..r).map(move |x| (x, y))).filter(|&(x, y)| self.cells[y * self.cw + x].0 > 0.0 && !told.iter().any(|s| (s[0]..s[2]).contains(&x) && (s[1]..s[3]).contains(&y)));
+            open.count() > 2
+        })
+    }
+
     /// The squares `r` touches, and `more` around them: left, top, right, bottom.
     fn squares(&self, r: [f64; 4], more: usize) -> [usize; 4] {
         let n = |v: f64, most: usize| (v.max(0.0) as usize).min(most);
@@ -481,6 +490,9 @@ mod tests {
         let words = [0.0, 0.0, 640.0, 800.0];
         let (photo, share) = m.untold(all, &[words]).unwrap();
         assert!((photo[0] - 853.0).abs() < 17.0 && (photo[1] - 533.0).abs() < 17.0 && photo[2] > 400.0 && photo[3] > 240.0 && (0.08..0.12).contains(&share), "{photo:?} {share}");
+        // Something still stands there that nobody tells of, but not on an empty screen.
+        assert!(m.lost(&[[850.0, 530.0, 430.0, 270.0]], &[words]) && !m.lost(&[words], &[words]));
+        assert!(!map(&vec![255u8; W * H * 4]).lost(&[words], &[]));
         assert!(m.untold(all, &[words, [850.0, 530.0, 430.0, 270.0]]).is_none());
         assert!(map(&vec![255u8; W * H * 4]).untold(all, &[]).is_none());
     }

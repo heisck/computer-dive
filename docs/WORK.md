@@ -60,10 +60,6 @@ Result (D2 to D4; D1 was handed to the helper on what comes before the model):
 
 ## E. Thinking
 Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
-To compare on real jobs, short ones and ones that need thought: low as now, low with the shortest thinking, medium, high.
-**The rule:** the short one is kept if it is quicker and at most 4 to 5 points less often right.
-## E. Thinking
-Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
 **The rule:** the shorter one is kept if it is quicker and at most 4 to 5 points less often right.
 
 **A cap does nothing.** Three jobs that need long thought, thinking tokens: as now 181, 556, 213; `MAX_THINKING_TOKENS` 1024: 155, 547, 210; 500: 166, 714, 182; 100: 221, 654, 201; 0: 158, 717, 82. A budget of 1024 sent past the CLI: 126, 725, 178.
@@ -99,6 +95,8 @@ Asked for on the 25th in the evening: everything around the model in millisecond
 - The language of the programs: 100 lines run in 2 ms.
 
 ## Where the work runs
-To be filled in once it stands.
+- **On the laptop:** everything with a desktop, and the Rust builds. `scripts/turn.sh desk|build|alone CMD` takes turns, so that tests run side by side without upsetting each other's times. Each piece of work has its own worktree and its own `core/target`.
+- **On Google Colab (2 cores, no GPU):** long work on numbers and sound. A copy of Fedora 45 stands there with the same tools as the laptop. Its two cores are slow for builds (the first took 42 minutes beside the voice work; all 83 of the core's own tests passed there), and it refuses what GNOME needs to run at a usable speed (over 90 seconds just to start), so desktop tests stay here.
+- **Never on Colab:** session logs, the user's voice, sign-ins.
 
 ## Found on the way
