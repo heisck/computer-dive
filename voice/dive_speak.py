@@ -27,6 +27,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import dive_clean                                      # noqa: E402
 import speak_models                                    # noqa: E402
 from dive_link import SocketLink                       # noqa: E402
 from speak_text import Pieces                          # noqa: E402
@@ -37,6 +38,7 @@ BLOCK = 0.02
 MINE = "mine"
 READ = "The sky was clear this morning, so I walked along the river and thought about the days ahead."
 LEAST, MOST = 3.0, 20.0                                # seconds of a recording that can be used
+NOISY = "It is too noisy here. Try again where it is quiet."
 
 
 def _die_with_parent():
@@ -207,21 +209,32 @@ class Recorder:
         return np.frombuffer(bytes(self.sound[:len(self.sound) // 2 * 2]), "<i2").astype(np.float32) / 32768
 
 
-def usable(a: np.ndarray, rate: int) -> tuple[np.ndarray, str]:
-    """The words without the silence around them, or what is wrong with them."""
+def usable(a: np.ndarray, rate: int, clean=None) -> tuple[np.ndarray, str]:
+    """The words without the noise behind them and the silence around them, or what is wrong with them."""
     n = int(rate * 0.02)
-    loud = np.sqrt(np.mean(a[:len(a) // n * n].reshape(-1, n) ** 2, axis=1)) if len(a) >= n else np.zeros(1)
-    top = float(np.percentile(loud, 95))
+
+    def levels(x):
+        loud = np.sqrt(np.mean(x[:len(x) // n * n].reshape(-1, n) ** 2, axis=1)) if len(x) >= n else np.zeros(1)
+        return loud, float(np.percentile(loud, 95))
+    raw, (loud, top) = a, levels(a)
     if top < 0.004:
         return a, "Nothing was heard. Is the microphone on?"
+    if clean:
+        a = clean(raw, rate)
+        if dive_clean.removed_db(raw, a) < dive_clean.NOISY_DB:
+            return raw, NOISY
+        loud, top = levels(a)
     on = np.flatnonzero(loud > max(0.1 * top, 0.002))
-    a = a[max(0, on[0] - 8) * n:(on[-1] + 10) * n]
+    if not len(on):
+        return raw, NOISY
+    words = slice(max(0, on[0] - 8) * n, (on[-1] + 10) * n)
+    a, raw = a[words], raw[words]
     if len(a) < LEAST * rate:
         return a, "That was too short. Read all of it."
-    if float(np.mean(np.abs(a) > 0.985)) > 0.002:
+    if float(np.mean(np.abs(raw) > 0.985)) > 0.002:
         return a, "That was too loud. Move back a little and read it again."
     if float(np.percentile(loud, 10)) > 0.25 * top:
-        return a, "It is too noisy here. Try again where it is quiet."
+        return a, NOISY
     return a * min(8.0, 0.7 / max(1e-3, float(np.max(np.abs(a))))), ""
 
 
@@ -231,6 +244,7 @@ class Speaker:
     def __init__(self, link, model=None, folder: Path | None = None):
         self.link = link
         self.folder = folder or data() / "voices"
+        self.clean = speak_models.cleaner()
         self.model = model or speak_models.load()
         self.voice = ""
         self.pieces = Pieces()
@@ -299,10 +313,28 @@ class Speaker:
     def _mine(self):
         """Makes their voice known to the model, if there is one."""
         if (self.folder / "mine.wav").exists():
+            if self.clean and not (self.folder / "mine.clean").exists():
+                self._clean_old()
             try:
                 self.model.know(MINE, self.folder, READ)
             except Exception as exc:                   # noqa: BLE001
                 self.link.send({"t": "error", "detail": f"your own voice can't be used: {exc}"})
+
+    def _clean_old(self):
+        """A voice learnt before recordings were cleaned is learnt again from a cleaned one, once. The recording stays beside it."""
+        (self.folder / "mine.clean").touch(0o600)      # first: whatever goes wrong, it is not tried at every start
+        try:
+            was = (self.folder / "mine.wav").read_bytes()
+            with wave.open(str(self.folder / "mine.wav")) as w:
+                rate, raw = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32768
+            audio, wrong = usable(raw, rate, self.clean)
+            if wrong or rate != self.model.rate:
+                return
+            self.keep(audio)
+            with os.fdopen(os.open(self.folder / "mine.before.wav", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                f.write(was)
+        except Exception as exc:                       # noqa: BLE001  (the voice they have is as good as before)
+            print(f"dive-speak: cleaning your voice: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
     def names(self) -> list[str]:
         return self.model.voices()
@@ -318,7 +350,7 @@ class Speaker:
     def _read(self):
         """The reading is over."""
         self.recorder.stop()
-        audio, wrong = usable(self.recorder.audio(), self.recorder.rate)
+        audio, wrong = usable(self.recorder.audio(), self.recorder.rate, self.clean)
         self.sound = None if wrong else audio
         self._show("ready" if wrong else "recorded", wrong)
 
@@ -402,6 +434,8 @@ class Speaker:
             os.chmod(made, 0o600)
             made.rename(self.folder / made.name)
         new.rmdir()
+        if self.clean:
+            (self.folder / "mine.clean").touch(0o600)
 
     def forget(self):
         """The recording and the voice made from it, on disk and in the model."""

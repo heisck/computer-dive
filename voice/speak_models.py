@@ -20,6 +20,8 @@ from typing import Iterator
 
 import numpy as np
 
+import dive_clean
+
 ROOT = Path(__file__).resolve().parent.parent
 FILES = {                                              # name: (bytes, sha256)
     "neutts-backbone-q8_0.gguf": (54083840, "03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119"),
@@ -27,7 +29,10 @@ FILES = {                                              # name: (bytes, sha256)
     "neutts-voice-encoder-q8_0.gguf": (49207712, "716fae94ff76eabd4dca162e6b07f37f4c8b020478bf67ee84dc0b7f9a7a4f08"),
     "LICENSE": (None, None),
     "THIRD_PARTY_NOTICES.md": (None, None),
+    "dpdfnet2_48khz_hr.onnx": (10493337, "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b"),
 }
+CLEANER = "dpdfnet2_48khz_hr.onnx"                     # what takes the noise out of a recording (dive_clean.py); speaking works without it
+ELSEWHERE = {CLEANER: f"https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/{CLEANER}"}
 # Unchanged copies of Neuphonic's files, whose own page (neuphonic/neutts-mini-1) asks for an account.
 FROM = "https://huggingface.co/heisck/computer-dive-voice/resolve/c266a4b3d7f7b0632a2710dbe20338729a27cc32/"
 
@@ -43,7 +48,7 @@ def _sum(at: Path) -> str:
 
 def fetch(to: Path | None = None, base: str | None = None) -> None:
     """Gets what isn't there yet. A broken-off download goes on where it was."""
-    to, base = to or folder(), base or os.environ.get("DIVE_SPEAK_FROM") or FROM
+    to, base = to or folder(), base or os.environ.get("DIVE_SPEAK_FROM")
     to.mkdir(parents=True, exist_ok=True)
     for name, (size, digest) in FILES.items():
         at, part = to / name, to / f"{name}.part"
@@ -53,13 +58,14 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
         if size is None or have >= size:               # nothing to go on from
             part.unlink(missing_ok=True)
             have = 0
-        ask = urllib.request.Request(base + name, headers={"Range": f"bytes={have}-"} if have else {})
+        url = base + name if base else ELSEWHERE.get(name, FROM + name)
+        ask = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
         try:
             with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if r.status == 206 else "wb") as f:
                 while block := r.read(1 << 18):
                     f.write(block)
         except urllib.error.HTTPError as exc:
-            sys.exit(f"{name}: {urllib.parse.urlsplit(base).hostname} answered {exc.code} {exc.reason}")
+            sys.exit(f"{name}: {urllib.parse.urlsplit(url).hostname} answered {exc.code} {exc.reason}")
         except (OSError, http.client.HTTPException) as exc:
             sys.exit(f"The connection broke at {name} ({exc}). Run this again, it goes on from there.")
         if digest and _sum(part) != digest:
@@ -78,7 +84,7 @@ class NeuTTS:
         os.environ["DO_NOT_TRACK"] = "1"
         os.environ["HF_HUB_OFFLINE"] = "1"
         at = folder()
-        if lacking := [n for n, (size, _) in FILES.items() if size and not (at / n).exists()]:
+        if lacking := [n for n, (size, _) in FILES.items() if size and n != CLEANER and not (at / n).exists()]:
             raise FileNotFoundError(f"the voice isn't installed ({lacking[0]} isn't in {at}); voice/dive_speak.py --fetch gets it")
         from neutts import NeuTTSMini
         self._tts = NeuTTSMini(str(at), n_threads=int(os.environ.get("DIVE_SPEAK_THREADS", "2")), seed=7, neural_engine="off", watermark=False, telemetry=False)
@@ -122,6 +128,12 @@ class NeuTTS:
         if name in self._own:
             self._tts.remove_voice(name)
             self._own.remove(name)
+
+
+def cleaner():
+    """What takes the noise out of a recording, if it is there."""
+    at = folder() / CLEANER
+    return (lambda audio, rate: dive_clean.denoise(audio, rate, at)) if at.exists() else None
 
 
 def load():

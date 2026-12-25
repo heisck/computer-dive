@@ -58,7 +58,10 @@ stt/.venv/bin/python voice/dive_speak.py --wav out.wav "Some words."    # into a
 ```
 
 The user's own voice is `voices/mine.wav` (what they read) and `voices/mine.mtv` (what the model made of it) in `~/.local/share/computer-dive`, readable by
-them only. "Delete my voice" in the panel removes both.
+them only. Before it is learnt, the noise behind them is taken out of the recording (`dive_clean.py`: DPDFNet-2 at 48 kHz by Ceva, Apache 2.0, 10 MB,
+fetched with the voice; [measured](../docs/MEASUREMENTS.md)). Where the noise is about as loud as the voice, they are asked to read again somewhere quiet.
+Only the recording for a voice is cleaned, never what is heard while Dive is used. A voice learnt before this is cleaned once, at the next start, and the
+recording it was made from stays as `mine.before.wav`. "Delete my voice" in the panel removes all of it.
 
 ## Files
 
@@ -76,6 +79,7 @@ them only. "Delete my voice" in the panel removes both.
 | `dive_speak.py` | answers said aloud, and the recording of one's own voice |
 | `speak_text.py` | what of an answer is said, and in which pieces (pure Python) |
 | `speak_models.py` | the model that speaks |
+| `dive_clean.py` | the noise taken out of a recording before a voice is learnt from it |
 | `bench.py` | latency, clause and WER benchmark |
 
 ## Test
