@@ -1970,7 +1970,9 @@ impl App {
         loop {
             let w = self.others().await;
             let seen = a.look(&w, None).await;
-            if let Some(n) = a.find(on).or_else(|| a.find_words(on)) {
+            // A bare number is a control's, unless something is called so: "7" of a calculator.
+            let number = || on.chars().all(|c| c.is_ascii_digit()).then(|| a.find(&format!("d{on}"))).flatten();
+            if let Some(n) = a.find(on).or_else(|| a.find_words(on)).or_else(number) {
                 return Ok(n);
             }
             if a.gone(on).await {
@@ -1986,7 +1988,11 @@ impl App {
             }
             if Instant::now() > end {
                 let t = seen.map(|w| w.app).unwrap_or_else(|_| "the window".into());
-                bail!("no \"{on}\" in {t}");
+                // So that the next try is right.
+                let names = a.names();
+                let near = matching::nearest(on, names.iter().map(String::as_str));
+                let there = if near.is_empty() { String::new() } else { format!("; there is: {}", near.join(" | ")) };
+                bail!("no \"{on}\" in {t}{there}");
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
