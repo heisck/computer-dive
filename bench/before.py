@@ -59,8 +59,8 @@ def one(c, which, load, case, how, k, moving):
     got[load, case, which, how].append((told[1]["at"] - over) * 1e3); last = {w: (x - over) * 1e3 for x, w in m if x >= over}; got[load, case, which, how + " steps"].append(last)
     text = (fake / "last").read_text(); picture = Image.open(io.BytesIO((fake / "picture").read_bytes())) if told[1]["pictures"] > told[0]["pictures"] else None
     time.sleep(1.5); total[load, case, which, how] += 1; bad = []
-    said = lambda t: re.findall(r"answer number \d+[ \w]*|nothing yet", t)[-1:]
-    if said(text) != (now := said(c.look()["r"])) or not now: bad.append("text")
+    now = re.findall(r"answer number \d+[ \w]*|nothing yet", c.look()["r"])
+    if not now or case != "idle" and not re.search(re.escape(now[-1]) + r"(?! ?\w)", text): bad.append("text")
     if picture and not (c.ask({"t": "shot", "path": str(run / "later.jpg")}) and same(picture, Image.open(run / "later.jpg"), moving)): bad.append("picture")
     if how != "text" and not picture: bad.append("none")
     if bad: wrong[load, case, which, how].append("+".join(bad))

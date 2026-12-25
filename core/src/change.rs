@@ -85,7 +85,7 @@ pub struct Tiles {
 impl Tiles {
     /// Of the newest frame, and which one that is.
     pub fn take(f: &Frames) -> (Tiles, u64) {
-        f.each_row(|| Tiles::default(), |t, y, row| t.add(y, row))
+        f.each_row(Tiles::default, |t, y, row| t.add(y, row))
     }
 
     /// Of a whole frame.
@@ -135,10 +135,10 @@ impl Squares {
     }
 }
 
-/// So often a square has to have changed, over at least and at most this time, for it to be one that moves by itself: a film, a sign that turns, a
+/// So often a square has to have changed, this far apart and within this time, for it to be one that moves by itself: a film, a sign that turns, a
 /// caret. What an action brings, a fade say, is over sooner.
 const OFTEN: usize = 4;
-const LONG: Duration = Duration::from_millis(600);
+const APART: Duration = Duration::from_millis(200);
 const LATELY: Duration = Duration::from_millis(2500);
 
 /// Goes with the screen from frame to frame: since when each part of it has been at rest, and which parts never are.
@@ -148,8 +148,29 @@ pub struct Stir {
     seq: u64,
     /// The side of a square, as windows count it.
     side: f64,
-    /// When each square last changed, the newest first.
-    moves: Vec<[Option<Instant>; OFTEN]>,
+    moves: Vec<Moves>,
+}
+
+/// When a square last changed, and some of the times it did before, the newest first.
+#[derive(Clone, Default)]
+struct Moves {
+    last: Option<Instant>,
+    some: [Option<Instant>; OFTEN],
+}
+
+impl Moves {
+    fn add(&mut self, at: Instant) {
+        self.last = Some(at);
+        if self.some[0].is_none_or(|t| at.saturating_duration_since(t) >= APART) {
+            self.some.rotate_right(1);
+            self.some[0] = Some(at);
+        }
+    }
+
+    /// It moves by itself.
+    fn restless(&self, at: Instant) -> bool {
+        self.some[OFTEN - 1].is_some_and(|t| at.saturating_duration_since(t) <= LATELY)
+    }
 }
 
 impl Stir {
@@ -168,8 +189,7 @@ impl Stir {
             self.moves = vec![Default::default(); now.at.len()];
         } else {
             for i in now.differ(&self.now) {
-                self.moves[i].rotate_right(1);
-                self.moves[i][0] = Some(at);
+                self.moves[i].add(at);
             }
         }
         self.side = SIDE as f64 / dense;
@@ -180,15 +200,10 @@ impl Stir {
         self.now.clone()
     }
 
-    fn restless(m: &[Option<Instant>; OFTEN], at: Instant) -> bool {
-        let [Some(last), .., Some(first)] = m else { return false };
-        last.duration_since(*first) >= LONG && at.saturating_duration_since(*first) <= LATELY
-    }
-
     /// The squares that move by themselves.
     pub fn busy(&self) -> Squares {
         let at = Instant::now();
-        Squares { across: self.now.across, side: self.side, at: self.moves.iter().map(|m| Self::restless(m, at)).collect() }
+        Squares { across: self.now.across, side: self.side, at: self.moves.iter().map(|m| m.restless(at)).collect() }
     }
 
     fn within(&self, i: usize, rects: &[[f64; 4]]) -> bool {
@@ -199,7 +214,7 @@ impl Stir {
     /// When anything last changed but for `ours` and what moves by itself. None: not since this began.
     pub fn last(&self, ours: &[[f64; 4]]) -> Option<Instant> {
         let at = Instant::now();
-        self.moves.iter().enumerate().filter(|(i, m)| m[0].is_some() && !Self::restless(m, at) && !self.within(*i, ours)).filter_map(|(_, m)| m[0]).max()
+        self.moves.iter().enumerate().filter(|(i, m)| m.last.is_some() && !m.restless(at) && !self.within(*i, ours)).filter_map(|(_, m)| m.last).max()
     }
 
     /// How much of the screen is no longer as it was `then`, but for `ours`: of what moved by itself then (`busy`) and still does, and of the rest.
@@ -207,7 +222,7 @@ impl Stir {
         let now = Instant::now();
         let (mut alone, mut rest) = (0, 0);
         for i in self.now.differ(then).filter(|i| !self.within(*i, ours)) {
-            let all_along = busy.at.get(i) == Some(&true) && Self::restless(&self.moves[i], now);
+            let all_along = busy.at.get(i) == Some(&true) && self.moves[i].restless(now);
             *(if all_along { &mut alone } else { &mut rest }) += 1;
         }
         let part = |n: i32| n as f64 / self.now.at.len().max(1) as f64;
@@ -343,6 +358,33 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_moves_by_itself_is_told_apart_from_what_was_done() {
+        let (w, h) = (320, 160);
+        let screen = |film: u8, text: u8| {
+            let mut px = vec![200u8; w * h * 4];
+            // A film in one square, and in another far from it a single pixel that is a little different.
+            (0..20).for_each(|y| px[(y * w + 8) * 4..][..40].fill(film));
+            px[(100 * w + 200) * 4] = text;
+            Tiles::of(&px, w)
+        };
+        let ago = |ms: u64| Instant::now() - Duration::from_millis(ms);
+        let mut s = Stir::default();
+        s.add(screen(0, 200), 1.0, ago(1000));
+        // Forty pictures a second for a quarter of a second are a fade, not a film.
+        (1..10).for_each(|i| s.add(screen(i, 200), 1.0, ago(1000 - i as u64 * 25)));
+        assert!(s.busy().share() == 0.0 && s.last(&[]).is_some());
+        (10..40).for_each(|i| s.add(screen(i, 200), 1.0, ago(1000 - i as u64 * 25)));
+        let (then, busy) = (s.now(), s.busy());
+        assert_eq!((busy.share(), s.last(&[])), (1.0 / 50.0, None));
+        s.add(screen(90, 200), 1.0, ago(10));
+        assert_eq!(s.since(&then, &busy, &[]), (1.0 / 50.0, 0.0));
+        s.add(screen(91, 201), 1.0, ago(0));
+        assert_eq!(s.since(&then, &busy, &[]), (1.0 / 50.0, 1.0 / 50.0));
+        assert_eq!(s.since(&then, &busy, &[[190.0, 90.0, 20.0, 20.0]]).1, 0.0);
+    }
+
     #[test]
     fn sees_what_changed_and_where() {
         let (w, h) = (300, 200);

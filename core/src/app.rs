@@ -876,7 +876,7 @@ impl App {
             let far = self.view.lock().unwrap().as_ref().is_some_and(|v| v.now().far > crate::change::NEW);
             let have = match self.ready.words.try_lock() {
                 Ok(w) => w.as_ref().filter(|w| self.same(&w.then, Duration::MAX)).map(|w| w.rested),
-                Err(_) => Some(Duration::MAX).filter(|_| now(&self.ready.read)),
+                Err(_) => now(&self.ready.read).then_some(Duration::MAX),
             };
             // Read once more after a while, for what came late.
             let when = if have.is_some() { LATER } else if far { ms(150) } else { ms(280) };
