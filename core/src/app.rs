@@ -879,7 +879,7 @@ impl App {
                 Err(_) => now(&self.ready.read).then_some(Duration::MAX),
             };
             // Read once more after a while, for what came late.
-            let when = if have.is_some() { LATER } else if far { ms(150) } else { ms(280) };
+            let when = if have.is_some() { LATER } else if far { ms(100) } else { ms(280) };
             if at(when, have.is_some_and(|r| r >= LATER)) {
                 let me = self.clone();
                 tokio::spawn(async move { me.read_ahead(working, rest).await });
@@ -2917,8 +2917,8 @@ impl App {
         if !ahead {
             self.back_to_work().await;
         }
-        // Nobody looks at it again after this, so it isn't followed any longer. Without an action since, it only is while it is being read.
-        let view = self.view.lock().unwrap().take().filter(|v| v.lives()).or_else(|| self.watch());
+        // Without an action since, the screen is only followed while it is being read.
+        let view = self.view.lock().unwrap().clone().filter(|v| v.lives()).or_else(|| self.watch());
         let (Some(v), Some(a), true) = (view, &self.a11y, ahead || self.here().await == Place::Desk) else {
             self.settle().await;
             let seen = self.look(who, false, max).await;
@@ -2950,6 +2950,8 @@ impl App {
                 most = 150;
                 continue;
             }
+            // Nobody looks at it again after this, so it isn't followed any longer.
+            self.unwatch();
             return (told, picture);
         }
     }
