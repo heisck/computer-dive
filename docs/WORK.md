@@ -62,11 +62,37 @@ Result (D2 to D4; D1 was handed to the helper on what comes before the model):
 Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
 To compare on real jobs, short ones and ones that need thought: low as now, low with the shortest thinking, medium, high.
 **The rule:** the short one is kept if it is quicker and at most 4 to 5 points less often right.
+## E. Thinking
+Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
+**The rule:** the shorter one is kept if it is quicker and at most 4 to 5 points less often right.
+
+**A cap does nothing.** Three jobs that need long thought, thinking tokens: as now 181, 556, 213; `MAX_THINKING_TOKENS` 1024: 155, 547, 210; 500: 166, 714, 182; 100: 221, 654, 201; 0: 158, 717, 82. A budget of 1024 sent past the CLI: 126, 725, 178.
+A budget of 100, `disabled` and an effort `minimal` are refused by the service (400). What is left is the wording.
+
+**One request at a time** (`bench/minds.py 4`, 26 jobs, four rounds, all ways at the same moment; right by what the program would have done; ms, median, p95):
+
+| | Only doing (8 jobs): begins | Needs thought (14): begins, written | Needs long thought (4): begins, written | Right, of 104 |
+|---|--:|--:|--:|--:|
+| low, as now | 1184 | 2078, 2420 | 3684 (11544), 3886 (14357) | 104 |
+| low, Anthropic's line for the least thinking | 1180 | 2081, 2392 | 4066 (13244), 4338 (15124) | 104 |
+| low, "never think before you write, let the program do the sums" | 1234 | 1962, 2373 | **1400 (2117), 3262 (4565)** | 103 |
+| medium (208 runs) | 1190 | 2202, 2546 | 3705 (11175), 4608 (13361) | 206 of 208 |
+| high | 1154 | 2656, 2936 | 4648 (11342), 5734 (14870) | 104 |
+
+So more effort is no better here and slower. Whether the third line holds in whole jobs on a real desktop is measured below.
 
 ## F. Voice
 | | What is wrong | Done when |
 |---|---|---|
 | F1 | Noise behind the speaker ends up in a cloned voice. | The recording is cleaned before it is learnt; measured on speech with fan, street and room noise mixed in: less noise in the copy, the voice as like as before. |
+
+## G. Every step from the screen to the act
+Asked for on the 25th in the evening: everything around the model in milliseconds, always the same, on a busy laptop too, and from the picture to the act within a second where the model allows it. It goes on until the job is done.
+| | Part | Done when |
+|---|---|---|
+| G1 | **Before the model**: seeing that something changed, the picture, the text, the message | A list of every step with its time, quiet and under load. What is sent is ready beforehand: 10 ms at the median from "the program is over" to "sent", p95 close to it, and nothing sent that is older than the last change. |
+| G2 | **The model**: how much it is sent, how long until the first sign, why it asks and looks again, when it gives up | Fewer and shorter steps for the same jobs; it stops only when the job is done or can't be done by anybody. |
+| G3 | **After the model**: from the first letter it writes to the act on the screen | Each kind of act with its time; what is ours in single milliseconds; nothing waits that needn't. |
 
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
