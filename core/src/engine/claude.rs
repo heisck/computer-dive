@@ -23,18 +23,36 @@ pub fn start(spec: &Spec, cmds: Cmds, out: Msgs) -> Result<()> {
     begin(spec, "", cmds, out)
 }
 
+/// The CLI, without what belongs to a Claude session that we may have been started from. A plugin of that one is loaded here too, and if it
+/// looks at tool calls, the CLI holds each program back until all of it is written.
+fn cli() -> Command {
+    let mut c = Command::new("claude");
+    let inside = std::env::var_os("CLAUDECODE").is_some();
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy().into_owned();
+        if k == "CLAUDE_CODE_PLUGIN_DIRS" || inside && k.starts_with("CLAUDE") && !["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"].contains(&k.as_str()) {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
 /// With tools of the CLI's own, by name.
 pub fn begin(spec: &Spec, tools: &str, cmds: Cmds, out: Msgs) -> Result<()> {
     let dir = crate::paths::runtime();
     let c = &spec.choice;
-    let mut cli = Command::new("claude");
+    let mut cli = cli();
     cli.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .args(["--model", c.model(), "--effort", c.effort()])
-        // Its thinking in a few words, for the session log.
-        .args(["--thinking-display", "summarized"])
+        // What it thinks isn't asked for: the program would only begin once somebody had summed the thinking up, 0.8 s later. DIVE_THOUGHTS=1 has it in the session log.
+        .args(["--thinking-display", if std::env::var_os("DIVE_THOUGHTS").is_some() { "summarized" } else { "omitted" }])
         .args(["--strict-mcp-config", "--setting-sources", "", "--tools", tools, "--no-session-persistence"])
         .args(["--system-prompt", &spec.system])
         .env("ENABLE_TOOL_SEARCH", "false")
+        // Without this the service hands a program over only when it is whole, 2.4 ms later for each letter of it.
+        .env("CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "1")
+        // About its folder, its shell and how to write scripts, none of which is ours.
+        .env("CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO", "1")
         .env("MCP_TOOL_TIMEOUT", "900000")
         // After some silent steps it tells the model to keep the user updated; here the label under the icon does that.
         .env("CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS", "1000000")
@@ -60,7 +78,7 @@ pub fn begin(spec: &Spec, tools: &str, cmds: Cmds, out: Msgs) -> Result<()> {
 /// Finds something out on the web, apart from the conversation and without the user's browser.
 pub async fn look_up(model: &str, question: &str) -> Result<String> {
     const HOW: &str = "Look it up on the web and answer in at most 150 words, only what helps to do it. Search once or twice; open a page, a guide or a video's description only if the results don't settle it.";
-    let mut cli = Command::new("claude");
+    let mut cli = cli();
     cli.args(["-p", "--model", model, "--effort", "low", "--strict-mcp-config", "--setting-sources", "", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"])
         .args(["--no-session-persistence", "--system-prompt", HOW, "--", question])
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
