@@ -24,6 +24,10 @@ struct Run {
 
 /// Told when all of a sentence had been passed on before it was over.
 pub const THAT_WAS_IT: &str = "(That was the whole sentence.)";
+/// Half a sentence that comes in while the model is at a job waits for the rest, so that it is woken once, with all of it.
+/// It goes as it is once no new word has come for so long, or after so long at the most.
+const HALF_PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
+const HALF_LONGEST: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Default)]
 struct Turn {
@@ -40,6 +44,8 @@ struct Turn {
     asks: u32,
     /// The program itself ended it.
     over: bool,
+    /// The last program said that the job is done, though the model was asked once more, for a picture say.
+    done: bool,
     /// Times the model was asked.
     steps: u32,
     /// How many of the messages the answer now being written takes in, and how many the next one will.
@@ -102,6 +108,9 @@ pub struct Brain {
     alive: AtomicBool,
     /// The user said more while an action was running: the model should hear it now, not after the page has come to rest.
     more: tokio::sync::Notify,
+    /// Half a sentence not yet passed on, since when, and when a word for us last came.
+    half: Mutex<Option<(String, Instant)>>,
+    grew: Mutex<Instant>,
     /// Runs the model's programs.
     live: std::sync::OnceLock<Live>,
     /// The last program ended the job itself, so the engine needn't ask the model again.
@@ -234,6 +243,8 @@ impl Brain {
             added: Default::default(),
             alive: Default::default(),
             more: Default::default(),
+            half: Default::default(),
+            grew: Mutex::new(Instant::now()),
             live: Default::default(),
             over: Default::default(),
             going: Default::default(),
@@ -353,6 +364,36 @@ impl Brain {
         format!("nothing; just finished: {before}{ask}{}", if reply.is_empty() { String::new() } else { format!(" → {reply}") })
     }
 
+    /// The user's sentence got longer.
+    pub fn grew(&self) {
+        *self.grew.lock().unwrap() = Instant::now();
+    }
+
+    /// Keeps half a sentence until its rest comes, which takes it along; a pause, the end of the work or time running out sends it as it is.
+    fn hold(self: &Arc<Self>, text: String, since: Instant) {
+        self.grew();
+        *self.half.lock().unwrap() = Some((text, since));
+        // As before what can't be taken back: the model hasn't heard this yet.
+        self.app.unheard.send_replace(true);
+        let me = self.clone();
+        let wait: futures_util::future::BoxFuture<'static, ()> = Box::pin(async move {
+            let text = loop {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let mut half = me.half.lock().unwrap();
+                let Some((_, from)) = &*half else { return };
+                let paused = me.grew.lock().unwrap().elapsed() >= HALF_PAUSE;
+                if paused || from.elapsed() >= HALF_LONGEST || !me.working() {
+                    let Some((text, _)) = half.take() else { return };
+                    break text;
+                }
+            };
+            if let Err(e) = me.put(&text, true, None, false).await {
+                me.app.say(&format!("{e:#}"), "warn", &Value::Null);
+            }
+        });
+        tokio::spawn(wait);
+    }
+
     /// Leaves what was just worked on where `doing` finds it.
     fn finished(&self, ask: &str, answer: String) {
         let mut jobs = self.jobs.lock().unwrap();
@@ -389,26 +430,37 @@ impl Brain {
 
     /// The sentence the model has the beginning of was heard better at its end: `whole` is all of it.
     pub async fn reheard(self: &Arc<Self>, whole: &str) -> Result<()> {
+        // What was still being kept of it is part of the whole.
+        self.half.lock().unwrap().take();
         if let Some(w) = self.restart(whole.into()).await {
-            return self.put(&w, false, None).await;
+            return self.put(&w, false, None, true).await;
         }
         if let Some(g) = self.goal.lock().unwrap().as_mut().filter(|g| g.unfinished) {
             (g.text, g.unfinished) = (whole.into(), false);
         }
-        self.put(&format!("(Part of that sentence was misheard. All of it, heard better: \"{whole}\" Go by this from here on, and put right what you did because of the other words.)"), false, None).await
+        self.put(&format!("(Part of that sentence was misheard. All of it, heard better: \"{whole}\" Go by this from here on, and put right what you did because of the other words.)"), false, None, true).await
     }
 
     /// `unfinished` = the user is still talking.
     pub async fn ask(self: &Arc<Self>, text: &str, unfinished: bool) -> Result<()> {
         let whole = if text.starts_with('(') { None } else { self.anew(text).await };
-        self.put(text, unfinished, whole).await
+        self.put(text, unfinished, whole, true).await
     }
 
-    async fn put(self: &Arc<Self>, text: &str, unfinished: bool, whole: Option<String>) -> Result<()> {
+    /// `keep`: half a sentence may wait for its rest.
+    async fn put(self: &Arc<Self>, text: &str, unfinished: bool, whole: Option<String>, keep: bool) -> Result<()> {
         let t0 = Instant::now();
+        let text = whole.as_deref().unwrap_or(text);
+        // What was kept of the sentence goes with what comes next, or with the word that it is over.
+        let kept = (!text.starts_with('(') || text == THAT_WAS_IT).then(|| self.half.lock().unwrap().take()).flatten();
+        let (joined, since) = match kept {
+            Some((half, since)) if text == THAT_WAS_IT => (half, Some(since)),
+            Some((half, since)) => (format!("{half} {text}"), Some(since)),
+            None => (text.into(), None),
+        };
+        let text = joined.as_str();
         // Not the user's words but ours about something that happened.
         let ours = text.starts_with('(');
-        let text = whole.as_deref().unwrap_or(text);
         if self.halting.load(Ordering::SeqCst) {
             // Halted work ends within a few milliseconds; what comes next starts clean, with a fresh screen.
             let mut busy = self.busy.subscribe();
@@ -423,6 +475,11 @@ impl Brain {
         }
         let epoch = self.app.epoch.load(Ordering::SeqCst);
         let running = self.working();
+        // While the model has only been thinking, the rest makes it start over with the whole, which needs no waiting.
+        if keep && unfinished && running && !ours && !self.musing_only.load(Ordering::SeqCst) {
+            self.hold(joined, since.unwrap_or_else(Instant::now));
+            return Ok(());
+        }
         // On a failure the model takes over from where it stands.
         if !running && !unfinished && !ours && let Ok(true) = self.replay(text, t0).await {
             return Ok(());
@@ -807,6 +864,10 @@ impl Brain {
             self.halting.store(true, Ordering::SeqCst);
         }
         self.app.stop();
+        // Halted before the model heard it: it is told with what comes next, and begins nothing by itself.
+        if let Some((half, _)) = self.half.lock().unwrap().take() {
+            self.note(format!("they had begun to say: \"{half}\""));
+        }
         self.app.unheard.send_replace(false);
         self.runs.lock().unwrap().clear();
         if told {
@@ -970,7 +1031,7 @@ impl Brain {
     /// The model has answered: if everything said was known to it, what it lets go on may go on.
     fn has_heard(&self) {
         let t = self.turn.lock().unwrap();
-        if t.heard >= t.asks {
+        if t.heard >= t.asks && self.half.lock().unwrap().is_none() {
             self.app.unheard.send_replace(false);
         }
     }
@@ -997,6 +1058,7 @@ impl Brain {
             j.came_to(&log);
         }
         let r = last.done.borrow().clone().unwrap_or_default();
+        self.turn.lock().unwrap().done = r["done"] == true && !failed;
         if r["over"] == true && !failed {
             self.turn.lock().unwrap().over = true;
             return self.finish(&m, false);
@@ -1067,7 +1129,7 @@ impl Brain {
             self.app.say(&format!("The AI didn't answer: {why}"), "warn", &Value::Null);
         }
         // Words that came in while it worked, and turned out to be nothing for it, must not end the job: `-` after them only means "not for me".
-        let left = (!halted && !t.over && m["is_error"] != true && t.asks > 1 && matches!(text.as_str(), "" | "-")).then(|| {
+        let left = (!halted && !t.over && !t.done && m["is_error"] != true && t.asks > 1 && matches!(text.as_str(), "" | "-")).then(|| {
             let mut g = self.goal.lock().unwrap();
             let g = g.as_mut().filter(|g| g.more)?;
             // Once is enough, until something else is heard.
@@ -1245,8 +1307,9 @@ impl Brain {
             let picture = d.picture.lock().unwrap().clone();
             let log = folded(&d.log.lock().unwrap());
             // More was said meanwhile: that has to be answered, with a fresh look at the screen.
-            let over = !failed && picture.is_null() && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
-            let _ = tx.send(Some(json!({"log": log, "failed": failed, "picture": picture, "over": over})));
+            let done = !failed && d.over.load(Ordering::Relaxed) && me.turn.lock().unwrap().asks == d.asks.load(Ordering::Relaxed);
+            let over = done && picture.is_null();
+            let _ = tx.send(Some(json!({"log": log, "failed": failed, "picture": picture, "over": over, "done": done})));
             me.programs.fetch_sub(1, Ordering::SeqCst);
             drop(turn);
             // Sounds that came too late for it to see to.
@@ -1619,9 +1682,10 @@ with just the answer. A new program waits for this one to end, unless its first 
             let (log, failed) = ended(&before);
             r["log"] = format!("{log}\n{}", r["log"].as_str().unwrap_or_default()).into();
             if failed {
-                r["over"] = false.into();
+                (r["over"], r["done"]) = (false.into(), false.into());
             }
         }
+        self.turn.lock().unwrap().done = r["done"] == true;
         {
             let mut j = self.job.lock().unwrap();
             j.rough |= r["failed"] == true;
