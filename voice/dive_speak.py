@@ -220,7 +220,10 @@ def usable(a: np.ndarray, rate: int, clean=None) -> tuple[np.ndarray, str]:
     if top < 0.004:
         return a, "Nothing was heard. Is the microphone on?"
     if clean:
-        a = clean(raw, rate)
+        try:
+            a = clean(raw, rate)
+        except Exception as exc:                       # noqa: BLE001  (uncleaned is what it was before)
+            print(f"dive-speak: cleaning: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         if dive_clean.removed_db(raw, a) < dive_clean.NOISY_DB:
             return raw, NOISY
         loud, top = levels(a)
@@ -330,9 +333,7 @@ class Speaker:
             audio, wrong = usable(raw, rate, self.clean)
             if wrong or rate != self.model.rate:
                 return
-            self.keep(audio)
-            with os.fdopen(os.open(self.folder / "mine.before.wav", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
-                f.write(was)
+            self.keep(audio, was)
         except Exception as exc:                       # noqa: BLE001  (the voice they have is as good as before)
             print(f"dive-speak: cleaning your voice: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
@@ -350,7 +351,12 @@ class Speaker:
     def _read(self):
         """The reading is over."""
         self.recorder.stop()
+        sound = self.recorder.sound
+        if self.clean:
+            self._show("ready", "One moment…")          # cleaning takes some seconds
         audio, wrong = usable(self.recorder.audio(), self.recorder.rate, self.clean)
+        if not self.cloning or sound is not self.recorder.sound:
+            return                                     # closed, or read again, meanwhile
         self.sound = None if wrong else audio
         self._show("ready" if wrong else "recorded", wrong)
 
@@ -411,8 +417,8 @@ class Speaker:
         if self.cloning == "making":
             self._show("done")
 
-    def keep(self, audio: np.ndarray):
-        """Makes it their voice. If it can't be used, the one they had stays."""
+    def keep(self, audio: np.ndarray, before: bytes | None = None):
+        """Makes it their voice. If it can't be used, the one they had stays. `before` is the recording it was cleaned from."""
         new = self.folder / "new"
         shutil.rmtree(new, ignore_errors=True)
         new.mkdir(mode=0o700, parents=True)
@@ -421,6 +427,9 @@ class Speaker:
         with os.fdopen(os.open(at, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f, wave.open(f, "wb") as w:
             w.setparams((1, 2, self.model.rate, 0, "NONE", ""))
             w.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+        if before:
+            with os.fdopen(os.open(new / "mine.before.wav", os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
+                f.write(before)
         self.model.unknow(MINE)
         try:
             self.model.know(MINE, new, READ)
