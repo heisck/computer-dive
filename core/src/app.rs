@@ -1851,7 +1851,7 @@ impl App {
             if self.desk.is_some() {
                 // Looked up in what is known already, so that it costs nothing; a canvas or picture has no controls to tell of.
                 let mut at = (x, y);
-                if self.here().await == Place::Desk && let Some(a) = &self.a11y && !self.blind.load(Ordering::Relaxed) && !self.pictorial.load(Ordering::Relaxed) {
+                if *self.place.lock().unwrap() == Place::Desk && let Some(a) = &self.a11y && !self.blind.load(Ordering::Relaxed) && !self.pictorial.load(Ordering::Relaxed) {
                     match a.under(x, y) {
                         Some(n) => {
                             let inside = |b: [f64; 4]| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
