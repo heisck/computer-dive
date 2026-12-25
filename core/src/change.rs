@@ -188,7 +188,12 @@ impl Stir {
             // Another screen: nothing of it was seen moving.
             self.moves = vec![Default::default(); now.at.len()];
         } else {
-            for i in now.differ(&self.now) {
+            let all: Vec<usize> = now.differ(&self.now).collect();
+            // A scroll bar that comes or fades away: one column, and long.
+            let in_column = |c: usize| all.iter().filter(|i| *i % now.across == c).count();
+            let bar = |c: usize| in_column(c) > 4 && (c == 0 || in_column(c - 1) == 0) && in_column(c + 1) == 0;
+            let bars: Vec<bool> = (0..now.across).map(bar).collect();
+            for i in all.into_iter().filter(|i| !bars[i % now.across]) {
                 self.moves[i].add(at);
             }
         }
@@ -285,12 +290,13 @@ impl Watch {
                 seq.mark_unchanged();
                 {
                     let Some(f) = f.upgrade() else { return };
-                    let busy = {
+                    let ours = except();
+                    let (busy, small) = {
                         let mut s = stir.lock().unwrap();
                         s.see(&f, dense);
-                        s.busy()
+                        (s.busy(), s.last(&ours))
                     };
-                    let (now, ours) = (Glance::take(&f, dense, &mut px), except());
+                    let now = Glance::take(&f, dense, &mut px);
                     let mut m = *tx.borrow();
                     if now.stirred(8, &last, &ours, &busy) > SAME {
                         m.since = Instant::now();
@@ -300,6 +306,8 @@ impl Watch {
                         m.faint = Instant::now();
                         close = now.clone();
                     }
+                    // A letter more at the end of a line is less than a glance sees.
+                    m.faint = m.faint.max(m.since).max(small.unwrap_or(m.since));
                     m.far = now.stirred(8, &before, &ours, &already);
                     m.waits = (0.0001..0.015).contains(&(busy.share() - already.share()));
                     tx.send_replace(m);
@@ -390,6 +398,12 @@ mod tests {
         s.add(screen(91, 201), 1.0, ago(0));
         assert_eq!(s.since(&then, &busy, &[]), (1.0 / 50.0, 1.0 / 50.0));
         assert_eq!(s.since(&then, &busy, &[[190.0, 90.0, 20.0, 20.0]]).1, 0.0);
+        // A scroll bar that fades away is no change; a letter is.
+        let bar = |c: u8| { let (w, mut px) = (320, vec![200u8; 320 * 320 * 4]); (0..320).for_each(|y| px[(y * w + 316) * 4] = c); Tiles::of(&px, w) };
+        let mut s = Stir::default();
+        s.add(bar(10), 1.0, ago(50));
+        s.add(bar(90), 1.0, ago(40));
+        assert!(s.last(&[]).is_none());
         // The same done over and over isn't a film either, each a little after the last.
         let mut s = Stir::default();
         (0..8).for_each(|i| { s.acts(); s.add(screen(i, 200), 1.0, ago(2000 - i as u64 * 250)) });

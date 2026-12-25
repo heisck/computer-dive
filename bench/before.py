@@ -92,3 +92,5 @@ for load in loads:
         for h in ["ask", *hows]:
             all_ = [s for case in cases for s in got[load, case, which, h + " steps"]]; names = {w for s in all_ for w in s}
             print(f"{load:5} {which} {h:6}", "; ".join(f"{w} {pct(v, .5):.0f}/{pct(v, .95):.0f}" for w, v in sorted(((w, [s[w] for s in all_ if w in s]) for w in names), key=lambda x: pct(x[1], .5)) if len(v) > len(all_) // 8))
+# As a check of the new one alone: ONLY=new … before.py 2 quiet pieces waits fade
+bad = [k for k, v in wrong.items() if k[2] == "new" and v]; print("ALL PASSED" if not bad else f"FAILED {bad}"); sys.exit(bool(bad))

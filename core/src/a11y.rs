@@ -756,6 +756,11 @@ impl Desktop {
         self.words.lock().unwrap().clear();
     }
 
+    /// Where all the words were in the window that is meant.
+    pub fn worded(&self) -> Vec<[f64; 4]> {
+        self.words.lock().unwrap().iter().filter(|n| n.role == "text" && !n.rim).filter_map(|n| n.area).collect()
+    }
+
     /// Makes what was seen the window that is meant.
     pub fn keep(&self, l: &Look) {
         self.page.lock().unwrap().clone_from(&l.window.page);

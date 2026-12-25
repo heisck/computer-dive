@@ -985,6 +985,15 @@ impl App {
         Some(seen)
     }
 
+    /// Whether words that were there are gone from the text of a window, while something stands at their place. Chrome tells of words that take the place of
+    /// others a while after it has taken the others away.
+    fn lost(&self, was: &[[f64; 4]], l: &a11y::Look) -> Option<bool> {
+        let d = self.desk.as_ref()?;
+        let (f, mut px) = (d.frames_now()?, vec![]);
+        let (w, h, _) = f.latest(&mut px);
+        Some(place::Map::read(&px, w, h, d.size().0 as f64, None)?.lost(was, &l.told().1))
+    }
+
     /// A large part of a window that was read which shows something its text says nothing about; as far as the screen is being looked at.
     fn undescribed(&self, l: &a11y::Look) -> Option<([f64; 4], f64)> {
         let d = self.desk.as_ref()?;
@@ -2924,8 +2933,8 @@ impl App {
             let seen = self.look(who, false, max).await;
             return (seen, match shot { Some(area) => { self.still().await; Some(self.screenshot(area).await) } None => None });
         };
-        let end = Instant::now() + Duration::from_millis(900);
-        let mut most = 700;
+        let end = Instant::now() + Duration::from_millis(1100);
+        let (mut most, was, mut missed) = (900, a.worded(), None);
         loop {
             let t = Instant::now();
             let calm = v.calm(self.over(), Duration::from_millis(most)).await;
@@ -2933,7 +2942,7 @@ impl App {
             crate::mark("calm");
             let m = v.now();
             let words = async {
-                match self.seen_ahead().await {
+                match if missed.is_none() { self.seen_ahead().await } else { None } {
                     Some(s) => s,
                     None => self.read_front(a).await,
                 }
@@ -2944,9 +2953,13 @@ impl App {
             if calm && v.now().faint > began && Instant::now() < end {
                 continue;
             }
+            if seen.look.as_ref().is_some_and(|l| self.lost(&was, l) == Some(true)) && missed.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(400) {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                continue;
+            }
             let told = self.describe(who, false, max, None, Some(seen)).await;
             // Seen to change and still changing, and not a word of it: an app's text comes a little after its picture.
-            if !calm && most == 700 && m.far > crate::change::NEW && told.as_ref().is_ok_and(|l| l.ends_with("\nnothing changed")) {
+            if !calm && most == 900 && m.far > crate::change::NEW && told.as_ref().is_ok_and(|l| l.ends_with("\nnothing changed")) {
                 most = 150;
                 continue;
             }
