@@ -781,11 +781,11 @@ Public speech (LibriTTS-R dev-clean, CC BY 4.0, 5 to 8 s, 4 speakers) with fan, 
 babble of other speakers and made-up room echo, at 20 and 5 dB; on Colab, two cores. BAK is DNSMOS's mark for the background (1 to 5), pause the level left where
 nobody speaks beside the words, likeness the cosine of ECAPA embeddings with the same recording without the noise.
 
-**The recording** (72 noisy ones; rnnoise 31 of them):
+**The recording** (noisy ones at 20 and 5 dB, not 15 and 10; as it was: 72, each cleaner: 48 of those, RNNoise 31, so the rows are not quite the same recordings):
 
 | | BAK | pause, dB | likeness | likeness at 5 dB | clean recording: likeness |
 |---|--:|--:|--:|--:|--:|
-| as it was (48 of 72 recordings compared below) | 2.97 | -13 | 0.86 | 0.80 | 0.97 |
+| as it was | 2.97 | -13 | 0.86 | 0.80 | 0.97 |
 | high-pass and spectral gate to -25 dB | 3.43 | -26 | 0.84 | 0.77 | 0.99 |
 | RNNoise | 4.05 | -37 | 0.86 | 0.80 | 0.97 |
 | GTCRN (0.5 MB) | 3.96 | -29 | 0.84 | 0.76 | 0.99 |
