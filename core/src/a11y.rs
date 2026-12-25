@@ -366,6 +366,12 @@ impl Desktop {
         best.map(|b| b.1.clone()).ok_or_else(|| anyhow!("no window \"{which}\" can be read; there are: {open}"))
     }
 
+    /// What each app that can be read calls itself, by its process.
+    pub async fn app_names(&self) -> Vec<(u32, String)> {
+        let apps = self.apps().await.unwrap_or_default();
+        join_all(apps.into_iter().map(|a| async move { (a.1, self.name(&a.0).await) })).await
+    }
+
     /// Every app that can be read, with its process.
     async fn apps(&self) -> Result<Vec<(Ref, u32)>> {
         let root: Ref = ("org.a11y.atspi.Registry".into(), OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root")?);
@@ -1125,7 +1131,9 @@ impl Desktop {
             text.splice(0..0, all);
         }
         if page_now.at.is_some() && text.is_empty() && nameless.is_empty() {
-            text.push(format!("(Nothing of the page can be read{}.)", if busy { " yet: it is still loading" } else { ": it may be all picture" }));
+            // A browser gives no address either for a page that is still being sent.
+            let coming = busy || page_now.url.is_empty() && page_now.browser();
+            text.push(format!("(Nothing of the page can be read{}.)", if coming { " yet: it is still loading; wait(words) goes on when they are there" } else { ": it may be all picture" }));
         }
         flat.dedup();
         let sheet: Vec<[f64; 4]> = empty.into_iter().flatten().collect();
@@ -1439,6 +1447,11 @@ impl Desktop {
     /// Where the address stands in the window last looked at.
     pub fn bar(&self) -> Option<(Ref, [f64; 4])> {
         self.page.lock().unwrap().bar.clone()
+    }
+
+    /// What a field holds now.
+    pub async fn held(&self, at: &Ref) -> String {
+        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, 2000i32)).await.unwrap_or_default()
     }
 
     /// The address of the page last looked at.

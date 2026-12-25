@@ -95,6 +95,12 @@ fn site(url: &str) -> &str {
     gate::host(url).trim_start_matches("www.")
 }
 
+/// An address as a browser's field writes it, which leaves out what goes without saying.
+fn plain(url: &str) -> &str {
+    let url = bare(url);
+    url.split_once("://").map_or(url, |u| u.1).trim_start_matches("www.")
+}
+
 /// Only the site is asked for, no page of it.
 fn front_page(url: &str) -> bool {
     bare(url).split_once("://").is_some_and(|u| !u.1.contains(['/', '?']))
@@ -185,7 +191,9 @@ impl App {
         // Until the page has come: another document, with an address.
         let (began, was) = (Instant::now(), before.as_ref().map(|p| (p.at.clone(), p.url.clone())));
         let patience = Duration::from_secs(if mine.is_empty() { 20 } else { 10 });
-        let (mut raised, mut mute, mut asked, mut broken) = (0, None::<Instant>, Instant::now(), None::<Instant>);
+        // A new tab, or the one that is being sent elsewhere: not one that was there and does something by itself.
+        let ours = |p: &a11y::Page| same || known.is_empty() || p.front().is_some_and(|t| !known.contains(t));
+        let (mut raised, mut mute, mut asked, mut broken, mut coming) = (0, None::<Instant>, Instant::now(), None::<Instant>, None::<Instant>);
         loop {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let now = self.windows().await;
@@ -198,9 +206,10 @@ impl App {
                 let _ = self.raise(w).await;
                 continue;
             }
-            if its.iter().any(|w| Some(id(w)) == shown) {
+            let here = its.iter().any(|w| Some(id(w)) == shown);
+            if here {
                 match a.page(&now).await {
-                    Some(p) if !blank(&p.url) && was != Some((p.at.clone(), p.url.clone())) && (same || known.is_empty() || p.front().is_some_and(|t| !known.contains(t))) => {
+                    Some(p) if !blank(&p.url) && was != Some((p.at.clone(), p.url.clone())) && ours(&p) => {
                         let title = p.tabs.get(p.tab).map(|t| t.1.as_str()).unwrap_or("the browser shows an error");
                         if failed(&p.url, title) {
                             // A new tab can be there a moment before its page, with a failed one still showing.
@@ -216,10 +225,18 @@ impl App {
                         let led = if came.trim_start_matches("www.") == host.trim_start_matches("www.") || came.is_empty() { String::new() } else { format!(", which led to {came}") };
                         return Ok(format!("opened {host}{led}, in the user's {}", b.name));
                     }
-                    // One that has just started tells what it shows only after somebody has looked.
+                    // One that has just started tells what it shows only after somebody has looked. Nor is any address told of a page that is
+                    // still being sent: then the field with the address says whose it is.
                     Some(p) if p.url.is_empty() && asked.elapsed() > Duration::from_millis(250) => {
                         let _ = a.look(&now, None).await;
                         asked = Instant::now();
+                        if ours(&p) && site(&self.in_field(a).await) == site(url) {
+                            if coming.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                                return Ok(self.still_coming(b, host, &p));
+                            }
+                        } else {
+                            coming = None;
+                        }
                     }
                     Some(_) => mute = None,
                     // It doesn't tell what it shows: then its title has to do, once it has changed and stays.
@@ -231,10 +248,37 @@ impl App {
                 }
             }
             if began.elapsed() > patience {
+                // It may be there all the same, or on its way: saying it has not come would send the model looking for what is in front of it.
+                let mut there = String::new();
+                if here && let Some(p) = a.page(&now).await {
+                    let _ = a.look(&now, None).await;
+                    let field = self.in_field(a).await;
+                    there = if p.url.is_empty() { field.clone() } else { p.url.clone() };
+                    // The field has the address as soon as it is being gone to, while the page from before still shows.
+                    let going = plain(&field) == plain(url) || p.url.is_empty() && ours(&p) && !field.is_empty();
+                    if going || plain(&there) == plain(url) {
+                        return Ok(self.still_coming(b, host, &p));
+                    }
+                }
                 let what = front(&now).map_or("nothing".into(), |f| format!("\"{}\" ({})", clip(s(f, "title"), 60), s(f, "app")));
-                bail!("{host} has not come up in {} after {} s; in front is {what}", b.name, patience.as_secs());
+                let at = if there.is_empty() { String::new() } else { format!(", at {}", clip(&there, 80)) };
+                bail!("{host} has not come up in {} after {} s; in front is {what}{at}", b.name, patience.as_secs());
             }
         }
+    }
+
+    /// What the field with the address holds, in the window last looked at.
+    async fn in_field(&self, a: &a11y::Desktop) -> String {
+        match a.bar() {
+            Some((at, _)) => a.held(&at).await,
+            None => String::new(),
+        }
+    }
+
+    /// The page is in front and has not finished coming: what `open` says then.
+    fn still_coming(&self, b: &Browser, host: &str, p: &a11y::Page) -> String {
+        *self.tab.lock().unwrap() = p.front().cloned();
+        format!("{host} is in front in the user's {} and still loading: wait(words) goes on when its words are there, see() shows what there is so far", b.name)
     }
 
     /// Puts an address in the browser's own field, for the tab in front. False, with nothing typed, if the field didn't take the keyboard.
@@ -388,10 +432,8 @@ impl App {
             return Ok("new tab".into());
         }
         if op != "close" && which != "close" {
-            let hit = match which.trim_start_matches("tab ").parse::<usize>() {
-                Ok(n) => p.tabs.get(n.wrapping_sub(1)).cloned(),
-                _ => best(&p.tabs, which),
-            };
+            // A number that no tab stands at is part of a name: "2048".
+            let hit = which.trim_start_matches("tab ").parse::<usize>().ok().and_then(|n| p.tabs.get(n.wrapping_sub(1)).cloned()).or_else(|| best(&p.tabs, which));
             let (tab, title) = match hit {
                 Some(t) => t,
                 None => {
@@ -399,22 +441,36 @@ impl App {
                     let pid = front(&all).and_then(|w| w["pid"].as_u64()).unwrap_or(0) as u32;
                     let others = a.all_tabs(pid).await;
                     let list: Vec<_> = others.iter().map(|t| (t.0.clone(), t.1.clone())).collect();
-                    let t = best(&list, which).ok_or_else(|| anyhow!("no tab matches \"{which}\"; open are: {}", titles()))?;
+                    let Some(t) = best(&list, which) else {
+                        // Or one of the separate browser's.
+                        if let Some(own) = self.browser_ready()
+                            && let Ok(title) = own.switch(which).await
+                        {
+                            self.set_place(Place::Web);
+                            self.browser_front(&own).await;
+                            return Ok(format!("switched to {title}"));
+                        }
+                        bail!("no tab matches \"{which}\"; open are: {}", titles());
+                    };
                     let window = others.iter().find(|o| o.0 == t.0).map(|o| o.2.clone()).unwrap_or_default();
                     self.in_front(all.iter().find(|w| s(w, "title") == window).map(id)).await?;
                     t
                 }
             };
             self.show_tab(a, &tab).await;
+            // A busy browser doesn't always take the first asking.
             if !self.until(1500, |now| now.front() == Some(&tab)).await {
-                bail!("the tab \"{title}\" did not come to the front");
+                a.show_tab(&tab).await;
+                if !self.until(1500, |now| now.front() == Some(&tab)).await {
+                    bail!("the tab \"{title}\" did not come to the front");
+                }
             }
             *self.tab.lock().unwrap() = Some(tab);
             return Ok(format!("switched to {title}"));
         }
         // Closing: the one in front, or those that are called so.
         let which = if op == "close" { which } else { "" };
-        let nth = which.trim_start_matches("tab ").parse::<usize>().ok();
+        let nth = which.trim_start_matches("tab ").parse::<usize>().ok().filter(|n| (1..=p.tabs.len()).contains(n));
         let gone: Vec<(usize, &(_, String))> = p
             .tabs
             .iter()
@@ -424,7 +480,7 @@ impl App {
                 "all" => true,
                 "others" | "other" => *i != p.tab,
                 _ if nth.is_some() => nth == Some(i + 1),
-                w => matching::about(&t.1, w),
+                w => matching::about(&t.1, w) || matching::title(w, &t.1) >= 98.0,
             })
             .collect();
         if gone.is_empty() {
@@ -481,7 +537,7 @@ impl App {
 }
 
 fn best(tabs: &[(a11y::Ref, String)], which: &str) -> Option<(a11y::Ref, String)> {
-    let hits = tabs.iter().map(|t| (matching::score(which, &t.1, "tab"), t)).filter(|h| h.0 >= 45.0);
+    let hits = tabs.iter().map(|t| (matching::title(which, &t.1), t)).filter(|h| h.0 >= 50.0);
     hits.max_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1.clone()).or_else(|| tabs.iter().rev().find(|t| t.1.to_lowercase().contains(&which.to_lowercase())).cloned())
 }
 

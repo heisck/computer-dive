@@ -15,6 +15,7 @@ pub fn norm(s: &str) -> String {
 const KINDS: &[(&str, &[&str])] = &[
     ("button", &["button", "toggle", "menu"]),
     ("box", &["textbox"]),
+    ("textbox", &["textbox"]),
     ("field", &["textbox"]),
     ("bar", &["textbox"]),
     ("input", &["textbox"]),
@@ -27,35 +28,146 @@ const KINDS: &[(&str, &[&str])] = &[
     ("slider", &["slider"]),
 ];
 
-/// 0 = no match, 100 = the same name.
+use serde_json::Value;
+
+/// Words that say nothing about which one is meant.
+const FILLER: [&str; 6] = ["a", "an", "the", "this", "that", "please"];
+/// Words that may be left out of a name when enough others are there.
+const WEAK: [&str; 6] = ["new", "my", "your", "button", "link", "option"];
+/// Words that make a name stand for more than the same without them, or for something else: "Delete all", "Send later".
+const BEYOND: [&str; 17] = ["all", "later", "everything", "forever", "permanently", "anyway", "selected", "others", "without", "not", "no", "dont", "and", "as", "never", "always", "out"];
+/// What can't be taken back goes only by its whole name.
+const FINAL: [&str; 26] = [
+    "delete", "remove", "discard", "erase", "clear", "reset", "send", "pay", "buy", "purchase", "order", "submit", "publish", "post", "follow", "unfollow", "block", "report", "merge", "format", "empty", "revoke", "deactivate", "uninstall",
+    "transfer", "withdraw",
+];
+/// What is sent, said after "send", "post" or "submit", which changes nothing about it.
+const SENT: [&str; 6] = ["message", "email", "reply", "comment", "form", "now"];
+
+/// Names of this many points may be what was meant; below this two that score alike can't be told apart.
+const SURE: f32 = 90.0;
+
+/// The words of `n` that tell it from others, at least one.
+fn telling(n: &str) -> Vec<&str> {
+    let all: Vec<&str> = n.split(' ').collect();
+    let some: Vec<&str> = all.iter().copied().filter(|w| !FILLER.contains(w)).collect();
+    if some.is_empty() { all } else { some }
+}
+
+/// The same word, or one of it and one more of them.
+fn word(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short == long || short.len() > 3 && long.strip_prefix(short).is_some_and(|more| matches!(more, "s" | "es"))
+}
+
+/// A name without what stands in brackets at its end, which is a key or a count: "Send (Ctrl+Enter)".
+fn unhinted(name: &str) -> Option<&str> {
+    let rest = name.trim_end_matches(|c: char| c.is_whitespace() || ('\u{200e}'..='\u{202f}').contains(&c));
+    let (bare, hint) = rest.strip_suffix(')')?.rsplit_once('(')?;
+    (!bare.trim().is_empty() && !norm(hint).split(' ').any(|w| BEYOND.contains(&w))).then(|| bare.trim_end_matches(|c: char| c.is_whitespace() || ('\u{200e}'..='\u{202f}').contains(&c)))
+}
+
+/// How well a control called `name` fits `query`: 0 not at all, 100 the same name. Wait, click, type and hover all go by this, and agent.js
+/// does the same for pages.
 pub fn score(query: &str, name: &str, role: &str) -> f32 {
-    let (q, n) = (norm(query), norm(name));
+    let q = norm(query);
     let q = q.strip_prefix("the ").unwrap_or(&q);
-    let whole = raw(q, &n);
-    let split = q.rsplit_once(' ').and_then(|(a, k)| KINDS.iter().find(|x| x.0 == k).map(|x| (a, x.1)));
-    match split {
-        Some((a, roles)) => {
-            let s = raw(a, &n);
-            whole.max(if s > 0.0 { s + if roles.contains(&role) { 8.0 } else { -8.0 } } else { 0.0 })
+    let of = |name: &str| {
+        let n = norm(name);
+        let whole = raw(q, &n);
+        match q.rsplit_once(' ').and_then(|(a, k)| KINDS.iter().find(|x| x.0 == k).map(|x| (a, x.1))) {
+            Some((a, roles)) => {
+                let s = raw(a, &n);
+                whole.max(if s > 0.0 { s + if roles.contains(&role) { 8.0 } else { -8.0 } } else { 0.0 })
+            }
+            None => whole,
         }
-        None => whole,
-    }
+    };
+    let s = of(name);
+    unhinted(name).map_or(s, |bare| s.max(of(bare) - 1.0))
 }
 
 fn raw(q: &str, n: &str) -> f32 {
     if q.is_empty() || n.is_empty() {
         return 0.0;
     }
+    if q == n {
+        return 100.0;
+    }
+    let (qw, nw) = (telling(q), telling(n));
+    if qw == nw {
+        return 99.0;
+    }
+    if q.replace(' ', "") == n.replace(' ', "") {
+        return 98.0;
+    }
+    let extra = ((n.len() as f32 - q.len() as f32) / 12.0).clamp(0.0, 10.0);
+    let beyond: Vec<&str> = nw.iter().copied().filter(|b| !qw.iter().any(|a| word(a, b))).collect();
+    // It says more than was asked, in a way that matters.
+    if beyond.iter().any(|b| BEYOND.contains(b)) {
+        return 0.0;
+    }
+    if qw.len() == 1 && FINAL.contains(&qw[0]) && !beyond.iter().all(|b| ["send", "post", "submit"].contains(&qw[0]) && SENT.contains(b)) {
+        return 0.0;
+    }
+    if n.starts_with(&format!("{q} ")) {
+        return 84.0 - extra;
+    }
+    if format!(" {n} ").contains(&format!(" {q} ")) {
+        return 74.0 - extra;
+    }
+    let missing: Vec<&str> = qw.iter().copied().filter(|a| !nw.iter().any(|b| word(a, b))).collect();
+    let hit = qw.len() - missing.len();
+    if missing.is_empty() {
+        64.0 - extra
+    } else if hit >= 2 && missing.iter().all(|w| WEAK.contains(w)) {
+        50.0 - extra
+    } else {
+        0.0
+    }
+}
+
+/// What browsers put after a tab's title to make their window's.
+const BROWSERS: [&str; 7] = ["Google Chrome", "Chromium", "Mozilla Firefox", "Brave", "Microsoft Edge", "Vivaldi", "Opera"];
+
+fn unbrowsed(title: &str) -> &str {
+    BROWSERS.iter().flat_map(|b| [" - ", " — ", " – "].map(|d| title.find(&format!("{d}{b}")))).flatten().min().map_or(title, |end| &title[..end])
+}
+
+/// How well a window goes by `name`: its title, its app as the desktop calls it or as what reads it does (`also`, by process), or the title
+/// and app as they are shown together.
+pub fn window(w: &Value, name: &str, also: &[(u32, String)]) -> f32 {
+    let (app, t) = (w["app"].as_str().unwrap_or_default(), w["title"].as_str().unwrap_or_default());
+    let other = also.iter().filter(|a| w["pid"] == a.0).map(|a| title(name, &a.1.replace(['-', '_'], " ")));
+    [title(name, app), title(name, t), title(name, &format!("{t} {app}")), title(name, &format!("{app} {t}"))].into_iter().chain(other).fold(0.0, f32::max)
+}
+
+/// How well a window, app or tab called `name` fits what was asked for. Coming to the wrong one does no harm, so this takes more: a count before
+/// a title, a name written in one word ("t3code" for "T3 Code (Beta)"), and one that was cut short where it was shown.
+pub fn title(query: &str, name: &str) -> f32 {
+    let (query, name) = (unbrowsed(query), unbrowsed(name));
+    let (q, n) = (norm(uncounted(query.trim_end_matches('…'))), norm(uncounted(name)));
+    let q = q.strip_prefix("the ").unwrap_or(&q);
+    let q = q.strip_suffix(" window").or_else(|| q.strip_suffix(" app")).unwrap_or(q);
+    if q.is_empty() || n.is_empty() {
+        return 0.0;
+    }
+    let bare = norm(uncounted(unhinted(name).unwrap_or(name)));
+    let (qs, ns) = (q.replace(' ', ""), n.replace(' ', ""));
     let extra = ((n.len() as f32 - q.len() as f32) / 12.0).clamp(0.0, 10.0);
     if q == n {
         100.0
+    } else if qs == ns || q == bare || qs == bare.replace(' ', "") || unhinted(query).is_some_and(|x| norm(x) == n) {
+        98.0
     } else if n.starts_with(&format!("{q} ")) {
         84.0 - extra
+    } else if query.trim().ends_with('…') && n.starts_with(q) {
+        82.0 - extra
     } else if format!(" {n} ").contains(&format!(" {q} ")) {
         74.0 - extra
     } else {
         let nw: Vec<&str> = n.split(' ').collect();
-        let qw: Vec<&str> = q.split(' ').collect();
+        let qw = telling(q);
         let hit = qw.iter().filter(|a| nw.iter().any(|b| a == &b || (a.len() > 3 && b.starts_with(**a)) || (b.len() > 4 && a.starts_with(b)))).count();
         if hit == qw.len() {
             64.0 - extra
@@ -65,6 +177,53 @@ fn raw(q: &str, n: &str) -> f32 {
             0.0
         }
     }
+}
+
+/// "(3) WhatsApp": how much is new, which changes all the time.
+pub fn uncounted(title: &str) -> &str {
+    let t = title.trim_start();
+    match t.strip_prefix('(').and_then(|r| r.split_once(')')) {
+        Some((n, rest)) if !n.is_empty() && n.trim_end_matches('+').chars().all(|c| c.is_ascii_digit()) => rest.trim_start(),
+        _ => t,
+    }
+}
+
+/// The one of `all` that fits best, by its score and name. Two that fit about equally and are called differently can't be told apart, and
+/// pressing either could be wrong: then their names are what comes back.
+pub fn best<T>(least: f32, all: impl IntoIterator<Item = (f32, String, T)>) -> Result<Option<T>, Vec<String>> {
+    let mut all: Vec<_> = all.into_iter().filter(|x| x.0 >= least).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let Some((top, first)) = all.first().map(|x| (x.0, norm(&x.1))) else { return Ok(None) };
+    if top < SURE {
+        let mut names = vec![];
+        for x in all.iter().take_while(|x| x.0 > top - 3.0) {
+            if !names.iter().any(|n: &String| norm(n) == norm(&x.1)) && (names.is_empty() || norm(&x.1) != first) {
+                names.push(x.1.clone());
+            }
+        }
+        if names.len() > 1 {
+            names.truncate(5);
+            return Err(names);
+        }
+    }
+    Ok(all.into_iter().next().map(|x| x.2))
+}
+
+/// The names that are nearest to what was asked for, for saying what there is instead: those that share the start of a word with it, else the first there are.
+pub fn nearest<'a>(query: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let q = norm(query);
+    let stems: Vec<String> = telling(&q).iter().map(|w| w.chars().take(4).collect()).collect();
+    let mut all: Vec<(usize, &str)> = vec![];
+    for n in names {
+        if !n.is_empty() && !all.iter().any(|x| x.1 == n) {
+            let has = norm(n);
+            all.push((stems.iter().filter(|w| !w.is_empty() && has.contains(w.as_str())).count(), n));
+        }
+    }
+    let some = all.iter().any(|x| x.0 > 0);
+    all.retain(|x| !some || x.0 > 0);
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.into_iter().take(if some { 4 } else { 8 }).map(|x| x.1.chars().take(50).collect()).collect()
 }
 
 pub fn site(name: &str) -> Option<&'static str> {
@@ -218,6 +377,33 @@ mod tests {
         assert!(score("save button", "Save", "button") > 100.0);
         assert!(score("dark mode", "Dark Mode Style", "toggle") > score("dark mode", "Style", "toggle"));
         assert_eq!(score("subscribe", "Settings", "button"), 0.0);
+    }
+    #[test]
+    fn names_nearly_right() {
+        for (q, n) in [("Generate a new key", "Generate key"), ("Generate a new SMTP key", "Generate SMTP key"), ("the Save button", "Save"), ("Send", "Send (Ctrl+Enter)"), ("Send", "Send message"), ("Setting", "Settings"), ("Play", "Play (k)"), ("Search", "Search mail"), ("Delete all", "Delete all messages"), ("Sign in", "Sign in with Google")] {
+            assert!(score(q, n, "button") >= 45.0, "{q} / {n}: {}", score(q, n, "button"));
+        }
+        // What must never be pressed instead.
+        for (q, n) in [("Delete", "Delete all"), ("Send", "Send later"), ("Reply", "Reply all"), ("Delete", "Delete account"), ("Delete", "Deleted items"), ("Send", "Sender"), ("Follow", "Following"), ("Follow", "Unfollow"), ("Save", "Save as…"), ("Accept", "Accept all"), ("Delete all completed items", "Delete all items"), ("Delete the old draft", "Delete draft"), ("Send email now", "Send now"), ("Delete all", "Delete"), ("Save", "Don't save"), ("Sign", "Sign out")] {
+            assert!(score(q, n, "button") < 45.0, "{q} / {n}: {}", score(q, n, "button"));
+        }
+        let of = |q: &str, names: &[&str]| best(45.0, names.iter().map(|n| (score(q, n, "button"), n.to_string(), n.to_string())));
+        assert_eq!(of("Add", &["Add to cart", "Add to list"]), Err(vec!["Add to cart".into(), "Add to list".into()]));
+        assert_eq!(of("Add", &["Add", "Add to list"]), Ok(Some("Add".into())));
+        assert_eq!(of("Add to", &["Add to cart", "Add to cart"]), Ok(Some("Add to cart".into())));
+        assert_eq!(of("Nothing", &["Add"]), Ok(None));
+        assert_eq!(nearest("Generate a key", ["Save", "Keys", "Generate"]), ["Keys", "Generate"]);
+    }
+    #[test]
+    fn titles() {
+        for (q, n) in [("t3code", "T3 Code (Beta)"), ("T3 Code (Beta)", "T3 Code"), ("Home / X", "(5) Home / X"), ("(5) Home / X", "(6) Home / X"), ("2048 • Play the Free On…", "2048 • Play the Free Online Game"), ("Human Bench", "Human Benchmark - Chimp Test")] {
+            assert!(title(q, n) >= 50.0, "{q} / {n}: {}", title(q, n));
+        }
+        assert!(title("Terminal", "Text Editor") < 50.0 && title("t3code", "Code") < 50.0);
+        assert!(title("SMTP - Brevo - Google Chrome", "SMTP - Brevo") >= 98.0 && title("Google Chrome", "Inbox - Google Chrome") < 50.0);
+        let w = serde_json::json!({"app": "Terminal", "title": "~/code", "pid": 7});
+        assert!(window(&w, "Terminal", &[]) >= 98.0 && window(&w, "ptyxis", &[]) == 0.0 && window(&w, "ptyxis", &[(7, "ptyxis".into())]) >= 98.0);
+        assert_eq!((uncounted("(12+) Inbox"), uncounted("(x) Inbox")), ("Inbox", "(x) Inbox"));
     }
     #[test]
     fn reading() {

@@ -304,19 +304,24 @@ pub async fn set(desk: Option<&Desk>, what: &str, to: &str) -> Result<String> {
     })
 }
 
-/// Places the window called `on` (app or title; empty = the one in use).
-pub async fn window(d: &Desk, op: &str, on: &str, front: u64) -> Result<String> {
-    let all = d.windows().await.unwrap_or_default();
+/// Places the window called `on` (app or title; empty = the one in use). `also`: what apps call themselves.
+pub async fn window(d: &Desk, op: &str, on: &str, front: u64, also: &[(u32, String)]) -> Result<String> {
+    // Which there are may take a busy desktop a while, and "there is no such window" would be untrue.
+    let all = match d.windows_in(Duration::from_secs(3)).await {
+        Ok(all) => all,
+        Err(e) if e.is::<tokio::time::error::Elapsed>() => bail!("the desktop is too busy to say which windows there are, so nothing was done"),
+        Err(_) => vec![],
+    };
     let label = |w: &Value| format!("{} {}", w["app"].as_str().unwrap_or_default(), w["title"].as_str().unwrap_or_default());
     let w = if on.is_empty() {
         all.iter().find(|w| if front > 0 { w["id"] == front } else { w["focused"] == true })
     } else {
-        let q = matching::norm(on);
-        let q = q.trim_end_matches(" window").trim_start_matches("the ");
-        let s = |w: &Value| ["app", "title"].iter().map(|k| matching::score(q, w[*k].as_str().unwrap_or_default(), "")).fold(0.0, f32::max);
+        let s = |w: &Value| matching::window(w, on, also);
         let best = all.iter().map(s).fold(0.0, f32::max);
+        // Closing takes a surer name.
+        let least = if op == "close" { 60.0 } else { 50.0 };
         // Of an app's several windows, the front one.
-        let near: Vec<&Value> = all.iter().filter(|w| s(w) >= 50.0 && s(w) > best - 8.0).collect();
+        let near: Vec<&Value> = all.iter().filter(|w| s(w) >= least && s(w) > best - 8.0).collect();
         let hit = near.iter().copied().max_by_key(|w| w["z"].as_i64());
         if near.iter().any(|w| Some(&w["app"]) != hit.map(|h| &h["app"])) {
             bail!("\"{on}\" could be any of these: {}; name the app", near.iter().map(|w| label(w)).collect::<Vec<_>>().join(" | "));

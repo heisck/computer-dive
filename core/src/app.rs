@@ -1223,7 +1223,12 @@ impl App {
         }
         let b = self.browser_ready();
         // The desktop knows at once, also when they moved to another window by themselves.
-        if let Some(w) = self.windows().await.into_iter().find(|w| w["focused"] == true) {
+        let mut all = self.windows().await;
+        // A desktop too busy to say at once is asked again with more patience: going by what was last would act on the wrong window.
+        if all.is_empty() && let Some(d) = &self.desk {
+            all = d.windows_in(Duration::from_millis(1500)).await.unwrap_or_default();
+        }
+        if let Some(w) = all.into_iter().find(|w| w["focused"] == true) {
             if b.is_some_and(|b| b.owns(&w)) {
                 return Place::Web;
             }
@@ -1398,7 +1403,11 @@ impl App {
                 let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
                 let _h = self.hands.lock().await;
                 let front = if target.is_empty() { self.known_front().await? } else { 0 };
-                system::window(d, s(a, "op"), &target, front).await
+                let also = match &self.a11y {
+                    Some(a) if !target.is_empty() => a.app_names().await,
+                    _ => vec![],
+                };
+                system::window(d, s(a, "op"), &target, front, &also).await
             }
             "system" if s(a, "op") == "bead" => {
                 let to = if s(a, "to").is_empty() { text } else { s(a, "to") }.to_lowercase();
@@ -1529,7 +1538,12 @@ impl App {
                     "" if s(a, "op") == "close" => b.close_tab().await.map(|_| "tab closed".into()),
                     "new" => b.goto("about:blank", true).await.map(|_| "new tab".into()),
                     "close" => b.close_tab().await.map(|_| "tab closed".into()),
-                    t => b.switch(t).await.map(|t| format!("switched to {t}")),
+                    t => match b.switch(t).await {
+                        Ok(t) => Ok(format!("switched to {t}")),
+                        // It may be a tab of the user's browser.
+                        Err(e) if self.desk.is_some() => return self.their_tab("", t).await.map_err(|_| e),
+                        Err(e) => Err(e),
+                    },
                 };
                 if r.is_ok() {
                     self.browser_front(&b).await;
@@ -1598,15 +1612,22 @@ impl App {
             self.in_front(w["id"].as_u64()).await?;
             return Ok(format!("\"{}\" is in front", s(w, "title")));
         }
-        // Else what is open already may be called so.
+        // Else what is open already may be called so: a window, or a tab of either browser.
         if !new && file.is_none() && matching::url(t).is_none() && matching::site(t).is_none() && app.is_none() && self.desk.is_some() {
             let all = self.windows().await;
-            if let Some(w) = all.iter().find(|w| matching::about(s(w, "title"), t)) {
+            if let Some(w) = self.window_called(&all, t).await {
                 self.in_front(w["id"].as_u64()).await?;
                 return Ok(format!("\"{}\" is in front", s(w, "title")));
             }
-            if self.their_tabs(&all).await.iter().any(|x| matching::about(x, t)) {
+            if self.their_tabs(&all).await.iter().any(|x| matching::about(x, t) || matching::title(t, x) >= 50.0) {
                 return self.their_tab("", t).await;
+            }
+            if let Some(b) = self.browser_ready()
+                && let Ok(title) = b.switch(t).await
+            {
+                self.set_place(Place::Web);
+                self.browser_front(&b).await;
+                return Ok(format!("switched to {title}"));
             }
         }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
@@ -1619,7 +1640,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(600)).await;
             return Ok(format!("opened {}", f.display()));
         }
-        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site or open window called \"{t}\"; give the full address, or a file's whole path"))?;
+        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site, open window or tab called \"{t}\"; give the full address, or a file's whole path"))?;
         if let Some(q) = gate::address(&url, |h| self.hosts.lock().unwrap().contains(h)) {
             self.confirm(q, &url).await?;
         }
@@ -1635,6 +1656,19 @@ impl App {
         // Only here, and only told of here.
         let inside = if self.own { "" } else { ", in a separate browser of yours; page(fn, ...args) runs fn in its page" };
         Ok(format!("opened {}{inside}", gate::host(&url)))
+    }
+
+    /// The window that goes by `name`, the front one of several. A name that the desktop doesn't know it by may be what reads it does, which
+    /// is what has been shown of it.
+    async fn window_called<'a>(&self, all: &'a [Value], name: &str) -> Option<&'a Value> {
+        let best = |also: &[(u32, String)]| {
+            let fits = all.iter().map(|w| (matching::window(w, name, also), w)).filter(|x| x.0 >= 50.0);
+            fits.max_by(|a, b| a.0.total_cmp(&b.0).then(a.1["z"].as_i64().cmp(&b.1["z"].as_i64()))).map(|x| x.1)
+        };
+        match best(&[]) {
+            Some(w) => Some(w),
+            None => best(&self.a11y.as_ref()?.app_names().await),
+        }
     }
 
     /// Brings an installed app to the front, starting it if it isn't running. Only what really is in front counts as open:
@@ -3240,10 +3274,11 @@ pub mod apps {
         d
     }
 
-    fn list() -> &'static Vec<(String, PathBuf, String)> {
-        static L: std::sync::OnceLock<Vec<(String, PathBuf, String)>> = std::sync::OnceLock::new();
+    /// Every installed app: its name, its file, what kind of thing it is, and what else it is known by.
+    fn list() -> &'static Vec<(String, PathBuf, String, Vec<String>)> {
+        static L: std::sync::OnceLock<Vec<(String, PathBuf, String, Vec<String>)>> = std::sync::OnceLock::new();
         L.get_or_init(|| {
-            let mut out: Vec<(String, PathBuf, String)> = vec![];
+            let mut out: Vec<(String, PathBuf, String, Vec<String>)> = vec![];
             for f in dirs().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "desktop")) {
                 let Ok(t) = std::fs::read_to_string(&f) else { continue };
                 let t = t.split("\n[Desktop Action").next().unwrap_or(&t);
@@ -3251,18 +3286,33 @@ pub mod apps {
                 if get("NoDisplay=") == "true" || get("Hidden=") == "true" {
                     continue;
                 }
-                out.push((get("Name="), f, get("GenericName=")));
+                let also = also(&f, &get("Exec="), &get("StartupWMClass="));
+                out.push((get("Name="), f, get("GenericName="), also));
             }
             out
         })
     }
 
+    /// The names of an app that aren't written on its icon: the command that starts it, the end of its id and the class of its windows.
+    fn also(file: &std::path::Path, exec: &str, class: &str) -> Vec<String> {
+        const RUNNERS: [&str; 8] = ["env", "flatpak", "run", "snap", "sh", "bash", "gio", "python3"];
+        let base = |w: &str| w.trim_matches('"').rsplit('/').next().unwrap_or(w).to_string();
+        let command = exec.split_whitespace().filter(|w| !w.contains('=') && !w.starts_with(['-', '%', '@'])).map(base).find(|w| !RUNNERS.contains(&w.as_str()));
+        let id = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let end = id.rsplit('.').find(|p| !["desktop", "app"].contains(&p.to_lowercase().as_str())).unwrap_or(id);
+        [command.unwrap_or_default(), id.into(), end.into(), class.into()].iter().map(|n| matching::norm(n).replace(' ', "")).filter(|n| !n.is_empty()).collect()
+    }
+
     pub fn find(q: &str) -> Option<(String, PathBuf)> {
         let q = matching::norm(q);
         let q = q.strip_suffix(" app").unwrap_or(&q).trim_start_matches("the ");
+        let spaceless = q.replace(' ', "");
         list()
             .iter()
-            .map(|(n, f, g)| (matching::score(q, n, "").max(if !g.is_empty() && matching::norm(g) == q { 85.0 } else { 0.0 }), n, f))
+            .map(|(n, f, g, also)| {
+                let other = if !g.is_empty() && matching::norm(g) == q { 85.0 } else if also.contains(&spaceless) { 80.0 } else { 0.0 };
+                (matching::score(q, n, "").max(other), n, f)
+            })
             .filter(|x| x.0 >= 70.0)
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| (x.1.clone(), x.2.clone()))
