@@ -879,7 +879,7 @@ impl App {
                 Err(_) => now(&self.ready.read).then_some(Duration::MAX),
             };
             // Read once more after a while, for what came late.
-            let when = if have.is_some() { LATER } else if far { ms(100) } else { ms(280) };
+            let when = if have.is_some() { LATER } else if far { ms(150) } else { ms(280) };
             if at(when, have.is_some_and(|r| r >= LATER)) {
                 let me = self.clone();
                 tokio::spawn(async move { me.read_ahead(working, rest).await });
@@ -3372,6 +3372,10 @@ impl App {
             let p = tokio::task::spawn_blocking(move || kind.encode(&v.rgb, v.w as u32, v.h as u32)).await??;
             crate::mark("encoded");
             return Ok((told, p));
+        }
+        // Where there is a desktop a browser of our own would only come up in front of what is to be seen.
+        if self.desk.is_some() {
+            bail!("the screen can't be seen just now");
         }
         let b = self.browser().await?;
         Ok(("the browser page".into(), b.screenshot().await?))

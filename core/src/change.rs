@@ -200,6 +200,12 @@ impl Stir {
         self.now.clone()
     }
 
+    /// Something is about to be done: what changed until now without going on by itself came from what was done before, over and over at the same place maybe.
+    fn acts(&mut self) {
+        let at = Instant::now();
+        self.moves.iter_mut().filter(|m| !m.restless(at)).for_each(|m| m.some = Default::default());
+    }
+
     /// The squares that move by themselves.
     pub fn busy(&self) -> Squares {
         let at = Instant::now();
@@ -267,6 +273,7 @@ impl Watch {
         let already = {
             let mut s = stir.lock().unwrap();
             s.see(f, dense);
+            s.acts();
             s.busy()
         };
         let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, faint: began });
@@ -383,6 +390,10 @@ mod tests {
         s.add(screen(91, 201), 1.0, ago(0));
         assert_eq!(s.since(&then, &busy, &[]), (1.0 / 50.0, 1.0 / 50.0));
         assert_eq!(s.since(&then, &busy, &[[190.0, 90.0, 20.0, 20.0]]).1, 0.0);
+        // The same done over and over isn't a film either, each a little after the last.
+        let mut s = Stir::default();
+        (0..8).for_each(|i| { s.acts(); s.add(screen(i, 200), 1.0, ago(2000 - i as u64 * 250)) });
+        assert_eq!(s.busy().share(), 0.0);
     }
 
     #[test]
