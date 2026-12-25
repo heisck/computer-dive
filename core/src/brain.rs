@@ -1329,10 +1329,6 @@ impl Brain {
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
-                let mut a = a;
-                if a["do"] == "say" && had > 0 {
-                    a["more"] = true.into();
-                }
                 let r = tokio::select! {
                     r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
                     _ = d.ended() => bail!("ended"),
@@ -1492,7 +1488,7 @@ impl Brain {
             Some("say") if a["size"] != "fill" => {
                 let mut near = None;
                 if *given == 0 {
-                    self.app.act(&json!({"do": "say", "partial": true, "last": a["last"]}), epoch).await?;
+                    self.app.act(&json!({"do": "say", "partial": true}), epoch).await?;
                     near = self.app.wish(&a["at"]).await;
                 }
                 self.app.say_more(new, *given == 0, a, near);

@@ -1005,7 +1005,7 @@ impl Hub {
             self.hushed.store(false, Ordering::SeqCst);
         }
         if s.text != THAT_WAS_IT {
-            self.app.speech.asked();
+            self.app.asked();
         }
         // While the model works, it gets everything that is for us: only it knows how a remark belongs to what it is doing.
         if !self.brain.working() {

@@ -12,8 +12,23 @@
   const LAG = /** @type {any} */ (window).__DIVE_HOST__ ? 55 : 0; // ms that a page's picture is on the screen later than the dot, which has a window of its own
   const FLIGHT = 190, WHOLE = 110; // ms the dot has to get there, and how much longer the first letter waits for all of the text, to be placed by
   const READ_LEAST = 2000; // ms, however short it is
-  /** How long it takes someone who also watches and talks to read this many words; the core counts the same. */
-  const reading = (words) => Math.min(15000, Math.max(READ_LEAST, 1200 + 280 * words));
+  /** How long it takes someone who also watches and talks to read a text, counted in quarters of a plain word: a long word takes
+   *  longer, and so do numbers, paths and code, by their length, and each new line. The core counts the same (app.rs). */
+  const reading = (/** @type {string} */ text) => {
+    let quarters = 0, lines = 0;
+    for (const line of text.split('\n')) {
+      const before = quarters;
+      for (const token of line.split(/\s+/)) {
+        const word = token.split('](')[0].replace(/[*`[\]]/g, '');
+        if (!/[\p{Alphabetic}\p{N}]/u.test(word)) continue;
+        // Written without spaces, so each sign counts.
+        const signs = word.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g)?.length ?? 0, n = [...word].length - signs;
+        quarters += 2 * signs + (!n ? 0 : /[0-9/\\_=<>{}@#$%&+|~^]/.test(word) ? Math.max(4, n) : 4 + Math.floor(Math.max(0, n - 8) / 2));
+      }
+      if (quarters > before) lines++;
+    }
+    return Math.max(READ_LEAST, 1200 + 75 * (quarters + 2 * Math.max(0, lines - 1)));
+  };
   /** How much wider the column gets for bigger letters. */
   const bigger = (size) => Math.min(2.4, Math.max(1, (Number(size) || PLAIN) / PLAIN));
 
@@ -492,16 +507,16 @@
       this.finished = true;
       if (this.drop.free()) this.drop.approach(this.x + this.w + 14, this.y + this.h - PAD_Y - 10);
       this.stage.done();
-      this.readBy = performance.now() + reading(this.count());
+      this.readBy = performance.now() + reading(this.text);
       this.talked = 0;
       this.changed();
       this.rest();
     }
 
-    count() { return this.text.split(/\s+/).filter(Boolean).length; }
-
-    // Long enough to read it: a question waits much longer for its reply.
-    rest(ms = this.tone === 'ask' ? 90000 : Math.max(6000, 1.8 * reading(this.count()))) {
+    // Long enough to read it, and some more: a question waits much longer for its reply.
+    rest(ms) {
+      const read = reading(this.text);
+      ms ??= this.tone === 'ask' ? 90000 : read + Math.min(12000, Math.max(4000, 0.8 * read));
       clearTimeout(this.leaving);
       if (this.over) return;
       this.leaving = setTimeout(() => {
@@ -528,5 +543,6 @@
     /** Clicks go through a note, except one that has to be scrolled. */
     rects() { return this.open && this.final && this.long ? [[this.el.offsetLeft, this.el.offsetTop, this.w, this.h]] : []; }
   }
+  Note.reading = reading;
   /** @type {any} */ (window).Note = Note;
 })();

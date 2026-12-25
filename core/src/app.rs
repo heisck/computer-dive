@@ -107,6 +107,11 @@ pub struct App {
     pub unheard: watch::Sender<bool>,
     /// The answer that is on the screen, or on its way there.
     note: Mutex<Option<Note>>,
+    /// When the user will have had time to read all we wrote.
+    read_by: Mutex<Option<Instant>>,
+    /// How often the user has said something for us, and how often they had when we last wrote to them.
+    heard: AtomicU64,
+    told: AtomicU64,
     /// Where the windows of the workspace in use are, when last asked. None where nobody can tell.
     areas: Mutex<Option<Vec<[f64; 4]>>>,
     /// While it is being made out whether something heard was meant to stop the work.
@@ -183,13 +188,32 @@ struct Note {
     plain: bool,
     /// It is written and has not been wiped yet.
     stands: bool,
-    /// When the user will have had time to read it.
-    read: Option<Instant>,
 }
 
-/// How long someone who also watches and talks takes to read a text, once it is there.
+/// How long someone who also watches and talks takes to read a text, once it is there. Counted in quarters of a plain word: a long word takes
+/// longer, and so do numbers, paths and code, by their length, and each new line. The page counts the same (note.js).
 fn reading(text: &str) -> Duration {
-    Duration::from_millis((1200 + 280 * text.split_whitespace().count() as u64).clamp(2000, 15_000))
+    let (mut quarters, mut lines) = (0, 0u64);
+    for line in text.lines() {
+        let before = quarters;
+        for token in line.split_whitespace() {
+            let word: String = token.split("](").next().unwrap_or_default().chars().filter(|c| !"*`[]".contains(*c)).collect();
+            if !word.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            // Written without spaces, so each sign counts.
+            let signs = word.chars().filter(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')).count() as u64;
+            let n = word.chars().count() as u64 - signs;
+            quarters += 2 * signs
+                + match word.chars().any(|c| c.is_ascii_digit() || "/\\_=<>{}@#$%&+|~^".contains(c)) {
+                    _ if n == 0 => 0,
+                    true => n.max(4),
+                    false => 4 + n.saturating_sub(8) / 2,
+                };
+        }
+        lines += u64::from(quarters > before);
+    }
+    Duration::from_millis((1200 + 75 * (quarters + 2 * lines.saturating_sub(1))).max(2000))
 }
 
 /// The colours the model asked for of our own look, as the UI takes them: `#rrggbb`, or empty for a part's own.
@@ -392,7 +416,7 @@ impl App {
         Arc::new_cyclic(|me| App {
             me: me.clone(),
             said: Default::default(),
-            note: Default::default(),
+            note: Default::default(), read_by: Default::default(), heard: Default::default(), told: Default::default(),
             areas: Default::default(),
             hold: Default::default(),
             bench: Default::default(),
@@ -465,6 +489,7 @@ impl App {
             letters = place::largest(text, letters, b[2], b[3]);
         }
         let mut v = json!({"t": "say", "text": text, "tone": tone, "n": n});
+        self.due(&mut v);
         // What is being written stays where it is, and so do the same words in another colour.
         let (same, wished, had) = self.note.lock().unwrap().as_ref().filter(|m| m.map.is_some()).map_or((false, None, letters), |m| (m.text.trim() == text.trim() && !going, m.asked.then_some(m.wish).flatten(), m.letters));
         let near = near.or(wished.filter(|_| going));
@@ -480,11 +505,10 @@ impl App {
             if let Some(m) = self.note.lock().unwrap().as_mut() {
                 (m.text, m.stands) = (text.into(), false);
             }
-            self.shown(text);
             return self.show(v);
         }
         if self.find_room(&mut v, text, text, letters, near) || going {
-            self.shown(text);
+            self.shown(&v);
             return self.show(v);
         }
         // Nothing has been looking at the screen: it is worth a moment to see where there is room.
@@ -494,22 +518,43 @@ impl App {
             let _ = tokio::time::timeout(Duration::from_millis(1500), d.frames()).await;
             if me.said.load(Ordering::SeqCst) == n {
                 me.find_room(&mut v, &text, &text, letters, near);
-                me.shown(&text);
+                me.shown(&v);
                 me.show(v);
             }
         });
     }
 
-    /// The whole of it is known now: it takes a moment to be written, and then to be read.
-    fn shown(&self, text: &str) {
-        if let Some(m) = self.note.lock().unwrap().as_mut() {
-            m.read = Some(Instant::now() + Duration::from_millis(400) + reading(text));
+    /// The user said something for us: what was being said aloud is over, and what we write next answers it.
+    pub fn asked(&self) {
+        self.heard.fetch_add(1, Ordering::SeqCst);
+        self.speech.asked();
+    }
+
+    /// They have said something since we last wrote to them.
+    fn spoken_to(&self) -> bool {
+        self.heard.load(Ordering::SeqCst) > self.told.load(Ordering::SeqCst)
+    }
+
+    /// What is written next waits on the screen until what stands there could be read. Not an answer to something they said
+    /// since, nor a question to them: that is marked to come at once.
+    fn due(&self, v: &mut Value) {
+        let heard = self.heard.load(Ordering::SeqCst);
+        if self.told.swap(heard, Ordering::SeqCst) < heard || v["tone"] == "ask" {
+            v["now"] = true.into();
         }
     }
 
-    /// How much longer the user needs for the last thing they were told.
+    /// The whole of it is known now: it takes a moment to be written, and then to be read, after what is still waiting to be.
+    fn shown(&self, v: &Value) {
+        let mut end = self.read_by.lock().unwrap();
+        let now = Instant::now();
+        let from = end.filter(|_| v["now"] != true).map_or(now, |t| t.max(now));
+        *end = Some(from + Duration::from_millis(400) + reading(v["text"].as_str().unwrap_or_default()));
+    }
+
+    /// How much longer the user needs for what they were told.
     pub fn unread(&self) -> Option<Duration> {
-        let end = self.note.lock().unwrap().as_ref()?.read?;
+        let end = (*self.read_by.lock().unwrap())?;
         Some(end.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero())
     }
 
@@ -518,6 +563,7 @@ impl App {
         let mut v = json!({"t": "say_delta", "text": piece, "start": start});
         let letters = place::Letters::of(look);
         if start {
+            self.due(&mut v);
             v["n"] = (self.said.fetch_add(1, Ordering::SeqCst) + 1).into();
             dress(&mut v, look);
             if letters != Default::default() {
@@ -633,6 +679,7 @@ impl App {
             let Some(at) = at else {
                 if !self.writing.load(Ordering::SeqCst) && m.stands {
                     *g = None;
+                    *self.read_by.lock().unwrap() = None;
                 }
                 return;
             };
@@ -945,6 +992,7 @@ impl App {
         let mut c = self.confirms.lock().unwrap();
         let key = id.map(str::to_string).or_else(|| c.keys().next().cloned());
         let Some(tx) = key.as_ref().and_then(|k| c.remove(k)) else { return false };
+        self.heard.fetch_add(1, Ordering::SeqCst);
         let _ = tx.send(ok);
         true
     }
@@ -1458,9 +1506,9 @@ impl App {
                 Ok("pasted".into())
             }
             "say" => {
-                // One thing after the other: what was said before is read first. The last words of a job don't keep it from ending; the screen holds them back.
-                if a["last"] != true && a["more"] != true && let Some(d) = self.unread() {
-                    tokio::time::sleep(d).await;
+                // So that there is a picture to find room for the words by.
+                if let Some(d) = &self.desk {
+                    let _ = tokio::time::timeout(Duration::from_millis(1500), d.frames()).await;
                 }
                 // Not "it's open" over a page that never came.
                 if self.unseen.swap(false, Ordering::Relaxed)
@@ -2866,7 +2914,8 @@ impl App {
             }
             None => {
                 d.clear();
-                self.show(json!({"t": "erase"}));
+                // Words they haven't read stay, unless it was they who asked for something since.
+                self.show(json!({"t": "erase", "keep": !self.spoken_to()}));
             }
         }
     }
@@ -3331,6 +3380,17 @@ pub mod apps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_a_text_takes_to_read_follows_from_all_of_it() {
+        // ui/tests/web.test.mjs holds the page to the same.
+        let ms = |t: &str| super::reading(t).as_millis();
+        assert_eq!(ms("Done."), 2000);
+        assert_eq!((ms(&"word ".repeat(40)), ms(&"word ".repeat(200))), (13_200, 61_200));
+        assert_eq!(ms("Run `cargo build --release` in /home/me/project/core\nthen 4111222233334444"), 5925);
+        assert_eq!(ms("See [the page](https://a.org/very/long/address?x=1) **now**"), 2400);
+        assert_eq!(ms("图书馆九点开门"), 2250);
+    }
 
     #[test]
     fn our_own_colours_are_checked_before_they_are_used() {

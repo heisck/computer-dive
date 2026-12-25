@@ -277,6 +277,10 @@ await test('answer: the next one waits until this one is read, whole or in piece
   await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
 });
+await test('answer: how long a text takes to read follows from all of it, as the core counts', async () => {
+  const texts = ['Done.', 'word '.repeat(40), 'word '.repeat(200), 'Run `cargo build --release` in /home/me/project/core\nthen 4111222233334444', 'See [the page](https://a.org/very/long/address?x=1) **now**', '图书馆九点开门'];
+  assert.deepEqual(await answer.evaluate((all) => all.map((t) => /** @type {any} */ (window).Note.reading(t)), texts), [2000, 13200, 61200, 5925, 2400, 2250]);
+});
 await test('answer: once a letter of it can be seen it stays there: what comes later changes only its ground, unless it is asked to move', async () => {
   const text = 'It begins short and then goes on for quite a bit longer than anyone expected it to';
   const first = () => answer.locator('.note .lines > div').first().boundingBox();
@@ -516,6 +520,28 @@ await test('answer: each one that waited gets its turn; taking back the newest k
   await send(page, { t: 'erase', id: 'say' });
   await page.waitForTimeout(3500);
   assert.deepEqual(await noted(page), [1, 2, 3, 5]);
+  await page.close();
+});
+await test('answer: what answers the user, or asks them, does not wait for the last one; clearing drawings leaves words still to be read', async () => {
+  const page = await fresh(), at = [100, 300, 400];
+  const first = 'A first answer with enough words in it that reading it takes a while.';
+  await send(page, { t: 'say', text: first, n: 1, at });
+  await page.waitForTimeout(600);
+  // The work clears its drawings.
+  await send(page, { t: 'erase', keep: true });
+  await send(page, { t: 'say', text: 'Second.', n: 2, at });
+  await page.waitForTimeout(500);
+  assert.equal(await text(page), first);
+  // They have said something since: what still waited is out of date.
+  await send(page, { t: 'say', text: 'Third.', n: 3, at, now: true });
+  await page.waitForTimeout(600);
+  assert.equal(await text(page), 'Third.');
+  await page.waitForTimeout(3000);
+  assert.deepEqual(await noted(page), [1, 3]);
+  // Once it could be read, it may go like anything else.
+  await send(page, { t: 'erase', keep: true });
+  await page.waitForTimeout(400);
+  assert.ok(await page.locator('.note').isHidden());
   await page.close();
 });
 await test('answer: one about to leave stays while its look is changed', async () => {

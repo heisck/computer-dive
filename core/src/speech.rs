@@ -246,7 +246,7 @@ impl Flow {
                 })
             }
             // It was taken back, or wiped away.
-            "erase" if m["id"].is_null() || m["id"] == "say" => {
+            "erase" if m["id"].is_null() && m["keep"] != true || m["id"] == "say" => {
                 *self = Flow::default();
                 Some(json!({"t": "hush"}))
             }

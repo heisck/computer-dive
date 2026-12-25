@@ -39,7 +39,8 @@
     if ('measure' in m) { measure = !!m.measure; drop.frames = measure ? [] : null; }
   });
 
-  // What is on the screen is read before anything else takes its place: the next answer waits here until then.
+  // What is on the screen is read before anything else takes its place: the next answer waits here until then. One that answers
+  // what they have said since, or asks them something, is marked `now` and waits for nothing: what still waited is out of date.
   /** @type {any[]} */
   let waiting = [];
   let turnOver = 0;
@@ -51,7 +52,8 @@
   };
   const hear = (m) => { if (m.t === 'say_delta') note.push(m); else if (m.t === 'say_move') note.move(m); else note.say(m); };
   const queue = (m) => {
-    if (!waiting.length && !blocked(m)) return hear(m);
+    if (m.now) waiting = [];
+    if (m.now || (!waiting.length && !blocked(m))) return hear(m);
     waiting.push(m);
     speakNext();
   };
@@ -62,6 +64,8 @@
   Dive.on('vad', (m) => note.spoken(!!m.speaking));
   Dive.on('erase', (m) => {
     if (m.id != null && m.id !== 'say') return;
+    // Drawings are being cleared by the work itself: words still to be read stay.
+    if (m.keep && (waiting.length || note.unread() > 0)) return;
     // Only the newest is taken back. Before anyone saw it, what they are reading and what waits before it stay.
     if (waiting.length && m.id === 'say') {
       let from = waiting.findLastIndex((w) => w.t !== 'say_move');

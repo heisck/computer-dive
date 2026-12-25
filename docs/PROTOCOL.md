@@ -48,11 +48,11 @@ filter takes it out of the microphone like a video's.
 | `cursor` | `x`,`y`, `act`: `move`\|`click`\|`type`\|`scroll`\|`drag`\|`idle` |
 | `predict` | `box`:[x,y,w,h] or `null`, `label` — what the agent expects to act on next, shown before the user finishes |
 | `draw` | `id`, `shapes`: [Shape], `ttl`? (ms) — replaces the drawing with the same `id` |
-| `erase` | `id`? (none = every drawing and the answer, `say` = the answer) |
+| `erase` | `id`? (none = every drawing and the answer, `say` = the answer), `keep`? — the work is clearing its drawings, so an answer not yet read stays |
 | `widget` | `id`, `html`, `x`?,`y`?,`w`?,`h`?, `title`?, `at`? [x,y] — model-made HTML in a sandbox, no network; the core puts it on free screen |
 | `widget_close` | `id` |
 | `say_delta` | `text`, `start`?, and with `start` the look below — the next piece of an answer as the model writes it; `start: true` begins a new answer |
-| `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place. `n` numbers it for `note`. An answer that isn't read yet is not replaced: the next one waits |
+| `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place. `n` numbers it for `note`. An answer that isn't read yet is not replaced: the next one waits, unless it has `now` (also on the first `say_delta`): the user has said something since the last one, or is being asked; then what still waits is dropped |
 | `say_move` | `plain`: false — something has come up under the words, so they get a bubble. They stay where they are: once a letter can be seen, an `at` is only taken for the same words restyled |
 | `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
 | `sounds` | `on` — the sound as it drops down at the start, the only one it makes; remembered |
