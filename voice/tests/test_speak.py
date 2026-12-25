@@ -70,7 +70,8 @@ def heard(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def it(tmp_path, heard):
+def it(tmp_path, heard, monkeypatch):
+    monkeypatch.setenv("DIVE_SPEAK_MODEL", str(tmp_path / "none"))     # no cleaner, unless a test gives one
     link = Link()
     s = Speaker(link, Model(), tmp_path / "voices")
     yield s, link
@@ -207,6 +208,41 @@ def test_a_new_reading_that_can_not_be_used_leaves_the_voice_they_had(it):
     until(lambda: s.cloning == "ready")
     assert s.voice == MINE and MINE in s.names() and (s.folder / "mine.wav").read_bytes() == had
     assert sorted(k.name for k in s.folder.iterdir()) == ["mine.mtv", "mine.wav"]
+
+
+def less_noise(audio, rate):
+    """Takes out what is quiet, as a cleaner would."""
+    return np.where(np.abs(audio) > 0.05, audio, 0).astype(np.float32)
+
+
+def test_what_is_learnt_is_cleaned_and_noise_that_can_not_be_taken_out_says_so():
+    hiss = np.random.default_rng(1).normal(0, 0.01, len(talk(6))).astype(np.float32)
+    a, why = usable(talk(6) + hiss, RATE, less_noise)
+    assert not why and np.mean(a == 0) > 0.1
+    assert usable(talk(6), RATE, lambda a, r: a * 0.2)[1] == dive_speak.NOISY     # most of it was noise
+    noise = np.random.default_rng(2).normal(0, 0.04, 4 * RATE).astype(np.float32)      # sounds like speech until it is taken out
+    assert "too short" in usable(np.concatenate([talk(2), noise]), RATE, lambda a, r: np.where(np.arange(len(a)) < len(talk(2)), a, 0))[1]
+    assert "Nothing was heard" in usable(np.zeros(5 * RATE, np.float32), RATE, less_noise)[1]
+
+
+def test_a_voice_learnt_before_is_cleaned_once_and_the_old_recording_stays(it, monkeypatch):
+    s, _ = it
+    read_aloud(s, talk(6) + np.float32(0.01))
+    s.command({"t": "clone", "do": "use"})
+    until(lambda: s.cloning == "done")
+    old = (s.folder / "mine.wav").read_bytes()
+    monkeypatch.setattr(speak_models, "cleaner", lambda: less_noise)
+    again = Speaker(Link(), Model(), s.folder)
+    assert MINE in again.names() and (s.folder / "mine.wav").read_bytes() != old
+    assert (s.folder / "mine.before.wav").read_bytes() == old
+    assert all(stat.S_IMODE(k.stat().st_mode) == 0o600 for k in s.folder.iterdir())
+    new = (s.folder / "mine.wav").read_bytes()
+    Speaker(Link(), Model(), s.folder)
+    assert (s.folder / "mine.wav").read_bytes() == new
+    again.command({"t": "clone", "do": "open"})
+    again.command({"t": "clone", "do": "delete"})
+    assert not list(s.folder.iterdir())
+    again.player.stop()
 
 
 def test_an_answer_is_not_said_into_their_recording(it, heard):
