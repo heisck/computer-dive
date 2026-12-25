@@ -54,6 +54,13 @@ To compare on real jobs, short ones and ones that need thought: low as now, low 
 |---|---|---|
 | F1 | Noise behind the speaker ends up in a cloned voice. | The recording is cleaned before it is learnt; measured on speech with fan, street and room noise mixed in: less noise in the copy, the voice as like as before. |
 
+**Result** (MEASUREMENTS.md §29). Cause: what was read was learnt as it was; only very loud noise was refused. Now DPDFNet-2 (10 MB, fetched with the voice)
+cleans the recording before the checks and the learning; what is heard while Dive is used is untouched. Copies from noisy recordings (19): floor -38 to -59 dB,
+likeness 0.62 to 0.64; echo (8): -32 to -47 dB, 0.65 to 0.65; clean (4): likeness 0.74 to 0.73, within the spread. Noise about as loud as the voice is refused with
+the same line as before. A voice learnt before is cleaned once, the old recording kept as `mine.before.wav`. Held by `voice/tests/test_speak.py`.
+Not done: picking the cleanest stretch of a reading, since the model needs exactly the words of the whole sentence; a reading with too little left of it asks again.
+Open: the panel flow with a real microphone and `tests/talk_to_me.py` (uses the subscription) were not run; no timing on a laptop at rest.
+
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
 - The language of the programs: 100 lines run in 2 ms.
