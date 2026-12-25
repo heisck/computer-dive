@@ -21,6 +21,7 @@ def odd(name):
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); got.append(self.path); name = u.path.strip("/") or "start"
+        if name == "late": time.sleep(20)  # not sent for a long while
         body = "".join(f"<h2>Part {i}</h2><p>Words of part {i}, worth {i * 7} coins. <a href='/to{i}'>link {i}</a> <button onclick=\"this.textContent='done {i}'\">Follow</button></p>" for i in range(60)) if name == "long" else "<p>Little to see.</p>"
         body = odd(name) or body
         out = f"<title>{name} page</title><body><h1>{name}</h1><label>Your name <input id=n></label> <label>Remarks <textarea oninput=\"document.title='said '+this.value\"></textarea></label>{body}".encode()
@@ -119,4 +120,6 @@ r = go("media('pause')"); check(f"a player that hangs does not hold up another (
 song.kill(); song.wait()
 r = go("media('play')"); check(f"and alone it is told of ({go.ms:.0f} ms)", "does not answer" in r and go.ms < 6000, r)
 hung.kill(); hung.wait()
+# Loading still when the time is up: said as it is, not that it never came.
+r = go(f"open('{base}/late')"); check("a page still on its way is not said to have missed", "still loading" in r and "FAILED" not in r, r[:300])
 c.close(); srv.shutdown(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

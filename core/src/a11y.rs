@@ -162,6 +162,9 @@ impl Page {
     }
 }
 
+/// A control's kind, name and place.
+type Was = (&'static str, String, [f64; 4]);
+
 pub struct Desktop {
     /// Our browser's process, which is read as a page instead and answers slowly while one loads.
     pub own: AtomicU32,
@@ -172,6 +175,8 @@ pub struct Desktop {
     bus: Connection,
     ids: Mutex<(HashMap<Ref, u32>, u32)>,
     last: Mutex<Vec<Node>>,
+    /// What each number has stood for, to find it again.
+    had: Mutex<HashMap<u32, Was>>,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
     /// Where its empty cells are.
@@ -238,7 +243,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { own: Default::default(), had: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -364,6 +369,12 @@ impl Desktop {
         let open = all.iter().map(|w| w.3.as_str()).collect::<Vec<_>>().join(" | ");
         let best = all.iter().map(|w| (matching::score(which, &w.3, "").max(matching::score(which, &w.2.replace(['-', '_'], " "), "")), w)).filter(|s| s.0 >= 45.0).max_by(|a, b| a.0.total_cmp(&b.0));
         best.map(|b| b.1.clone()).ok_or_else(|| anyhow!("no window \"{which}\" can be read; there are: {open}"))
+    }
+
+    /// What each app that can be read calls itself, by its process.
+    pub async fn app_names(&self) -> Vec<(u32, String)> {
+        let apps = self.apps().await.unwrap_or_default();
+        join_all(apps.into_iter().map(|a| async move { (a.1, self.name(&a.0).await) })).await
     }
 
     /// Every app that can be read, with its process.
@@ -1125,7 +1136,9 @@ impl Desktop {
             text.splice(0..0, all);
         }
         if page_now.at.is_some() && text.is_empty() && nameless.is_empty() {
-            text.push(format!("(Nothing of the page can be read{}.)", if busy { " yet: it is still loading" } else { ": it may be all picture" }));
+            // A browser gives no address either for a page that is still being sent.
+            let coming = busy || page_now.url.is_empty() && page_now.browser();
+            text.push(format!("(Nothing of the page can be read{}.)", if coming { " yet: it is still loading; wait(words) goes on when they are there" } else { ": it may be all picture" }));
         }
         flat.dedup();
         let sheet: Vec<[f64; 4]> = empty.into_iter().flatten().collect();
@@ -1148,6 +1161,13 @@ impl Desktop {
         *self.stood.lock().unwrap() = (mine.cloned(), view);
         // The window goes by the page in it, with the browser's name after it.
         let title = page_now.tabs.get(page_now.tab).map(|t| t.1.clone()).filter(|t| !t.is_empty()).unwrap_or(title);
+        {
+            let mut had = self.had.lock().unwrap();
+            if had.len() > 4000 {
+                had.clear();
+            }
+            had.extend(nodes.iter().filter_map(|n| Some((n.id, (n.role, n.name.clone(), n.area?)))));
+        }
         *self.last.lock().unwrap() = nodes;
         *self.words.lock().unwrap() = words;
         *self.gaps.lock().unwrap() = sheet;
@@ -1157,15 +1177,40 @@ impl Desktop {
 
     /// Finds a control by `d12` or by name in the last description.
     pub fn find(&self, on: &str) -> Option<Node> {
+        self.sought(on).ok().flatten()
+    }
+
+    /// The same, or the names of those it can't be told apart from: pressing either could be wrong.
+    pub fn sought(&self, on: &str) -> Result<Option<Node>, Vec<String>> {
         let l = self.last.lock().unwrap();
         if let Some(id) = numbered(on) {
-            return l.iter().find(|n| n.id == id).cloned();
+            return Ok(l.iter().find(|n| n.id == id).cloned());
         }
-        l.iter()
-            .map(|n| (matching::score(on, &n.name, n.role) - if n.has(SENSITIVE) { 0.0 } else { 20.0 } - if n.rim { 15.0 } else { 0.0 }, n))
-            .filter(|s| s.0 >= 45.0)
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|s| s.1.clone())
+        matching::best(45.0, l.iter().map(|n| {
+            let s = matching::score(on, &n.name, n.role);
+            // One that goes by the very name is waited for while it is off, rather than another taken.
+            let off = if n.has(SENSITIVE) { 0.0 } else if s >= 98.0 { 0.5 } else { 20.0 };
+            (s - off - if n.rim { 15.0 } else { 0.0 }, n.name.clone(), n.clone())
+        }))
+    }
+
+    /// The control that went by this number, where the app has since made it anew: by its name, else what stands in its place as the same kind of thing
+    /// under much the same name ("3 new" for "2 new").
+    pub fn again(&self, on: &str) -> Option<Node> {
+        let (role, name, at) = self.had.lock().unwrap().get(&numbered(on)?)?.clone();
+        let l = self.last.lock().unwrap();
+        let off = |n: &Node| n.area.map_or(f64::MAX, |a| (a[0] - at[0]).abs() + (a[1] - at[1]).abs());
+        let plain = |t: &str| matching::norm(t).chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+        let same = l.iter().filter(|n| n.role == role && !name.is_empty() && n.name == name);
+        same.min_by(|a, b| off(a).total_cmp(&off(b))).or_else(|| l.iter().find(|n| n.role == role && off(n) < 4.0 && plain(&n.name) == plain(&name))).cloned()
+    }
+
+    /// What can be pressed at a place, as last seen: the smallest control there, else one that the place is just beside.
+    pub fn under(&self, x: f64, y: f64) -> Option<Node> {
+        let l = self.last.lock().unwrap();
+        let away = |a: [f64; 4]| (a[0] - x).max(x - a[0] - a[2]).max(a[1] - y).max(y - a[1] - a[3]).max(0.0);
+        let near = l.iter().filter_map(|n| n.area.map(|a| (away(a), a[2] * a[3], n))).filter(|n| n.0 == 0.0 || n.0 <= 6.0 && n.1 < 2500.0);
+        near.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|n| n.2.clone())
     }
 
     /// A control of the last description where it is now: the page may have moved under it since. None if it is gone or out of view,
@@ -1439,6 +1484,11 @@ impl Desktop {
     /// Where the address stands in the window last looked at.
     pub fn bar(&self) -> Option<(Ref, [f64; 4])> {
         self.page.lock().unwrap().bar.clone()
+    }
+
+    /// What a field holds now.
+    pub async fn held(&self, at: &Ref) -> String {
+        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, 2000i32)).await.unwrap_or_default()
     }
 
     /// The address of the page last looked at.

@@ -163,6 +163,8 @@ struct Bench {
     id: u64,
     pid: u64,
     title: String,
+    /// The window that was in front when this one came up.
+    from: u64,
     /// All windows there were.
     all: Vec<u64>,
     at: Instant,
@@ -1219,7 +1221,9 @@ impl App {
                 Some(b) if !meant && !self.went_to(w) && (other || w["id"].as_u64() == Some(b.id)) => b.odd.clone().or_else(|| other.then(|| (b.id, b.title.clone()))),
                 _ => None,
             };
-            *b = Some(Bench { id: w["id"].as_u64().unwrap_or(0), pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
+            let id = w["id"].as_u64().unwrap_or(0);
+            let from = b.as_ref().map_or(0, |b| if b.id == id { b.from } else { b.id });
+            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
     }
 
@@ -1273,6 +1277,10 @@ impl App {
             None
         } else if id == b.id {
             b.odd.take().map(|o| o.1)
+        } else if id == b.from && !all.iter().any(|w| w["id"] == b.id) {
+            // A dialog or the like that has closed: there is nothing to go on in but what it came from.
+            (b.id, b.pid, b.title) = (id, pid, s(now, "title").into());
+            None
         } else if pid != b.pid && b.all.contains(&id) {
             (b.id, b.pid) = (id, pid);
             Some(std::mem::replace(&mut b.title, s(now, "title").into()))
@@ -1343,7 +1351,12 @@ impl App {
         }
         let b = self.browser_ready();
         // The desktop knows at once, also when they moved to another window by themselves.
-        if let Some(w) = self.windows().await.into_iter().find(|w| w["focused"] == true) {
+        let mut all = self.windows().await;
+        // A desktop too busy to say at once is asked again with more patience: going by what was last would act on the wrong window.
+        if all.is_empty() && let Some(d) = &self.desk {
+            all = d.windows_in(Duration::from_millis(1500)).await.unwrap_or_default();
+        }
+        if let Some(w) = all.into_iter().find(|w| w["focused"] == true) {
             if b.is_some_and(|b| b.owns(&w)) {
                 return Place::Web;
             }
@@ -1519,7 +1532,11 @@ impl App {
                 let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
                 let _h = self.hands.lock().await;
                 let front = if target.is_empty() { self.known_front().await? } else { 0 };
-                system::window(d, s(a, "op"), &target, front).await
+                let also = match &self.a11y {
+                    Some(a) if !target.is_empty() => a.app_names().await,
+                    _ => vec![],
+                };
+                system::window(d, s(a, "op"), &target, front, &also).await
             }
             "system" if s(a, "op") == "bead" => {
                 let to = if s(a, "to").is_empty() { text } else { s(a, "to") }.to_lowercase();
@@ -1650,7 +1667,12 @@ impl App {
                     "" if s(a, "op") == "close" => b.close_tab().await.map(|_| "tab closed".into()),
                     "new" => b.goto("about:blank", true).await.map(|_| "new tab".into()),
                     "close" => b.close_tab().await.map(|_| "tab closed".into()),
-                    t => b.switch(t).await.map(|t| format!("switched to {t}")),
+                    t => match b.switch(t).await {
+                        Ok(t) => Ok(format!("switched to {t}")),
+                        // It may be a tab of the user's browser.
+                        Err(e) if self.desk.is_some() => return self.their_tab("", t).await.map_err(|_| e),
+                        Err(e) => Err(e),
+                    },
                 };
                 if r.is_ok() {
                     self.browser_front(&b).await;
@@ -1691,6 +1713,8 @@ impl App {
                     },
                 };
                 match v["error"].as_str() {
+                    // It may play in the user's browser or another program.
+                    Some(e) if e.starts_with("no video or audio") && self.desk.is_some() => self.their_media(op, &to).await.map_err(|_| anyhow!("{e}")),
                     Some(e) => bail!("{e}"),
                     None => Ok(format!("{op}: at {}s of {}s{}", v["t"], v["d"], if v["paused"] == true { ", paused" } else { "" })),
                 }
@@ -1719,15 +1743,22 @@ impl App {
             self.in_front(w["id"].as_u64()).await?;
             return Ok(format!("\"{}\" is in front", s(w, "title")));
         }
-        // Else what is open already may be called so.
+        // Else what is open already may be called so: a window, or a tab of either browser.
         if !new && file.is_none() && matching::url(t).is_none() && matching::site(t).is_none() && app.is_none() && self.desk.is_some() {
             let all = self.windows().await;
-            if let Some(w) = all.iter().find(|w| matching::about(s(w, "title"), t)) {
+            if let Some(w) = self.window_called(&all, t).await {
                 self.in_front(w["id"].as_u64()).await?;
                 return Ok(format!("\"{}\" is in front", s(w, "title")));
             }
-            if self.their_tabs(&all).await.iter().any(|x| matching::about(x, t)) {
+            if self.their_tabs(&all).await.iter().any(|x| matching::about(x, t) || matching::title(t, x) >= 50.0) {
                 return self.their_tab("", t).await;
+            }
+            if let Some(b) = self.browser_ready()
+                && let Ok(title) = b.switch(t).await
+            {
+                self.set_place(Place::Web);
+                self.browser_front(&b).await;
+                return Ok(format!("switched to {title}"));
             }
         }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
@@ -1741,7 +1772,7 @@ impl App {
             self.came_up(&before, f).await;
             return Ok(format!("opened {}", f.display()));
         }
-        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site or open window called \"{t}\"; give the full address, or a file's whole path"))?;
+        let url = file.and_then(|f| reqwest::Url::from_file_path(f).ok()).map(String::from).or_else(|| matching::url(t)).or(matching::site(t).map(Into::into)).ok_or_else(|| anyhow!("no app, site, open window or tab called \"{t}\"; give the full address, or a file's whole path"))?;
         if let Some(q) = gate::address(&url, |h| self.hosts.lock().unwrap().contains(h)) {
             self.confirm(q, &url).await?;
         }
@@ -1757,6 +1788,19 @@ impl App {
         // Only here, and only told of here.
         let inside = if self.own { "" } else { ", in a separate browser of yours; page(fn, ...args) runs fn in its page" };
         Ok(format!("opened {}{inside}", gate::host(&url)))
+    }
+
+    /// The window that goes by `name`, the front one of several. A name that the desktop doesn't know it by may be what reads it does, which
+    /// is what has been shown of it.
+    async fn window_called<'a>(&self, all: &'a [Value], name: &str) -> Option<&'a Value> {
+        let best = |also: &[(u32, String)]| {
+            let fits = all.iter().map(|w| (matching::window(w, name, also), w)).filter(|x| x.0 >= 50.0);
+            fits.max_by(|a, b| a.0.total_cmp(&b.0).then(a.1["z"].as_i64().cmp(&b.1["z"].as_i64()))).map(|x| x.1)
+        };
+        match best(&[]) {
+            Some(w) => Some(w),
+            None => best(&self.a11y.as_ref()?.app_names().await),
+        }
     }
 
     /// Brings an installed app to the front, starting it if it isn't running. Only what really is in front counts as open:
@@ -1961,14 +2005,31 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
+            let mut on = String::new();
             if self.desk.is_some() {
-                self.press_all(&[(x, y)], button, count).await?;
+                // Looked up in what is known already, so that it costs nothing; a canvas or picture has no controls to tell of.
+                let mut at = (x, y);
+                if *self.place.lock().unwrap() == Place::Desk && let Some(a) = &self.a11y && !self.blind.load(Ordering::Relaxed) && !self.pictorial.load(Ordering::Relaxed) {
+                    match a.under(x, y) {
+                        Some(n) => {
+                            let inside = |b: [f64; 4]| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
+                            // Just beside a small control: onto it, where it is now.
+                            if !n.area.is_some_and(inside) && let Some(b) = a.now(n.clone(), &self.others().await).await.and_then(|n| n.area) {
+                                at = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                            }
+                            on = format!(", on {} \"{}\"{}", n.role, n.name, if n.has(24) { "" } else { ", which is disabled" });
+                        }
+                        None if !a.names().is_empty() => on = ", where no control was seen: look whether it did anything".into(),
+                        None => {}
+                    }
+                }
+                self.press_all(&[at], button, count).await?;
             } else {
                 self.cursor(x, y, "click");
                 self.arrive().await;
                 self.browser().await?.click(x, y, button, count).await?;
             }
-            return Ok(format!("clicked {x:.0},{y:.0}"));
+            return Ok(format!("clicked {x:.0},{y:.0}{on}"));
         }
         if on.is_empty() {
             bail!("click needs a target");
@@ -2026,7 +2087,10 @@ impl App {
     /// Whether the window in use says `q`: what shows first, and only where that doesn't, the whole of its page.
     async fn desk_has(&self, q: &str) -> bool {
         let Some(a) = self.looked().await else { return false };
-        !a.read(q).is_empty() || Self::on_page(a, q).await.is_some_and(|t| matching::norm(&t).contains(&matching::norm(q)))
+        // By what click goes by, or the very words: else it is said to be there and then isn't found.
+        let words = matching::norm(q);
+        let has = |t: &str| matching::norm(t).contains(&words);
+        a.sought(q).map_or(true, |n| n.is_some()) || a.find_words(q).is_some() || a.read(q).lines().any(has) || Self::on_page(a, q).await.is_some_and(|t| has(&t))
     }
 
     /// Clicks every control of that name in the window in use, down to the end of its page.
@@ -2102,10 +2166,16 @@ impl App {
         loop {
             let w = self.others().await;
             let seen = a.look(&w, None).await;
-            if let Some(n) = a.find(on).or_else(|| a.find_words(on)) {
+            // A bare number is a control's, unless something is called so: "7" of a calculator.
+            let number = || on.chars().all(|c| c.is_ascii_digit()).then(|| a.find(&format!("d{on}"))).flatten();
+            let found = a.sought(on).map_err(|names| anyhow!("\"{on}\" could be any of: {}; say which", names.join(" | ")))?;
+            if let Some(n) = found.or_else(|| a.find_words(on)).or_else(number) {
                 return Ok(n);
             }
             if a.gone(on).await {
+                if let Some(n) = a.again(on) {
+                    return Ok(n);
+                }
                 bail!("{on} is no longer there; look again");
             }
             // Elsewhere on the page, perhaps.
@@ -2118,7 +2188,11 @@ impl App {
             }
             if Instant::now() > end {
                 let t = seen.map(|w| w.app).unwrap_or_else(|_| "the window".into());
-                bail!("no \"{on}\" in {t}");
+                // So that the next try is right.
+                let names = a.names();
+                let near = matching::nearest(on, names.iter().map(String::as_str));
+                let there = if near.is_empty() { "; nothing of it can be read by name, so click its place on a picture()".into() } else { format!("; there is: {}", near.join(" | ")) };
+                bail!("no \"{on}\" in {t}{there}");
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
@@ -2175,7 +2249,13 @@ impl App {
     }
 
     async fn desk_click(&self, on: &str, button: &str, count: u32, wait: u64) -> Result<String> {
-        let n = self.desk_node(on, wait).await?;
+        let mut n = self.desk_node(on, wait).await?;
+        // One that is off for a moment comes on: while something is saved or loaded.
+        let end = Instant::now() + Duration::from_millis(wait.min(2000));
+        while !n.has(24) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            n = self.desk_node(on, 0).await?;
+        }
         if !n.has(24) {
             bail!("\"{}\" is disabled", n.name);
         }
@@ -3501,10 +3581,14 @@ pub mod apps {
         d
     }
 
-    fn list() -> &'static Vec<(String, PathBuf, String)> {
-        static L: std::sync::OnceLock<Vec<(String, PathBuf, String)>> = std::sync::OnceLock::new();
+    /// Name, file, what kind of thing it is, and what else it is known by.
+    type Installed = (String, PathBuf, String, Vec<String>);
+
+    /// Every installed app.
+    fn list() -> &'static Vec<Installed> {
+        static L: std::sync::OnceLock<Vec<Installed>> = std::sync::OnceLock::new();
         L.get_or_init(|| {
-            let mut out: Vec<(String, PathBuf, String)> = vec![];
+            let mut out: Vec<Installed> = vec![];
             for f in dirs().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "desktop")) {
                 let Ok(t) = std::fs::read_to_string(&f) else { continue };
                 let t = t.split("\n[Desktop Action").next().unwrap_or(&t);
@@ -3512,18 +3596,33 @@ pub mod apps {
                 if get("NoDisplay=") == "true" || get("Hidden=") == "true" {
                     continue;
                 }
-                out.push((get("Name="), f, get("GenericName=")));
+                let also = also(&f, &get("Exec="), &get("StartupWMClass="));
+                out.push((get("Name="), f, get("GenericName="), also));
             }
             out
         })
     }
 
+    /// The names of an app that aren't written on its icon: the command that starts it, the end of its id and the class of its windows.
+    fn also(file: &std::path::Path, exec: &str, class: &str) -> Vec<String> {
+        const RUNNERS: [&str; 8] = ["env", "flatpak", "run", "snap", "sh", "bash", "gio", "python3"];
+        let base = |w: &str| w.trim_matches('"').rsplit('/').next().unwrap_or(w).to_string();
+        let command = exec.split_whitespace().filter(|w| !w.contains('=') && !w.starts_with(['-', '%', '@'])).map(base).find(|w| !RUNNERS.contains(&w.as_str()));
+        let id = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let end = id.rsplit('.').find(|p| !["desktop", "app"].contains(&p.to_lowercase().as_str())).unwrap_or(id);
+        [command.unwrap_or_default(), id.into(), end.into(), class.into()].iter().map(|n| matching::norm(n).replace(' ', "")).filter(|n| !n.is_empty()).collect()
+    }
+
     pub fn find(q: &str) -> Option<(String, PathBuf)> {
         let q = matching::norm(q);
         let q = q.strip_suffix(" app").unwrap_or(&q).trim_start_matches("the ");
+        let spaceless = q.replace(' ', "");
         list()
             .iter()
-            .map(|(n, f, g)| (matching::score(q, n, "").max(if !g.is_empty() && matching::norm(g) == q { 85.0 } else { 0.0 }), n, f))
+            .map(|(n, f, g, also)| {
+                let other = if !g.is_empty() && matching::norm(g) == q { 85.0 } else if also.contains(&spaceless) { 80.0 } else { 0.0 };
+                (matching::score(q, n, "").max(other), n, f)
+            })
             .filter(|x| x.0 >= 70.0)
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| (x.1.clone(), x.2.clone()))

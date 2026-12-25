@@ -1,5 +1,6 @@
 //! The agent's own browser: tabs, page descriptions and page-level actions.
 use crate::cdp::{Cdp, Launch};
+use crate::matching;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -369,11 +370,14 @@ impl Browser {
     pub async fn switch(&self, which: &str) -> Result<String> {
         let tabs = self.named().await;
         let w = which.to_lowercase();
-        let t = match w.parse::<usize>() {
-            Ok(n) => tabs.get(n.wrapping_sub(1)),
-            _ => tabs.iter().rev().find(|t| t.title.to_lowercase().contains(&w) || t.url.to_lowercase().contains(&w)),
+        // A number that no tab stands at is part of a name: "2048".
+        let t = match w.trim_start_matches("tab ").parse::<usize>().ok().and_then(|n| tabs.get(n.wrapping_sub(1))) {
+            Some(t) => Some(t),
+            None => tabs.iter().rev().find(|t| t.title.to_lowercase().contains(&w) || t.url.to_lowercase().contains(&w)).or_else(|| {
+                tabs.iter().map(|t| (matching::title(which, &t.title), t)).filter(|h| h.0 >= 50.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.1)
+            }),
         }
-        .ok_or_else(|| anyhow!("no tab matches \"{which}\""))?;
+        .ok_or_else(|| anyhow!("no tab matches \"{which}\"; open are: {}", tabs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(" | ")))?;
         self.cdp.call(None, "Target.activateTarget", json!({"targetId": t.target})).await?;
         self.st.lock().unwrap().active = Some(t.target.clone());
         Ok(t.title.clone())
@@ -384,7 +388,7 @@ impl Browser {
     pub async fn close_tabs(&self, which: &str) -> Result<usize> {
         let (tabs, here) = (self.named().await, self.active()?.target);
         let w = which.to_lowercase();
-        let nth = w.trim_start_matches("tab ").parse::<usize>().ok();
+        let nth = w.trim_start_matches("tab ").parse::<usize>().ok().filter(|n| (1..=tabs.len()).contains(n));
         let numbered = nth.map(|n| tabs.get(n.wrapping_sub(1)).map(|t| t.target.clone()).unwrap_or_default());
         let hit = |t: &Tab| match w.as_str() {
             _ if numbered.is_some() => numbered.as_ref() == Some(&t.target),

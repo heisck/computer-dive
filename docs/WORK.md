@@ -36,6 +36,14 @@ Rules for all of it
 | C4 | Controls that are there but can't be reached, off for a moment, or listed twice. | Each has a check that failed before. |
 | C5 | By name or by place? Names say when they miss, places don't. | One way through: a name where there is one, and a place is turned into the control under it at no cost that can be measured; a place that hit nothing is said so. |
 
+**Result (branch work/names).** C1: windows, apps and tabs are compared one way (`matching::title`, `matching::window`); app
+names a program calls itself, commands and window classes count. No test of its own yet. C2: while a page is still being sent
+Chrome tells no address for it, so `open` waited 10 s and said it had not come; it now goes by the address field and says
+"still loading" (check in `tests/theirs.py`). C3, C4: `tests/tolerant.py`, old build failed 16 of 21 and new 0 (then one mislabelled check was dropped: 20 now). C5: a click
+by place on the desktop says which control it was, or that none was seen; looked up in the last look, so no further question to
+an app; the added time was not measured and no test holds it. Still to do: the same for place clicks in our own browser; checks for C1, the file
+dialog, `media` and doubled fields; measured timing; runs with the real model.
+
 ## D. Time
 | | What is wrong | Done when |
 |---|---|---|

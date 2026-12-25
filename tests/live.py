@@ -28,7 +28,7 @@ go("no end", 'while (true) {}', "ran for over 3 s")
 go("alive after that", 'click("Close dialog")', "- closed")
 go("waits for a condition", 'click("Load more"); wait(() => see("arrived").length); click("Arrived late")', "- late ok")
 go("reads", 'const t = read("deep"); log(t.length > 5, t.includes("Deep button"))', "true")
-t = time.time(); go("reading what isn't there ends soon", 'let e = ""; try { read("zebra crossing") } catch (x) { e = String(x) } log(e.includes("nothing about"))', "true"); took = time.time() - t; print("ok  " if took < 2 else "FAIL", f"it took {took:.2f} s"); fails += took >= 2
+t = time.time(); go("reading what isn't there ends soon", 'log(read("zebra crossing") === "")', "nothing about"); took = time.time() - t; print("ok  " if took < 2 else "FAIL", f"it took {took:.2f} s"); fails += took >= 2
 go("a window by name", 'try { see("", {window: "nothing like it"}) } catch (e) { log("none", e) }', "none")
 go("picture", 'click("Subscribe"); picture()', "- sub", "screen area")
 go("the whole page's controls", 'const all = see("", {all: true}); log(all.length >= see().filter(x => /\\d/.test(x.id)).length, see({all: true}).length === all.length, all.filter(x => x.role === "link" && x.to).length > 0, all.every(x => /^\\d+$/.test(x.id)))', "true true true true")

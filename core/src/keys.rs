@@ -83,11 +83,19 @@ pub fn parse(chord: &str) -> Result<Key> {
         "ctrl" | "control" => named("Control", 17, 0xffe3, None),
         "alt" => named("Alt", 18, 0xffe9, None),
         "super" | "meta" | "win" | "cmd" => named("Meta", 91, 0xffeb, None),
+        "print" | "printscreen" | "prtsc" | "prtscn" | "sysrq" => named("PrintScreen", 44, 0xff61, None),
+        "menu" | "contextmenu" | "apps" => named("ContextMenu", 93, 0xff67, None),
+        "capslock" => named("CapsLock", 20, 0xffe5, None),
+        "numlock" => named("NumLock", 144, 0xff7f, None),
+        "scrolllock" => named("ScrollLock", 145, 0xff14, None),
+        "pause" | "break" => named("Pause", 19, 0xff13, None),
+        "plus" => Key { mods, key: "+".into(), code: "Equal".into(), vk: 187, sym: 0x2b, text: Some("+".into()) },
+        "minus" => Key { mods, key: "-".into(), code: "Minus".into(), vk: 189, sym: 0x2d, text: Some("-".into()) },
         "playpause" => named("MediaPlayPause", 179, 0x1008_ff14, None),
         "volumeup" => named("AudioVolumeUp", 175, 0x1008_ff13, None),
         "volumedown" => named("AudioVolumeDown", 174, 0x1008_ff11, None),
         "mute" => named("AudioVolumeMute", 173, 0x1008_ff12, None),
-        f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=12).contains(&n)) => {
+        f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) => {
             let n: u32 = f[1..].parse()?;
             named(&f.to_uppercase(), 111 + n, 0xffbd + n, None)
         }
