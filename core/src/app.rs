@@ -2565,6 +2565,15 @@ impl App {
 
     /// `seen`: what the window in use says, if it has just been read.
     async fn describe(&self, who: &str, full: bool, max: usize, which: Option<&str>, seen: Option<(Vec<Value>, Option<a11y::Window>)>) -> Result<String> {
+        let told = self.describe_now(who, full, max, which, seen).await;
+        // Taken after the reading: what came meanwhile counts as seen, and is waited past rather than for.
+        if who != "hub" && which.is_none() {
+            *self.seen.lock().unwrap() = self.glance();
+        }
+        told
+    }
+
+    async fn describe_now(&self, who: &str, full: bool, max: usize, which: Option<&str>, seen: Option<(Vec<Value>, Option<a11y::Window>)>) -> Result<String> {
         if let Some(w) = which {
             let a = self.a11y.as_ref().ok_or_else(|| anyhow!("desktop apps can't be read here"))?;
             let l = a.look(&self.windows().await, Some(w)).await?;
@@ -2573,7 +2582,6 @@ impl App {
         // The hub looks for itself, also in the middle of a long program: what the model is still to be told stays for the model.
         let aside = who == "hub";
         if !aside {
-            *self.seen.lock().unwrap() = self.glance();
             self.unseen.store(false, Ordering::Relaxed);
             self.blind.store(false, Ordering::Relaxed);
             self.pictorial.store(false, Ordering::Relaxed);
@@ -2854,7 +2862,7 @@ impl App {
 
     /// Until the screen is at rest; with `new`, only once it also differs from how it looked `before` (None: now) by more than a clock or a mark.
     async fn comes(&self, before: Option<Glance>, new: bool) {
-        let Some(v) = self.watching(before).await else { return std::future::pending().await };
+        let Some(mut v) = self.watching(before.clone()).await else { return std::future::pending().await };
         loop {
             tokio::time::sleep(Duration::from_millis(12)).await;
             self.desk.as_ref().inspect(|d| d.needed());
@@ -2863,8 +2871,10 @@ impl App {
             if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= Duration::from_millis(quiet) {
                 return;
             }
+            // The capture may be begun anew, as it is just after its first start.
             if !v.lives() {
-                return std::future::pending().await;
+                let Some(again) = self.watching(before.clone()).await else { return std::future::pending().await };
+                v = again;
             }
         }
     }
