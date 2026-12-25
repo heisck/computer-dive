@@ -42,7 +42,7 @@ const FINAL: [&str; 26] = [
     "transfer", "withdraw",
 ];
 /// What is sent, said after "send", "post" or "submit", which changes nothing about it.
-const SENT: [&str; 6] = ["message", "email", "reply", "comment", "form", "now"];
+const SENT: [&str; 5] = ["message", "email", "reply", "comment", "form"];
 
 /// Names of this many points may be what was meant; below this two that score alike can't be told apart.
 const SURE: f32 = 90.0;
@@ -107,7 +107,7 @@ fn raw(q: &str, n: &str) -> f32 {
     if beyond.iter().any(|b| BEYOND.contains(b)) {
         return 0.0;
     }
-    if qw.len() == 1 && FINAL.contains(&qw[0]) && !beyond.iter().all(|b| ["send", "post", "submit"].contains(&qw[0]) && SENT.contains(b)) {
+    if qw.len() == 1 && FINAL.contains(&qw[0]) && !beyond.iter().all(|b| *b == "now" || ["send", "post", "submit"].contains(&qw[0]) && SENT.contains(b)) {
         return 0.0;
     }
     if n.starts_with(&format!("{q} ")) {
@@ -222,7 +222,7 @@ pub fn nearest<'a>(query: &str, names: impl IntoIterator<Item = &'a str>) -> Vec
     }
     let some = all.iter().any(|x| x.0 > 0);
     all.retain(|x| !some || x.0 > 0);
-    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.sort_by_key(|x| std::cmp::Reverse(x.0));
     all.into_iter().take(if some { 4 } else { 8 }).map(|x| x.1.chars().take(50).collect()).collect()
 }
 
@@ -380,7 +380,7 @@ mod tests {
     }
     #[test]
     fn names_nearly_right() {
-        for (q, n) in [("Generate a new key", "Generate key"), ("Generate a new SMTP key", "Generate SMTP key"), ("the Save button", "Save"), ("Send", "Send (Ctrl+Enter)"), ("Send", "Send message"), ("Setting", "Settings"), ("Play", "Play (k)"), ("Search", "Search mail"), ("Delete all", "Delete all messages"), ("Sign in", "Sign in with Google")] {
+        for (q, n) in [("Generate a new key", "Generate key"), ("Generate a new SMTP key", "Generate SMTP key"), ("the Save button", "Save"), ("Send", "Send (Ctrl+Enter)"), ("Send", "Send message"), ("Pay", "Pay now"), ("Buy", "Buy now"), ("Setting", "Settings"), ("Play", "Play (k)"), ("Search", "Search mail"), ("Delete all", "Delete all messages"), ("Sign in", "Sign in with Google")] {
             assert!(score(q, n, "button") >= 45.0, "{q} / {n}: {}", score(q, n, "button"));
         }
         // What must never be pressed instead.

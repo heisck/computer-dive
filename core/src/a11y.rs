@@ -162,6 +162,9 @@ impl Page {
     }
 }
 
+/// A control's kind, name and place.
+type Was = (&'static str, String, [f64; 4]);
+
 pub struct Desktop {
     /// Our browser's process, which is read as a page instead and answers slowly while one loads.
     pub own: AtomicU32,
@@ -173,7 +176,7 @@ pub struct Desktop {
     ids: Mutex<(HashMap<Ref, u32>, u32)>,
     last: Mutex<Vec<Node>>,
     /// What each number has stood for, to find it again.
-    had: Mutex<HashMap<u32, (&'static str, String, [f64; 4])>>,
+    had: Mutex<HashMap<u32, Was>>,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
     /// Where its empty cells are.

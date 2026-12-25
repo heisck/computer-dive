@@ -3320,11 +3320,14 @@ pub mod apps {
         d
     }
 
-    /// Every installed app: its name, its file, what kind of thing it is, and what else it is known by.
-    fn list() -> &'static Vec<(String, PathBuf, String, Vec<String>)> {
-        static L: std::sync::OnceLock<Vec<(String, PathBuf, String, Vec<String>)>> = std::sync::OnceLock::new();
+    /// Name, file, what kind of thing it is, and what else it is known by.
+    type Installed = (String, PathBuf, String, Vec<String>);
+
+    /// Every installed app.
+    fn list() -> &'static Vec<Installed> {
+        static L: std::sync::OnceLock<Vec<Installed>> = std::sync::OnceLock::new();
         L.get_or_init(|| {
-            let mut out: Vec<(String, PathBuf, String, Vec<String>)> = vec![];
+            let mut out: Vec<Installed> = vec![];
             for f in dirs().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "desktop")) {
                 let Ok(t) = std::fs::read_to_string(&f) else { continue };
                 let t = t.split("\n[Desktop Action").next().unwrap_or(&t);
