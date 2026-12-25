@@ -313,7 +313,7 @@ pub struct Done {
     /// It said that the job is done.
     pub over: AtomicBool,
     /// A later program put an end to it.
-    pub quit: AtomicBool,
+    pub quit: Arc<AtomicBool>,
     pub ending: Notify,
     /// Done after a sound, not for the user's request: nothing of it belongs to that turn.
     pub aside: bool,
@@ -326,13 +326,18 @@ pub struct Done {
 impl Done {
     pub fn end(&self) {
         self.quit.store(true, Ordering::Relaxed);
-        self.ending.notify_one();
+        self.ending.notify_waiters();
     }
 
     /// Returns once it has been put an end to.
     pub async fn ended(&self) {
-        while !self.quit.load(Ordering::Relaxed) {
-            self.ending.notified().await;
+        loop {
+            // Asked for before looking, so that an end between the two isn't missed.
+            let end = self.ending.notified();
+            if self.quit.load(Ordering::Relaxed) {
+                return;
+            }
+            end.await;
         }
     }
 

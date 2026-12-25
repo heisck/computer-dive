@@ -41,6 +41,8 @@ export class Hand {
     /** @type {any} */
     _device = null;
     _busy = false;
+    /** Goes up when a long drag is to be let go where it has got to. */
+    _cuts = 0;
     /** When what is under way is done. @type {Promise<void> | null} */
     _over = null;
     /** How far we have moved the pointer away from where the user has it. @type {[number, number]} */
@@ -567,9 +569,9 @@ export class Hand {
                 return false;
             // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
             const time = path.length > 13 ? STEP_MS * path.length : DRAG_MS;
-            let start = now();
-            const whole = time * 1000 * path.length / (path.length + 1);
-            for (let i = 0; i < path.length - 1;) {
+            let start = now(), i = 0;
+            const whole = time * 1000 * path.length / (path.length + 1), cuts = this._cuts;
+            while (i < path.length - 1 && cuts === this._cuts) {
                 await sleep(5);
                 if (!this._device)
                     return true;
@@ -587,8 +589,9 @@ export class Hand {
             await sleep(5);
             // The user may have moved it meanwhile, and it is to be let go at the very place.
             if (this._device) {
-                this._to(...last);
-                await this._letUp(...last);
+                const end = cuts === this._cuts ? last : path[i];
+                this._to(...end);
+                await this._letUp(...end);
             }
         } finally {
             if (this._device && this._down) {
@@ -713,6 +716,10 @@ export class Hand {
         if (this._held)
             this._picture.back();
         this._held = null;
+    }
+
+    halt() {
+        this._cuts++;
     }
 
     /** GNOME goes by the user's pointer again. */

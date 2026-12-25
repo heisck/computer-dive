@@ -34,6 +34,8 @@ pub struct Desk {
     lacks: Mutex<HashSet<&'static str>>,
     /// The extension has the pointer staying where we pointed.
     held: AtomicBool,
+    /// Goes up when a long drag under way is to be let go where it has got to.
+    cuts: AtomicU64,
     /// Where something was last pointed at on purpose: the wheel is for what is there.
     pub aim: Mutex<Option<(f64, f64)>>,
     /// Our last click, and where.
@@ -172,7 +174,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         Ok(d)
     }
@@ -359,6 +361,13 @@ impl Desk {
         self.flush().await
     }
 
+    /// Ends a long drag under way: the button comes up where it is.
+    pub fn cut(self: &Arc<Self>) {
+        self.cuts.fetch_add(1, Ordering::SeqCst);
+        let me = self.clone();
+        tokio::spawn(async move { me.tell("Halt", &()).await });
+    }
+
     pub async fn drag(&self, a: (f64, f64), b: (f64, f64)) -> Result<()> {
         self.stroke((0..=12).map(|i| i as f64 / 12.0).map(|k| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)).collect()).await
     }
@@ -370,9 +379,13 @@ impl Desk {
             self.held.store(false, Ordering::Relaxed);
             return Ok(());
         }
+        let cuts = self.cuts.load(Ordering::SeqCst);
         self.move_to(path[0].0, path[0].1).await?;
         self.button("left", true).await?;
         for p in &path[1..] {
+            if self.cuts.load(Ordering::SeqCst) != cuts {
+                break;
+            }
             self.move_to(p.0, p.1).await?;
             tokio::time::sleep(Duration::from_millis(pause)).await;
         }
@@ -760,7 +773,7 @@ impl Frames {
         let path = crate::paths::runtime().join(format!("frames-{}", std::process::id()));
         let script = crate::paths::repo().join("eyes/dive_eyes.py");
         let mut child = tokio::process::Command::new("/usr/bin/python3")
-            .arg(script)
+            .arg(&script)
             .arg(node.to_string())
             .arg(&path)
             .stdin(std::process::Stdio::piped())
@@ -769,7 +782,10 @@ impl Frames {
             .spawn()?;
         let (mut lines, say) = (BufReader::new(child.stdout.take().unwrap()).lines(), child.stdin.take().unwrap());
         let first = tokio::time::timeout(Duration::from_secs(8), lines.next_line()).await.context("screen capture did not start")??;
-        let Some(first) = first else { bail!("screen capture failed") };
+        let Some(first) = first else {
+            let how = child.wait().await.map_or_else(|e| e.to_string(), |s| s.to_string());
+            bail!("screen capture failed: eyes/dive_eyes.py ended ({how}) before the first frame")
+        };
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
         let map = memmap2::MmapOptions::new().map_raw(&f)?;
         let _ = std::fs::remove_file(&path);

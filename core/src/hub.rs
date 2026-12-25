@@ -558,7 +558,7 @@ impl Hub {
             }
             ("ctl", "reflex") => {
                 let area = m["area"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|f| f as i32)).collect::<Option<Vec<_>>>()).and_then(|v| v.try_into().ok());
-                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32).await;
+                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32, Default::default()).await;
                 let _ = tx.send(json!({"ok": r.is_ok(), "r": r.unwrap_or_else(|e| format!("{e:#}"))}));
                 let _ = tx.send(json!({"t": "end"}));
             }

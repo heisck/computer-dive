@@ -6,7 +6,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Runtime};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -175,14 +175,14 @@ const PRESS: Duration = Duration::from_millis(8);
 /// Clicks closer together than this have the pointer stay among them.
 const RAPID: Duration = Duration::from_millis(60);
 
-/// Runs `code` (which must define `frame(s, io)`) until it stops itself, time runs out, or `cancel` moves on from `epoch`.
-pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds: f32, (cancel, epoch): (Arc<AtomicU64>, u64)) -> Result<Report> {
+/// Runs `code` (which must define `frame(s, io)`) until it stops itself, time runs out, `cancel` moves on from `epoch`, or `quit` is set.
+pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds: f32, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>) -> Result<Report> {
     let frames = desk.frames().await?;
     let (tx, mut rx) = mpsc::unbounded_channel::<(Io, u64)>();
     let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (lat_tx, mut lat_rx) = mpsc::unbounded_channel::<f32>();
     let d2 = desk.clone();
-    let (c3, left) = (cancel.clone(), waiting.clone());
+    let (c3, q3, left) = (cancel.clone(), quit.clone(), waiting.clone());
     let pump = tokio::spawn(async move {
         let mut down: Vec<u32> = vec![];
         let mut held = false;
@@ -194,7 +194,7 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
         while let Some((io, ts)) = rx.recv().await {
             left.fetch_sub(1, Ordering::Relaxed);
             // Stopped: what was still to come is dropped, and only what is held down is let go.
-            if c3.load(Ordering::Relaxed) != epoch {
+            if c3.load(Ordering::Relaxed) != epoch || q3.load(Ordering::Relaxed) {
                 break;
             }
             n += 1;
@@ -258,8 +258,8 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
         // Room to build tables or think a move over, and still over at once when the user says stop.
         let budget = Rc::new(RefCell::new(Instant::now() + THINK));
         let b2 = budget.clone();
-        let (c2, e2) = (cancel.clone(), epoch);
-        js.set_interrupt_handler(Some(Box::new(move || Instant::now() > *b2.borrow() || c2.load(Ordering::Relaxed) != e2)));
+        let (c2, q2) = (cancel.clone(), quit.clone());
+        js.set_interrupt_handler(Some(Box::new(move || Instant::now() > *b2.borrow() || c2.load(Ordering::Relaxed) != epoch || q2.load(Ordering::Relaxed))));
         let cx = Context::full(&js)?;
         let mut costs = vec![];
         let mut n = 0u32;
@@ -391,6 +391,9 @@ pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds:
                 }
                 if cancel.load(Ordering::Relaxed) != epoch {
                     return Ok("stopped by the user".into());
+                }
+                if quit.load(Ordering::Relaxed) {
+                    return Ok("ended".into());
                 }
                 let el = start.elapsed().as_secs_f32();
                 if el > seconds {

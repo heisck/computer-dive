@@ -956,6 +956,9 @@ impl App {
     /// Everything running stops now: queued actions, waits, reflexes and open questions.
     pub fn stop(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(d) = self.desk.clone() {
+            d.cut();
+        }
         self.stopped.notify_waiters();
         self.commands.lock().unwrap().iter().for_each(|g| end_group(*g));
         for (_, tx) in self.confirms.lock().unwrap().drain() {
@@ -3236,7 +3239,7 @@ impl App {
         Some([g(0)?, g(1)?, g(2)?, g(3)?])
     }
 
-    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32) -> Result<String> {
+    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, quit: Arc<AtomicBool>) -> Result<String> {
         self.confirm("Let a program use the mouse and keyboard".into(), &format!("up to {seconds} s")).await?;
         let epoch = self.epoch.load(Ordering::SeqCst);
         let d = self.desk.clone().ok_or_else(|| anyhow!("reflexes need the desktop"))?;
@@ -3249,7 +3252,7 @@ impl App {
             b.focus_page().await?;
         }
         let _h = self.hands.lock().await;
-        let r = reflex::run(d, code.into(), area, seconds.clamp(1.0, 600.0), (self.epoch.clone(), epoch)).await?;
+        let r = reflex::run(d, code.into(), area, seconds.clamp(1.0, 600.0), (self.epoch.clone(), epoch), quit).await?;
         Ok(serde_json::to_string(&r)?)
     }
 }
