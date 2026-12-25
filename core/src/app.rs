@@ -147,6 +147,16 @@ fn stays(a: &Value) -> bool {
     }
 }
 
+/// Whether `now` shows that `text` went into a field that held `was`: it is there once more than before, going by how it begins and ends.
+fn went_in(was: &str, now: &str, text: &str) -> bool {
+    // A field may break lines and set spaces in its own way.
+    let bare = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let (was, now, text) = (bare(was), bare(now), bare(text));
+    let n = text.chars().count().min(40);
+    let (head, tail) = (text.chars().take(n).collect::<String>(), text.chars().skip(text.chars().count() - n).collect::<String>());
+    n > 0 && now.matches(&head).count() > was.matches(&head).count() && now.matches(&tail).count() > was.matches(&tail).count()
+}
+
 /// What there is where something asked for isn't, so that nobody has to ask again: it was often called by another word than the page has.
 fn instead(all: &str) -> String {
     let all = all.trim();
@@ -2111,6 +2121,7 @@ impl App {
             }
             // It may have come up while the field was looked for.
             self.known_front().await?;
+            let mut unseen = "";
             if let Some(n) = &n {
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
                     if !a.set_number(n, v).await {
@@ -2121,7 +2132,7 @@ impl App {
                         if n.role == "spinner" {
                             d.key("ctrl+a").await?;
                         }
-                        self.write(d, text.trim(), false).await?;
+                        self.write(d, text.trim(), false, None).await?;
                         if !a.comes_to(n, v, 500).await {
                             bail!("\"{field}\" did not take {v}; it is at {}", n.value);
                         }
@@ -2136,7 +2147,7 @@ impl App {
                     a.focus(&parts[0].0).await;
                     for (p, i) in &parts {
                         for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
-                            self.write(d, &c.to_string(), false).await?;
+                            self.write(d, &c.to_string(), false, None).await?;
                         }
                         if !a.comes_to(p, date[*i].into(), 500).await {
                             bail!("\"{}\" did not take {}", p.name, date[*i]);
@@ -2160,11 +2171,11 @@ impl App {
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.
                     if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
-                        self.write(d, text, n.role == "terminal").await?;
+                        unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
                     }
                 }
             } else {
-                self.write(d, text, false).await?;
+                unseen = self.write(d, text, false, None).await?;
             }
             if enter {
                 self.known_front().await.map_err(|e| anyhow!("\"{text}\" was typed, but then Enter was not pressed: {e}"))?;
@@ -2173,7 +2184,7 @@ impl App {
             let w = self.windows().await;
             let whose = front(&w).map(|f| format!(" in {}", s(f, "app"))).unwrap_or_default();
             let into = if field.is_empty() { "typed where the keyboard was".into() } else { format!("typed into \"{field}\"") };
-            return Ok(format!("{into}{whose}{}", if enter { " and pressed Enter" } else { "" }));
+            return Ok(format!("{into}{whose}{}{unseen}", if enter { " and pressed Enter" } else { "" }));
         }
         let b = self.browser().await?;
         b.ready(Duration::from_millis(wait)).await;
@@ -2248,16 +2259,32 @@ impl App {
     }
 
     /// Types where the keyboard is, as long as it stays there: the user may go to another window at any moment, and the rest is not for that one.
-    async fn write(&self, d: &Desk, text: &str, terminal: bool) -> Result<()> {
+    /// What is pasted is looked for in the field `into`; returned is what there is to say about that.
+    async fn write(&self, d: &Desk, text: &str, terminal: bool, into: Option<&a11y::Node>) -> Result<&'static str> {
         if !Desk::by_keys(text) {
             self.known_front().await?;
-            return d.write(text, terminal).await;
+            let was = match (&self.a11y, into) {
+                (Some(a), Some(n)) => a.contents(n).await.map(|was| (a, n, was)),
+                _ => None,
+            };
+            // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
+            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 3 })).await?;
+            let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
+            let end = Instant::now() + Duration::from_millis(1000);
+            while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {
+                if Instant::now() > end {
+                    return Ok("; it isn't to be seen there, so check that it arrived");
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            d.arrived().await;
+            return Ok("");
         }
         for at in (0..text.len()).step_by(4) {
             self.known_front().await.map_err(|e| if at == 0 { e } else { anyhow!("of \"{text}\" only \"{}\" was typed, then: {e}", &text[..at]) })?;
-            d.write(&text[at..text.len().min(at + 4)], terminal).await?;
+            d.write(&text[at..text.len().min(at + 4)], terminal, Duration::ZERO).await?;
         }
-        Ok(())
+        Ok("")
     }
 
     /// Whether `on` is for running text, which may go in while it is still being written. None: not there yet.

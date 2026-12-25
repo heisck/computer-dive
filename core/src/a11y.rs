@@ -1515,6 +1515,11 @@ impl Desktop {
     }
 
     /// Inserts at the caret in one call, whatever the characters.
+    /// All that a field or a terminal says is in it. None where it doesn't say.
+    pub async fn contents(&self, n: &Node) -> Option<String> {
+        self.call(&n.at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.ok()
+    }
+
     pub async fn insert(&self, n: &Node, text: &str) -> bool {
         let caret: i32 = self.property(&n.at, "org.a11y.atspi.Text", "CaretOffset").await.unwrap_or(-1);
         caret >= 0 && self.call::<_, bool>(&n.at, "org.a11y.atspi.EditableText", "InsertText", &(caret, text, text.len() as i32)).await.unwrap_or(false)
