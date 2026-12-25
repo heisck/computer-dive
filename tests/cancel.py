@@ -17,4 +17,10 @@ for name, first in (("a game program", GAME), ("a game program that never yields
     # The first answer comes with a look at the screen, so the next program's first step says better when it was over.
     ok = started < .2 and "ended" in o["a"][2] and n == later
     bad += not ok; print("ok  " if ok else "FAIL", name, f"| the next program began {started*1000:.0f} ms after cancel was sent; clicks after it: {'none' if n == later else n + ' then ' + later}", "" if ok else o["a"][2][:200], flush=True)
+# A long line being drawn is let go where it has got to.
+c.act({"do": "script", "text": "window.U=0;window.M=0;addEventListener('mouseup',()=>U=Date.now(),true);addEventListener('mousemove',e=>{if(e.buttons)M++},true)"})
+o = {}; a = threading.Thread(target=go, args=("drag(Array.from({length: 1500}, (_, i) => `${200 + i % 400},${300 + (i >> 4) % 200}`))", o, "a")); a.start(); time.sleep(2)
+before = c.act({"do": "script", "text": "return M"})[0]["r"]
+sent = time.time(); go('cancel()', o, "b"); a.join(); up = float(c.act({"do": "script", "text": "return U"})[0]["r"].split()[-1]) / 1000 - sent
+ok = before.split()[-1] != "0" and 0 < up < .2; bad += not ok; print("ok  " if ok else "FAIL", f"a long drag | the button came up {up*1000:.0f} ms after cancel was sent", "" if ok else before + o["a"][2][:200])
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

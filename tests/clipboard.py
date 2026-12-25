@@ -138,7 +138,7 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
     check(f"{how}: and then the old content", back({TEXT: b"OLD words", PNG: b"\x89PNG old picture"}))
     reset(); copy(**{TEXT: b"OLD words"}); (rt / "busy").write_text("600")
     r = c.act({"do": "paste", "text": NEW})[0]; copy(**{TEXT: b"the user's own, just copied"})
-    arrived = wait_got(NEW); time.sleep(5)
+    arrived = wait_got(NEW); time.sleep(12)
     check(f"{how}: what the user copies afterwards stays", r["ok"] and arrived and on_it().get("text/plain;charset=utf-8") == b"the user's own, just copied", on_it())
     reset(); (rt / "busy").write_text("100"); copy(**{TEXT: b""})
     r = c.act({"do": "paste", "text": NEW})[0]

@@ -2279,7 +2279,7 @@ impl App {
                 _ => None,
             };
             // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
-            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 3 })).await?;
+            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 10 })).await?;
             let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
             let end = Instant::now() + Duration::from_millis(1000);
             while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {
