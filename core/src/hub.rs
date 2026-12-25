@@ -604,6 +604,9 @@ impl Hub {
         if !clause || text.len() > s.text.len() {
             if s.text != text {
                 s.grew = now;
+                if s.ours {
+                    self.brain.grew();
+                }
             }
             s.text = text.into();
         }

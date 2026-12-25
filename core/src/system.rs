@@ -58,6 +58,18 @@ fn unmuted(was: Option<f64>, now: f64) -> f64 {
     was.filter(|v| *v > 0.0).unwrap_or(if now > 0.0 { now } else { 1.0 })
 }
 
+/// Whether anything on this computer says it is playing.
+pub async fn playing(bus: &zbus::Connection) -> bool {
+    let Ok(names) = soon(async { zbus::fdo::DBusProxy::new(bus).await?.list_names().await.map_err(zbus::Error::from) }).await else { return false };
+    futures_util::future::join_all(names.iter().filter(|n| n.starts_with("org.mpris.MediaPlayer2.")).map(|n| async move {
+        let p: zbus::Proxy = zbus::proxy::Builder::new(bus).destination(n.to_string()).path("/org/mpris/MediaPlayer2").interface("org.mpris.MediaPlayer2.Player").cache_properties(zbus::proxy::CacheProperties::No).build().await.ok()?;
+        soon(p.get_property::<String>("PlaybackStatus")).await.ok().filter(|s| s == "Playing")
+    }))
+    .await
+    .iter()
+    .any(Option::is_some)
+}
+
 /// Works whatever plays on this computer through the controls (MPRIS) that players and browsers give the desktop.
 pub async fn media(bus: &zbus::Connection, op: &str, to: &str) -> Result<String> {
     const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
