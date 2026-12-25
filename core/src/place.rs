@@ -23,7 +23,8 @@ pub struct Spot {
     pub plain: bool,
     pub dark: bool,
     /// It covers nothing.
-    pub free: bool,
+    #[cfg(test)]
+    free: bool,
 }
 
 /// Where a text would best be, if there is room.
@@ -219,7 +220,7 @@ impl Map {
                     let tight = total(x - 1, y - 1, (x + nw + 1).min(cw), (y + nh + 1).min(ch), 0) - over > 0.5;
                     cost += spread / 250.0 + if plain { 0.0 } else { 0.25 } + if tight { 0.06 } else { 0.0 };
                     if best.as_ref().is_none_or(|b| cost < b.0) {
-                        best = Some((cost, Spot { at: r, plain, dark: light < 130.0, free }));
+                        best = Some((cost, Spot { at: r, plain, dark: light < 130.0, #[cfg(test)] free }));
                     }
                 }
             }
@@ -437,10 +438,10 @@ pub fn largest(text: &str, l: Letters, w: f64, h: f64) -> Letters {
     Letters { px: (12..=160).rev().map(f64::from).find(fits).unwrap_or(12.0), ..l }
 }
 
-/// `text` as long as it may well become while it is still being written.
+/// `text` as long as it may well become while it is still being written: nearly all answers are shorter than this.
 pub fn longer(text: &str) -> String {
     let n = text.chars().count();
-    text.to_string() + &" words".repeat((n * 8 / 5).max(120).saturating_sub(n) / 6)
+    text.to_string() + &" words".repeat((n * 8 / 5).max(360).saturating_sub(n) / 6)
 }
 
 #[cfg(test)]

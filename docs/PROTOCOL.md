@@ -53,7 +53,7 @@ filter takes it out of the microphone like a video's.
 | `widget_close` | `id` |
 | `say_delta` | `text`, `start`?, and with `start` the look below — the next piece of an answer as the model writes it; `start: true` begins a new answer |
 | `say` | `text`, `tone`: `info`\|`done`\|`warn`\|`ask` — the whole answer (or a question: the user replies by voice or typing). If `say_delta` already showed it, it is only finished. Its look: `at` [x,y] where the cursor writes it, `plain` (the background is calm, so no bubble), `dark` (the background is dark), `color`, `size`. The same words again with another look are restyled in place. `n` numbers it for `note`. An answer that isn't read yet is not replaced: the next one waits |
-| `say_move` | `at`, `plain`, `dark` — the answer on screen moves there, because something came up under it |
+| `say_move` | `plain`: false — something has come up under the words, so they get a bubble. They stay where they are: once a letter can be seen, an `at` is only taken for the same words restyled |
 | `dock` | `v`: `top`\|`bottom`, `h`: `left`\|`center`\|`right` — moves the bead |
 | `sounds` | `on` — the sound as it drops down at the start, the only one it makes; remembered |
 | `colors` | `orb`?, `liquid`?, `cursor`? — `#rrggbb`, or empty for its own colour: the bead's glass, what moves in it, the cursor (with its rings and its streak). A part that isn't named stays as it is; remembered |

@@ -1,6 +1,7 @@
 // What the agent says, written on the screen by its own cursor: it flies to a calm spot, rounds into a dot, and the
 // text follows it as fast as the model writes. On a plain background it is just text; over anything busy, a bubble grows
-// with the words. Light Markdown only: **bold**, `code`, line breaks, short lists.
+// with the words. Once a letter can be seen it stays where it is: only its ground changes, unless it is asked to move.
+// Light Markdown only: **bold**, `code`, line breaks, short lists.
 // The words are laid out once, when they come; writing them only uncovers them, so a frame costs next to nothing.
 (() => {
   const { glide } = window.Motion, { font } = window.dive;
@@ -9,6 +10,7 @@
   const PLAIN = 17, LARGEST = 160; // the usual letter size (core/src/place.rs counts with the same), and the largest
   const MARGIN = 44, STEP = 96, CAP = 24; // room in its window for the shadow, by how much the window grows, and the bubble's round ends (answer.css)
   const LAG = /** @type {any} */ (window).__DIVE_HOST__ ? 55 : 0; // ms that a page's picture is on the screen later than the dot, which has a window of its own
+  const FLIGHT = 190, WHOLE = 110; // ms the dot has to get there, and how much longer the first letter waits for all of the text, to be placed by
   const READ_LEAST = 2000; // ms, however short it is
   /** How long it takes someone who also watches and talks to read this many words; the core counts the same. */
   const reading = (words) => Math.min(15000, Math.max(READ_LEAST, 1200 + 280 * words));
@@ -100,7 +102,7 @@
     x = 0; y = 0; px = 0; py = 0; // where it goes, and where it is on its way there
     w = 0; h = 0; vw = 0; vh = 0; wide = 0; // the written text's box, the bubble on its way to it, and the widest it may get
     tip = [0, 0, 0]; full = 0; tall = 0; put = ''; // where the last letter is, how high all of the text is, and the window
-    ready = 0; last = 0; long = false; shown = false;
+    began = 0; last = 0; long = false; shown = false; // when it began, and whether a letter has been seen
     leaves = false; // being wiped
     finished = false; // all of it is written, and the stage has been told
     n = 0; readBy = 0; // which answer it is, and when they will have read it
@@ -174,24 +176,27 @@
     /** Where and how it stands. The core looks for a calm spot; without one it goes under the bead. */
     begin(m) {
       this.clear();
-      const [bx, by, bw, bh] = this.stage.bead(), [W, H] = this.stage.screen();
-      const spot = Array.isArray(m.at) && m.at.every(Number.isFinite) ? m.at : null;
-      const width = Math.min(spot?.[2] || 440 * bigger(m.size), W - 32);
-      const under = by + bh / 2 < H / 2;
-      this.x = this.px = Math.max(16, Math.min(spot ? spot[0] : bx + bw / 2 - 150, W - 16 - Math.min(width, 260)));
-      this.y = this.py = Math.max(16, Math.min(spot ? spot[1] : under ? by + bh + 18 : by - 90, H - 70));
-      this.widest(width);
+      const [bx, by, bw, bh] = this.stage.bead(), H = this.stage.screen()[1];
       this.look(m);
-      this.ground(m);
       if (m.n) this.n = m.n;
       this.open = true;
       // It is laid out already, unseen, while the dot is on its way.
       this.el.hidden = false;
       this.el.style.visibility = 'hidden';
+      this.to(Array.isArray(m.at) && m.at.every(Number.isFinite) ? m.at : [bx + bw / 2 - 150, by + bh / 2 < H / 2 ? by + bh + 18 : by - 90], 440 * bigger(m.size));
+      this.ground(m);
+      this.began = performance.now();
+      this.wake();
+    }
+
+    /** While it can't be seen yet: to stand at [x, y, width], or in a column this wide. */
+    to([x, y, width], usual) {
+      const [W, H] = this.stage.screen(), wide = Math.min(width || usual, W - 32);
+      this.x = this.px = Math.max(16, Math.min(x, W - 16 - Math.min(wide, 260)));
+      this.y = this.py = Math.max(16, Math.min(y, H - 70));
+      this.widest(wide);
       this.place();
       this.drop.approach(this.x + PAD_X, this.y + PAD_Y + 10);
-      this.ready = performance.now() + (calm.matches ? 0 : 190);
-      this.wake();
     }
 
     /** No wider than this, and not past the edge of the screen. */
@@ -200,15 +205,21 @@
       this.body.style.maxWidth = `${this.wide - 2 * PAD_X}px`;
     }
 
-    /** To another place: it has outgrown this one, or something else has come up here. */
-    move(m) {
-      if (!this.open || !Array.isArray(m.at) || !m.at.every(Number.isFinite)) return;
-      const [x, y, width] = m.at, [W, H] = this.stage.screen();
-      this.x = Math.max(16, Math.min(x, W - 80));
-      this.y = Math.max(16, Math.min(y, H - 40));
-      if (calm.matches || !this.shown) { this.px = this.x; this.py = this.y; }
-      this.widest(width);
-      this.ground(m);
+    /** Another place or another ground for it. A place is only taken while it can't be seen yet, or when `asked` to move there. */
+    move(m, asked = false) {
+      if (!this.open) return;
+      const at = Array.isArray(m.at) && m.at.every(Number.isFinite) ? m.at : null;
+      // What is said of another place says nothing about what it stands on here.
+      if (at && this.shown && !asked) { if (m.bare !== undefined) this.ground({ bare: m.bare }); return; }
+      if (at && !this.shown) this.to(at, this.wide);
+      else if (at) {
+        const [x, y, width] = at, [W, H] = this.stage.screen();
+        this.x = Math.max(16, Math.min(x, W - 80));
+        this.y = Math.max(16, Math.min(y, H - 40));
+        if (calm.matches) { this.px = this.x; this.py = this.y; }
+        this.widest(width);
+      }
+      if (at || m.plain !== undefined || m.bare !== undefined) this.ground(m);
       this.layout(0);
       this.wake();
       if (this.final && !this.writing) this.changed();
@@ -282,7 +293,7 @@
       const stands = this.open && !this.leaves;
       if (stands && this.final && text.trim() === this.text.trim() && (looks(m) || !m.at)) { if (m.n) this.n = m.n; return this.restyle(m); }
       if (!stands || this.final) this.begin({ ...again, ...m });
-      else { if (m.tone) this.look(m); this.move(m); }
+      else { if (m.tone) this.look(m); this.move(m); this.layout(0); }
       this.text = text;
       this.final = true;
       // All of it is known before any of it is seen: its lines can be made about equally long, with no word left alone.
@@ -299,13 +310,14 @@
       this.changing = setTimeout(() => {
         const size = m.size || parseFloat(this.el.style.getPropertyValue('--size')), W = this.stage.screen()[0];
         this.look({ ...m, size });
-        if (m.at) this.move(m);
+        if (m.at) this.move(m, true);
         else {
           if (m.bare !== undefined) this.ground({ bare: m.bare, plain: m.plain ?? (this.el.classList.contains('plain') && !this.el.classList.contains('outlined')), dark: m.dark ?? this.dark });
-          // Bigger words get a wider column, and move left only as far as they must.
+          // Bigger words get a wider column, and move left and up only as far as they must.
           const width = m.size ? Math.min(440 * bigger(size), W - 32) : this.wide;
           this.body.style.maxWidth = `${width - 2 * PAD_X}px`;
           this.x = this.px = Math.max(16, Math.min(this.x, W - 16 - this.body.offsetWidth - 2 * PAD_X));
+          this.y = this.py = Math.max(16, Math.min(this.y, this.stage.screen()[1] - 24 - this.lines.offsetHeight - 2 * PAD_Y));
           this.widest(width);
           this.layout(0);
         }
@@ -385,7 +397,8 @@
       const dt = Math.min(60, Math.max(0, now - this.last)) / 1000;
       this.last = now;
       // With no word yet there is nothing to do until more comes, which wakes it.
-      if (now < this.ready || !this.total) { if (now < this.ready) this.raf = requestAnimationFrame((t) => this.tick(t)); return; }
+      const waits = !this.shown && now - this.began < (calm.matches ? 0 : FLIGHT) + (this.final ? 0 : WHOLE);
+      if (waits || !this.total) { if (waits) this.raf = requestAnimationFrame((t) => this.tick(t)); return; }
       if (!this.shown) { this.shown = true; this.el.style.visibility = ''; this.vw = 2 * CAP; this.vh = 26; }
       const near = (v, to, rate) => (Math.abs(to - v) < 0.3 ? to : glide(v, to, dt, rate));
       const left = this.total - this.chars;
@@ -454,10 +467,11 @@
       return [node, /[\uDC00-\uDFFF]/.test(node.data[to] ?? '') ? to - 1 : to];
     }
 
-    /** The size it has with this much written. Longer than the space below, it moves up first; then its oldest lines scroll away. */
+    /** The size it has with this much written. All there is of it may need it to begin higher up; once it is seen it stays, grows down, and then
+     * its oldest lines scroll away. */
     fit(right, deep) {
-      const H = this.stage.screen()[1], need = deep + 2 * PAD_Y;
-      if (need > H - 24 - this.y && this.y > 60) this.y = Math.max(60, H - 24 - need);
+      const H = this.stage.screen()[1], need = this.full + 2 * PAD_Y;
+      if (!this.shown && need > H - 24 - this.y && this.y > 60) this.y = this.py = Math.max(60, H - 24 - need);
       const most = H - 24 - this.y - 2 * PAD_Y, high = Math.min(deep, most);
       this.long = deep > most + 1;
       if (this.long) { this.body.style.maxHeight = `${most}px`; this.body.scrollTop = deep - most; }

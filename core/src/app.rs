@@ -177,9 +177,10 @@ struct Note {
     wish: Option<place::Wish>,
     text: String,
     letters: place::Letters,
-    /// The model said where, so it goes nowhere else by itself; exactly there, if it gave a box.
+    /// The model said where.
     asked: bool,
-    fixed: bool,
+    /// It was given no bubble, what is under it being so calm.
+    plain: bool,
     /// It is written and has not been wiped yet.
     stands: bool,
     /// When the user will have had time to read it.
@@ -228,13 +229,6 @@ fn dress(v: &mut Value, look: &Value) {
     }
     if let Some(b) = look["box"].as_bool() {
         v["bare"] = (!b).into();
-    }
-}
-
-impl Note {
-    /// Whether `text` has room where it is.
-    fn holds(&self, text: &str, letters: place::Letters) -> bool {
-        letters == self.letters && place::height(text, letters, self.at[2] + 0.5) <= self.at[3] + 1.0
     }
 }
 
@@ -472,15 +466,17 @@ impl App {
         }
         let mut v = json!({"t": "say", "text": text, "tone": tone, "n": n});
         // What is being written stays where it is, and so do the same words in another colour.
-        let (same, asked, had) = self.note.lock().unwrap().as_ref().filter(|m| m.map.is_some()).map_or((false, false, letters), |m| (m.text.trim() == text.trim() && !going, m.asked, m.letters));
+        let (same, wished, had) = self.note.lock().unwrap().as_ref().filter(|m| m.map.is_some()).map_or((false, None, letters), |m| (m.text.trim() == text.trim() && !going, m.asked.then_some(m.wish).flatten(), m.letters));
+        let near = near.or(wished.filter(|_| going));
         if same && look["size"].is_null() {
             letters = place::Letters { px: had.px, ..letters };
         } else if letters != Default::default() || !look["size"].is_null() {
             v["size"] = letters.px.into();
         }
         dress(&mut v, look);
-        let stays = (near.is_none() || going && asked) && self.note.lock().unwrap().as_ref().is_some_and(|m| m.map.is_some() && (going || same) && m.holds(text, letters));
-        if stays {
+        // The same words in another look stay where they are. What is still being written gets the place that suits all of it, which the page takes
+        // as long as not a letter of it can be seen.
+        if same && near.is_none() {
             if let Some(m) = self.note.lock().unwrap().as_mut() {
                 (m.text, m.stands) = (text.into(), false);
             }
@@ -520,7 +516,7 @@ impl App {
     /// The next piece of an answer that is still being written.
     pub fn say_more(&self, piece: &str, start: bool, look: &Value, near: Option<place::Wish>) {
         let mut v = json!({"t": "say_delta", "text": piece, "start": start});
-        let (mut letters, mut text) = (place::Letters::of(look), piece.to_string());
+        let letters = place::Letters::of(look);
         if start {
             v["n"] = (self.said.fetch_add(1, Ordering::SeqCst) + 1).into();
             dress(&mut v, look);
@@ -528,16 +524,14 @@ impl App {
                 v["size"] = letters.px.into();
             }
             self.writing.store(true, Ordering::SeqCst);
-        } else if let Some(m) = self.note.lock().unwrap().as_mut() {
-            m.text += piece;
-            if m.map.is_none() || m.holds(&m.text, m.letters) {
-                return self.show(v);
+        } else {
+            if let Some(m) = self.note.lock().unwrap().as_mut() {
+                m.text += piece;
             }
-            (letters, text) = (m.letters, m.text.clone());
+            return self.show(v);
         }
-        // Nobody knows yet how long it gets; when it outgrows its place it moves to a larger one.
-        let near = near.or_else(|| self.note.lock().unwrap().as_ref().filter(|m| !start && m.asked)?.wish);
-        self.find_room(&mut v, &text, &place::longer(&text), letters, near);
+        // Nobody knows yet how long it gets, and once it is seen it stays: a place with room to grow downwards.
+        self.find_room(&mut v, piece, &place::longer(piece), letters, near);
         self.show(v);
     }
 
@@ -574,7 +568,7 @@ impl App {
             let w = w.clamp(100.0, sw - 8.0 - x);
             let (plain, dark) = map.as_ref().map_or((false, true), |m| m.ground([x, y, w, place::height(room, letters, w)]));
             (v["at"], v["plain"], v["dark"]) = (json!([x, y, w]), plain.into(), dark.into());
-            (note.at, note.fixed, note.wish) = ([x, y, w, sh - y], true, near);
+            (note.at, note.wish) = ([x, y, w, sh - y], near);
         } else if let Some(map) = &map {
             let wish = near.unwrap_or_else(|| self.beside_work());
             note.wish = Some(wish);
@@ -584,6 +578,7 @@ impl App {
             }
         }
         note.map = map.filter(|_| note.at[2] > 0.0);
+        note.plain = v["plain"] == true;
         *self.note.lock().unwrap() = Some(note);
         seen
     }
@@ -626,7 +621,7 @@ impl App {
         }
     }
 
-    /// Where the note stands, now that it is written; None once it is gone. If something else comes up under it, it moves out of the way.
+    /// Where the note stands, now that it is written; None once it is gone. If something else comes up under it, it gets a bubble.
     pub fn noted(&self, n: u64, at: Option<[f64; 4]>) {
         // An earlier one, still there to be read, is not the one that counts.
         if n != self.said.load(Ordering::SeqCst) {
@@ -642,13 +637,14 @@ impl App {
                 return;
             };
             m.at = at;
-            m.map.is_some() && !std::mem::replace(&mut m.stands, true)
+            !std::mem::replace(&mut m.stands, true) && m.plain && m.map.is_some()
         };
         if let Some(me) = self.me.upgrade().filter(|_| follow) {
             tokio::spawn(async move { me.keep_clear(n).await });
         }
     }
 
+    /// Words without a bubble that something has come up under get one, where they are.
     async fn keep_clear(&self, n: u64) {
         let (mut seen, mut odd) = (0, 0);
         loop {
@@ -666,25 +662,14 @@ impl App {
             self.windows().await;
             let wide = self.desk.as_ref().map_or(w as f64, |d| d.size().0 as f64);
             let Some(map) = place::Map::read(&px, w, h, wide, self.areas.lock().unwrap().as_deref()) else { return };
-            let mut g = self.note.lock().unwrap();
-            let Some(m) = g.as_mut().filter(|m| m.stands && self.said.load(Ordering::SeqCst) == n) else { return };
+            let g = self.note.lock().unwrap();
+            let Some(m) = g.as_ref().filter(|m| m.stands && self.said.load(Ordering::SeqCst) == n) else { return };
             let Some(old) = &m.map else { return };
             // Twice, so that nothing that only passes by counts.
             odd = if map.changed(old, m.at) { odd + 1 } else { 0 };
-            if odd < 2 {
-                continue;
+            if odd == 2 {
+                return self.show(json!({"t": "say_move", "plain": false}));
             }
-            odd = 0;
-            let mut avoid = self.avoid();
-            avoid.push(m.at);
-            let mut shapes = vec![(m.at[2], m.at[3], 0.0)];
-            shapes.extend(place::shapes(&m.text, m.letters));
-            let to = map.spot(&shapes, m.wish.unwrap_or_else(|| self.beside_work()), &avoid).filter(|s| s.free && !m.fixed);
-            // With nowhere to go it stays, in a bubble that reads on anything.
-            let (at, plain, dark) = to.map_or((m.at, false, false), |s| (s.at, s.plain, s.dark));
-            m.at = at;
-            m.map = Some(map);
-            self.show(json!({"t": "say_move", "at": at[..3], "plain": plain, "dark": dark}));
         }
     }
 

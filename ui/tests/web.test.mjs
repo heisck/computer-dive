@@ -277,20 +277,40 @@ await test('answer: the next one waits until this one is read, whole or in piece
   await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
 });
-await test('answer: moves to a larger place when it outgrows its own, and out of the way of what comes up', async () => {
+await test('answer: once a letter of it can be seen it stays there: what comes later changes only its ground, unless it is asked to move', async () => {
   const text = 'It begins short and then goes on for quite a bit longer than anyone expected it to';
+  const first = () => answer.locator('.note .lines > div').first().boundingBox();
+  // While not a letter can be seen yet, the place that suits all of it is taken.
   await send(answer, { t: 'say_delta', text: text.slice(0, 20), start: true, n: 21, at: [100, 300, 200], plain: true });
-  await send(answer, { t: 'say_delta', text: text.slice(20), at: [600, 100, 420], plain: false });
-  await send(answer, { t: 'say', text, n: 21 });
-  await answer.waitForTimeout(1100);
-  const box = await noteBox();
-  assert.ok(box && Math.abs(box.x - 600) < 2 && Math.abs(box.y - 100) < 2 && box.width > 220 && box.width <= 420, JSON.stringify(box));
-  await send(answer, { t: 'say_move', at: [40, 500, box.width + 1], plain: true, dark: true });
+  await answer.waitForTimeout(240);
+  assert.equal(await written(), '', 'the first letter did not wait for the rest');
+  await send(answer, { t: 'say', text, n: 21, at: [600, 100, 420], plain: true });
+  await answer.waitForFunction(() => /** @type {any} */ (window).CSS.highlights.get('ahead').size === 0, null, { timeout: 2000 });
+  await answer.waitForTimeout(300);
+  let at = await first();
+  assert.ok(at && Math.abs(at.x - 616) < 2 && Math.abs(at.y - 111) < 2, JSON.stringify(at));
+  // Another place for words that are seen is not taken, only its ground; and a slow one grows downwards from where it began.
+  await send(answer, { t: 'say_move', plain: false });
+  await answer.waitForTimeout(300);
+  assert.ok(await answer.locator('.note .bubble').isVisible(), 'no bubble when something came up');
+  assert.deepEqual(await first(), at, 'it moved');
+  await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
-  assert.ok(await answer.locator('.note .bubble').isHidden());
-  const at = await answer.locator('.note .text').boundingBox();
-  assert.ok(at && at.x < 80 && at.y > 480, JSON.stringify(at));
-  assert.deepEqual((await sent(answer)).map((m) => m.msg || m).filter((m) => m.t === 'note').at(-1).box.slice(0, 2), [40, 500]);
+  await send(answer, { t: 'say_delta', text: 'Slow words ', start: true, n: 22, at: [100, 700, 300] });
+  await answer.waitForTimeout(600);
+  at = await first();
+  for (let i = 0; i < 6; i++) await send(answer, { t: 'say_delta', text: 'and more of them come while it is read ', at: [600, 100, 420] });
+  await send(answer, { t: 'say', text: 'Slow words ' + 'and more of them come while it is read '.repeat(6), n: 22, at: [600, 100, 420] });
+  await answer.waitForTimeout(1500);
+  const box = await answer.locator('.note .text').boundingBox();
+  const now = await first(), scrolled = await answer.locator('.note .text').evaluate((e) => e.scrollTop);
+  assert.ok(box && at && now && now.x === at.x && box.y === at.y && box.y + box.height <= 800, JSON.stringify({ at, now, box }));
+  assert.ok(scrolled > 0, 'the newest words are below the screen');
+  // "Move it there".
+  await send(answer, { t: 'say', text: 'Slow words ' + 'and more of them come while it is read '.repeat(6), n: 23, at: [40, 100, 600], size: 17 });
+  await answer.waitForTimeout(1200);
+  at = await answer.locator('.note .text').boundingBox();
+  assert.ok(at && Math.abs(at.x - 56) < 2 && Math.abs(at.y - 111) < 2, JSON.stringify(at));
   await send(answer, { t: 'erase' });
   await answer.waitForTimeout(400);
 });
