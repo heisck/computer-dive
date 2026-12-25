@@ -1405,12 +1405,14 @@ impl Brain {
     pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
         let (t0, waits) = (Instant::now(), what == "sleep" || a["do"] == "wait");
         let what_for = if a["do"].is_string() { format!("{} {}", a["do"].as_str().unwrap_or_default(), a["on"].as_str().or(a["text"].as_str()).unwrap_or_default()) } else { what.to_string() };
+        crate::mark("asked");
         // Nothing of a program that has been put an end to goes on: what it was at is dropped.
         let r = tokio::select! {
             biased;
             r = self.serve(what, a, epoch, d) => r,
             _ = d.ended() => Err(anyhow::anyhow!("ended")),
         };
+        crate::mark("served");
         let ms = t0.elapsed().as_millis() as u64;
         if !d.aside && ms > 0 {
             let mut t = self.turn.lock().unwrap();

@@ -48,7 +48,7 @@ pub fn debug(what: &str) {
     }
 }
 
-/// A step on the way to the model, with the clock every program here goes by, for `bench/before.py`. Nothing without `DIVE_DEBUG`.
+/// A step on the way to the model or from it, with the clock every program here goes by, for `bench/before.py` and `bench/after.py`. Nothing without `DIVE_DEBUG`.
 pub fn mark(step: &str) {
     use std::sync::LazyLock;
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("DIVE_DEBUG").is_some());

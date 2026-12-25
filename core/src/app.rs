@@ -1335,6 +1335,7 @@ impl App {
     }
 
     fn cursor(&self, x: f64, y: f64, act: &str) {
+        crate::mark("found");
         *self.spot.lock().unwrap() = Some((x, y));
         self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": act}));
         if self.watched.load(Ordering::Relaxed) {
@@ -1352,6 +1353,7 @@ impl App {
         if let Some(at) = lands {
             tokio::time::sleep_until(at.into()).await;
         }
+        crate::mark("there");
     }
 
     /// Points at the browser's own controls for what is done without them: `up` pixels above the page.
