@@ -36,6 +36,8 @@
     done: (...a) => { const [text, o] = told(a); if (text) act({ ...o, do: "say", text: words(text), last: true }); host("over"); },
     goal: (text) => { host("goal", { text: words(text ?? "") }); },
     lookup: (question) => host("lookup", { question }),
+    later: (when, what, o) => host("later", when === undefined ? {} : { when: String(when), what: words(what ?? ""), every: o?.every }),
+    unplan: (id) => host("later", { drop: Number(String(id).replace("#", "")) }),
     cancel: () => {},
     back: () => act({ do: "back" }), forward: () => act({ do: "forward" }),
     tab: (op, on) => act(op === "close" ? { do: "tab", op, on: spot(on) } : { do: "tab", on: spot(op) }),

@@ -213,7 +213,7 @@ const FRESH_AT: u64 = 30_000;
 impl Brain {
     pub fn new(app: Arc<App>, choice: Choice, token: String) -> Arc<Brain> {
         app.sharp.store(choice.provider == crate::settings::Provider::Claude, Ordering::Relaxed);
-        Arc::new(Brain {
+        let brain = Arc::new(Brain {
             app,
             choice,
             token,
@@ -257,7 +257,18 @@ impl Brain {
             again: Default::default(),
             coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
-        })
+        });
+        crate::timed::start(Arc::downgrade(&brain));
+        brain
+    }
+
+    pub fn user_talking(&self) -> bool {
+        *self.app.talking.borrow()
+    }
+
+    /// How long they have not touched keyboard and mouse, where that can be told.
+    pub async fn idle(&self) -> Option<std::time::Duration> {
+        self.app.desk.as_ref()?.idle().await
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
@@ -435,6 +446,12 @@ impl Brain {
             self.rotate().await?;
         }
         let mut msg = String::new();
+        if !running {
+            // The model has no clock of its own, and times are asked for and spoken of.
+            let n = crate::timed::book().lock().unwrap().waiting();
+            let jobs = match n { 0 => String::new(), 1 => "; 1 timed job waits, later() lists it".into(), n => format!("; {n} timed jobs wait, later() lists them") };
+            msg += &format!("(Now {}{jobs}.)\n", crate::timed::spoken(crate::timed::now()));
+        }
         let notes = std::mem::take(&mut *self.notes.lock().unwrap());
         if !notes.is_empty() {
             msg += &format!("({})\n", notes.join("; "));
@@ -1407,6 +1424,20 @@ impl Brain {
                 }
                 self.app.show(json!({"t": "goal", "text": text}));
                 Value::Null
+            }
+            "later" => {
+                let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+                let mut book = crate::timed::book().lock().unwrap();
+                let told = if let Some(id) = a["drop"].as_u64() {
+                    format!("taken back: {}", book.remove(id as u32)?)
+                } else if a["when"].is_null() {
+                    let all = book.list();
+                    if all.is_empty() { "no timed jobs".into() } else { all.join("\n") }
+                } else {
+                    format!("set {}", book.add(&text("when"), &text("what"), &text("every"), crate::timed::now())?)
+                };
+                d.add(told.clone());
+                told.into()
             }
             "kept" => crate::learned::code(a["name"].as_str().unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("that program isn't kept any more"))?.into(),
             "went" => {

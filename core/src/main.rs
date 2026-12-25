@@ -31,6 +31,7 @@ mod skills;
 mod sound;
 mod speech;
 mod system;
+mod timed;
 
 /// With DIVE_DEBUG set, what happens and when, for finding out where the time goes.
 fn trace(what: &str) {
