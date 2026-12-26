@@ -26,6 +26,8 @@ const PACE: Duration = Duration::from_millis(17);
 const ARRIVE: Duration = Duration::from_millis(70 + 5);
 /// How long a click by place still waits, once it could be made, to hear what is there. On a busy computer that took up to 60 ms, else 2.
 const ASKING: Duration = Duration::from_millis(80);
+/// The same where it is just beside a small control: the answer then says where to click, not only what to tell.
+const BESIDE: Duration = Duration::from_millis(400);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -2315,7 +2317,7 @@ impl App {
     /// misses is what was meant. The click isn't held up for it: nothing is said by an app that is slow to answer, nor where nothing is known, as of a canvas.
     async fn at_place(&self, at: (f64, f64)) -> (String, (f64, f64)) {
         let lands = self.pointer.lock().unwrap().lands;
-        let until = lands.unwrap_or_else(Instant::now).max(Instant::now()) + ASKING;
+        let until = lands.unwrap_or_else(Instant::now).max(Instant::now()) + if self.a11y.as_ref().is_some_and(|a| a.beside(at)) { BESIDE } else { ASKING };
         tokio::time::timeout_at(until.into(), self.on_what(at)).await.unwrap_or_else(|_| {
             crate::mark("untold");
             (String::new(), at)

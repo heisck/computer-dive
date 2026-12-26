@@ -128,6 +128,10 @@ impl Node {
     pub fn has(&self, s: u32) -> bool {
         self.states >> s & 1 == 1
     }
+
+    fn holds(&self, x: f64, y: f64) -> bool {
+        self.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])
+    }
 }
 
 /// A window as it was read, with all that is needed to find its controls again.
@@ -1280,6 +1284,11 @@ impl Desktop {
         near.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|n| n.2.clone())
     }
 
+    /// Whether a place only just misses a small control, as last seen.
+    pub fn beside(&self, (x, y): (f64, f64)) -> bool {
+        self.under(x, y).is_some_and(|n| !n.holds(x, y))
+    }
+
     /// What a click at a place lands on, going by the last look, in words for after "clicked x,y"; and where to click: onto a small control that
     /// it only just misses. Says nothing where nothing is known.
     pub async fn at_place(&self, (x, y): (f64, f64), window: u64, windows: &[Value]) -> (String, (f64, f64)) {
@@ -1295,7 +1304,7 @@ impl Desktop {
             format!(", on {what}{}", if n.has(SENSITIVE) { "" } else { ", which is disabled" })
         };
         let near = self.under(x, y);
-        if let Some(n) = near.as_ref().filter(|n| n.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])) {
+        if let Some(n) = near.as_ref().filter(|n| n.holds(x, y)) {
             return if self.stays(n).await { (told(n), (x, y)) } else { unknown };
         }
         // Where the place is by the window's own count, going by any control whose place is known both ways.
