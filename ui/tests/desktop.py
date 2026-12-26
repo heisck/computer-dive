@@ -123,3 +123,17 @@ class Desktop:
     def hide_overview(self):
         self._call("org.gnome.Shell", "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Set",
                    GLib.Variant("(ssv)", ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False))))
+
+
+class Logical(Desktop):
+    """Places are those the windows and the protocol use; with SCALE the screen has more pixels than that."""
+    k = float(os.environ.get("SCALE") or 1)
+
+    def move(self, x, y):
+        super().move(x * self.k, y * self.k)
+
+    def pixel(self, x, y, frame=None):
+        return super().pixel(x * self.k, y * self.k, frame)
+
+    def shot(self, path, crop=None):
+        super().shot(path, crop and tuple(int(v * self.k) for v in crop))
