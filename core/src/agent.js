@@ -189,7 +189,7 @@
     if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
     const bare = __match.unhinted(said);
     let s = Math.max(__match.raw(q, norm(said)), bare === null ? 0 : __match.raw(q, norm(bare)) - 1);
-    if (s && hint) s += HINT[hint].includes(r) ? 12 : -8;
+    if (s && hint) s = !HINT[hint].includes(r) ? s - 8 : s < 98 ? Math.min(s + 12, 89) : s + 12;
     if (s && r === "item") s -= 6;
     return s;
   };

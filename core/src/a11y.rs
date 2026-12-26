@@ -129,7 +129,7 @@ impl Node {
         self.states >> s & 1 == 1
     }
 
-    fn holds(&self, x: f64, y: f64) -> bool {
+    pub fn holds(&self, x: f64, y: f64) -> bool {
         self.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])
     }
 }
@@ -185,8 +185,8 @@ impl Page {
     }
 }
 
-/// A control's kind, name and place, and the name it had before that.
-type Was = (&'static str, String, [f64; 4], String);
+/// A control's kind, name and place, the name it had before that, and the first and the last look that saw it.
+type Was = (&'static str, String, [f64; 4], String, [u32; 2]);
 
 pub struct Desktop {
     /// Our browser's process, which is read as a page instead and answers slowly while one loads.
@@ -200,6 +200,8 @@ pub struct Desktop {
     last: Mutex<Vec<Node>>,
     /// What each number has stood for, to find it again.
     had: Mutex<HashMap<u32, Was>>,
+    /// How many looks there have been.
+    looks: AtomicU32,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
     /// Where its empty cells are.
@@ -267,7 +269,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), had: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { own: Default::default(), had: Default::default(), looks: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -373,10 +375,11 @@ impl Desktop {
             (n.role == "spinner").then_some(if hi == 12.0 { 1 } else if (28.0..32.0).contains(&hi) { 2 } else if hi >= 9999.0 { 0 } else { return None })
         };
         let at = l.iter().position(|x| x.id == n.id)?;
-        (at.saturating_sub(2)..=at).filter_map(|i| l.get(i..i + 3)).find_map(|p| {
-            let kinds: Vec<usize> = p.iter().filter_map(what).collect();
-            (kinds.len() == 3 && (0..3).all(|k| kinds.contains(&k))).then(|| p.iter().cloned().zip(kinds).collect())
-        })
+        // Two dates side by side are six in a row: in threes from the first, or the end of one goes with the start of the other.
+        let from = at - l[..=at].iter().rev().take_while(|n| what(n).is_some()).count().saturating_sub(1) % 3;
+        let p = l.get(from..from + 3)?;
+        let kinds: Vec<usize> = p.iter().filter_map(what).collect();
+        (kinds.len() == 3 && (0..3).all(|k| kinds.contains(&k))).then(|| p.iter().cloned().zip(kinds).collect())
     }
 
     /// A part of the one date that goes by this name, where its day, month and year each go by it as well as the others.
@@ -793,14 +796,15 @@ impl Desktop {
             if had.len() > 4000 {
                 had.clear();
             }
+            let look = self.looks.fetch_add(1, Ordering::Relaxed);
             for n in &l.nodes {
                 let Some(area) = n.area else { continue };
-                let before = match had.get(&n.id) {
-                    Some(w) if w.1 != n.name => w.1.clone(),
-                    Some(w) => w.3.clone(),
-                    None => String::new(),
+                let (before, first) = match had.get(&n.id) {
+                    Some(w) if w.1 != n.name => (w.1.clone(), w.4[0]),
+                    Some(w) => (w.3.clone(), w.4[0]),
+                    None => (String::new(), look),
                 };
-                had.insert(n.id, (n.role, n.name.clone(), area, before));
+                had.insert(n.id, (n.role, n.name.clone(), area, before, [first, look]));
             }
         }
         self.page.lock().unwrap().clone_from(&l.window.page);
@@ -1268,22 +1272,27 @@ impl Desktop {
     /// what stands in its place as the same kind of thing under the same name but for how many there are ("Inbox (4)" for "Inbox (3)").
     pub fn again(&self, on: &str) -> Option<Node> {
         let had = self.had.lock().unwrap();
-        let id = numbered(on);
-        let (id, (role, name, at, _)) = match id {
-            Some(id) => (id, had.get(&id)?),
-            None => {
-                let goes = |w: &Was| matching::score(on, &w.1, w.0).max(matching::score(on, &w.3, w.0));
-                had.iter().map(|w| (goes(w.1), w)).filter(|s| s.0 >= 84.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| (*s.1.0, s.1.1))?
-            }
-        };
         let l = self.last.lock().unwrap();
-        let off = |n: &Node| n.area.map_or(f64::MAX, |a| (a[0] - at[0]).abs() + (a[1] - at[1]).abs());
-        // The number's by its name, wherever it is now.
-        if numbered(on).is_some() && let Some(n) = l.iter().filter(|n| n.role == *role && !name.is_empty() && n.name == *name).min_by(|a, b| off(a).total_cmp(&off(b))) {
-            return Some(n.clone());
+        let off = |n: &Node, at: &[f64; 4]| n.area.map_or(f64::MAX, |a| (a[0] - at[0]).abs() + (a[1] - at[1]).abs());
+        if let Some(id) = numbered(on) {
+            let (role, name, at, _, [_, seen]) = had.get(&id)?;
+            let was = matching::countless(name);
+            // Of a row that was taken away the button is gone with it: another row's, called the same, isn't it.
+            let twin = had.iter().any(|(i, w)| *i != id && w.0 == *role && w.4[0] <= *seen && w.4[1] >= *seen && [&w.1, &w.3].iter().any(|n| matching::countless(n) == was));
+            if was.is_empty() || twin {
+                return None;
+            }
+            let mut same = l.iter().filter(|n| n.role == *role && n.name == *name);
+            return match (same.next(), same.next()) {
+                (Some(n), None) => Some(n.clone()),
+                (Some(_), Some(_)) => None,
+                (None, _) => l.iter().find(|n| n.role == *role && (n.id == id || off(n, at) < 4.0) && matching::countless(&n.name) == was).cloned(),
+            };
         }
-        let was = matching::countless(if numbered(on).is_some() { name } else { on });
-        l.iter().find(|n| n.role == *role && (n.id == id || off(n) < 4.0) && !was.is_empty() && matching::countless(&n.name) == was).cloned()
+        let goes = |w: &Was| matching::score(on, &w.1, w.0).max(matching::score(on, &w.3, w.0));
+        let (id, (role, _, at, ..)) = had.iter().map(|w| (goes(w.1), w)).filter(|s| s.0 >= 84.0).max_by(|a, b| a.0.total_cmp(&b.0))?.1;
+        let was = matching::countless(on);
+        l.iter().find(|n| n.role == *role && (n.id == *id || off(n, at) < 4.0) && !was.is_empty() && matching::countless(&n.name) == was).cloned()
     }
 
     /// What can be pressed at a place, as last seen: the smallest control there, else a small one that the place is just beside.
@@ -1370,8 +1379,10 @@ impl Desktop {
     /// `idle`: how long ago the last act was over, whose effect on the page may be told of only later.
     pub async fn now(&self, mut n: Node, windows: &[Value], quiet: Duration, idle: Duration) -> Option<Node> {
         let (was, view) = self.stood.lock().unwrap().clone();
-        if was.is_some_and(|was| !windows.iter().any(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k]))) {
-            return None;
+        if let Some(was) = was {
+            let w = windows.iter().find(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k]))?;
+            // Another window may have come over it, or gone.
+            n.behind = w["id"].as_u64().filter(|_| w["focused"] != true);
         }
         let Some(area) = n.area else { return Some(n) };
         if self.state(&n.at).await >> SHOWING & 1 == 0 {
@@ -1647,7 +1658,12 @@ impl Desktop {
 
     /// What a field holds now. Asked for all of it: Firefox gives nothing at all when asked for more than there is.
     pub async fn held(&self, at: &Ref) -> String {
-        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.unwrap_or_default()
+        self.told(at).await.unwrap_or_default()
+    }
+
+    /// The same; None if there was no answer.
+    pub async fn told(&self, at: &Ref) -> Option<String> {
+        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.ok()
     }
 
     /// The address of the page last looked at.

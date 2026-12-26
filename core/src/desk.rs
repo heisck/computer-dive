@@ -106,9 +106,9 @@ struct Clip {
     held: Mutex<Vec<(String, Vec<u8>)>>,
     /// Counts what of it somebody has taken. Who, the compositor doesn't say.
     taken: watch::Sender<u64>,
-    /// The kinds of what somebody else has put there, and whether what is there is ours.
     /// When the last one asked for what we offer.
     last: Mutex<Option<Instant>>,
+    /// The kinds of what somebody else has put there, and whether what is there is ours.
     others: Mutex<(Vec<String>, bool)>,
     /// The last paste that was seen to have arrived.
     arrived: watch::Sender<u64>,
@@ -140,11 +140,9 @@ const HOLDS: Duration = Duration::from_secs(2);
 /// So long a window is new: GNOME may still be growing it to its size, and a click at its place then goes to what lies under it.
 const NEW: Duration = Duration::from_secs(3);
 
+/// Milliseconds on the clock GNOME tells of input by.
 fn clock() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `t` is ours and lives through the call.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+    crate::reflex::now_us() / 1000
 }
 
 type Kinds = Vec<(String, Vec<u8>)>;
@@ -502,14 +500,17 @@ impl Desk {
         let cuts = self.cuts.load(Ordering::SeqCst);
         self.move_to(path[0].0, path[0].1).await?;
         self.button("left", true).await?;
+        let mut went = Ok(());
         for p in &path[1..] {
-            if self.cuts.load(Ordering::SeqCst) != cuts {
+            if self.cuts.load(Ordering::SeqCst) != cuts || went.is_err() {
                 break;
             }
-            self.move_to(p.0, p.1).await?;
+            went = self.move_to(p.0, p.1).await;
             tokio::time::sleep(Duration::from_millis(pause)).await;
         }
+        // Whatever happened, it doesn't stay down.
         self.button("left", false).await?;
+        went?;
         self.flush().await
     }
 
@@ -573,15 +574,22 @@ impl Desk {
         let c = self.clipboard().await.context("this app only takes keyboard characters, and the clipboard is not to be had")?;
         let path = self.session().await?.path.clone();
         let mut owed = c.owed.lock().await;
-        let before = match owed.1.take() {
+        // Whoever stops this in the middle must not take what the user had copied along: it stays owed until this paste owes it.
+        let before = match &owed.1 {
             Some(p) => {
                 // Its key is ahead of this one in the app, and has to get its own text.
                 let _ = tokio::time::timeout(PASTE_WAIT, c.taken.subscribe().wait_for(|n| *n > p.since)).await;
                 quiet(&c, owed.0).await;
-                if still(&self.bus, &path, &c, &p.text).await { p.before } else { copied(&self.bus, &path, &c).await }
+                if still(&self.bus, &path, &c, &p.text).await { p.before.clone() } else { copied(&self.bus, &path, &c).await }
             }
             None => copied(&self.bus, &path, &c).await,
         };
+        // Before anything is offered, so that nothing that ends this leaves the text there for good.
+        let asked = *c.taken.borrow();
+        owed.0 += 1;
+        owed.1 = Some(Owed { before, text: text.as_bytes().to_vec(), since: asked });
+        let (from, told) = tokio::sync::oneshot::channel();
+        tokio::spawn(give_back(self.bus.clone(), path.clone(), c.clone(), owed.0, async move { told.await.unwrap_or(asked) }, keep));
         *c.held.lock().unwrap() = PLAIN.iter().map(|m| (m.to_string(), text.as_bytes().to_vec())).collect();
         offer(&self.bus, &path, &c).await?;
         // Whoever reads a clipboard as soon as it changes, GNOME itself for one, does that now.
@@ -589,10 +597,8 @@ impl Desk {
         let _ = tokio::time::timeout(Duration::from_millis(40), taken.changed()).await;
         while tokio::time::timeout(Duration::from_millis(10), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
         let since = *taken.borrow_and_update();
-        owed.0 += 1;
-        owed.1 = Some(Owed { before, text: text.as_bytes().to_vec(), since });
-        // Before the key, so that nothing that ends this leaves the text there for good.
-        tokio::spawn(give_back(self.bus.clone(), path, c.clone(), owed.0, since, keep));
+        owed.1.iter_mut().for_each(|o| o.since = since);
+        let _ = from.send(since);
         self.key(if terminal { "ctrl+shift+v" } else { "ctrl+v" }).await?;
         let asked = tokio::time::timeout(PASTE_WAIT, taken.wait_for(|n| *n > since)).await.is_ok();
         if !asked {
@@ -617,13 +623,15 @@ impl Desk {
             return None;
         }
         quiet(&c, owed.0).await;
-        let o = owed.1.take()?;
+        let o = owed.1.as_ref()?;
         if !still(&self.bus, &path, &c, &o.text).await {
+            owed.1 = None;
             return None;
         }
-        *c.held.lock().unwrap() = kept(o.before);
+        *c.held.lock().unwrap() = kept(o.before.clone());
         let taken = c.taken.subscribe();
         offer(&self.bus, &path, &c).await.ok()?;
+        owed.1 = None;
         Some(taken)
     }
 
@@ -642,11 +650,13 @@ impl Desk {
     }
 
     async fn clipboard(&self) -> Result<Arc<Clip>> {
+        // First, as a new session begins with a new clipboard.
+        let session = self.session().await?.path.clone();
         let mut g = self.clip.lock().await;
         if let Some(c) = g.as_ref() {
             return Ok(c.clone());
         }
-        let p = Proxy::new(&self.bus, RD, self.session().await?.path.clone(), SESSION).await?;
+        let p = Proxy::new(&self.bus, RD, session, SESSION).await?;
         let mut owner = p.receive_signal("SelectionOwnerChanged").await?;
         let mut asked = p.receive_signal("SelectionTransfer").await?;
         p.call::<_, _, ()>("EnableClipboard", &(HashMap::<&str, V>::new(),)).await?;
@@ -782,25 +792,38 @@ impl Desk {
         if self.unseeing.load(Ordering::SeqCst) {
             bail!("the screen can't be captured just now");
         }
-        let begun = tokio::time::timeout(Duration::from_secs(3), self.capture()).await.context("screen capture did not start").flatten();
-        if let Err(e) = &begun
-            && !self.unseeing.swap(true, Ordering::SeqCst)
-        {
-            crate::trace(&format!("no screen capture: {e:#}"));
+        if let Some(f) = self.frames_now() {
+            self.needed();
+            self.looked.notify_one();
+            return Ok(f);
+        }
+        // At the side from the start, so that one that takes longer goes on and isn't begun anew.
+        let me = self.clone();
+        let mut begun = tokio::spawn(async move { me.capture().await });
+        let (late, why) = match tokio::time::timeout(Duration::from_secs(3), &mut begun).await {
+            Ok(Ok(Ok(f))) => return Ok(f),
+            Ok(Ok(Err(e))) => (None, e),
+            Ok(Err(e)) => (None, e.into()),
+            Err(_) => (Some(begun), anyhow!("screen capture did not start")),
+        };
+        if !self.unseeing.swap(true, Ordering::SeqCst) {
+            crate::trace(&format!("no screen capture: {why:#}"));
             let me = Arc::downgrade(self);
             tokio::spawn(async move {
+                let mut up = match late { Some(b) => matches!(b.await, Ok(Ok(_))), None => false };
                 while let Some(d) = me.upgrade() {
-                    if d.capture().await.is_ok() {
+                    if up || d.capture().await.is_ok() {
                         crate::trace("the screen is captured again");
                         d.unseeing.store(false, Ordering::SeqCst);
                         return;
                     }
+                    up = false;
                     drop(d);
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             });
         }
-        begun
+        Err(why)
     }
 
     async fn capture(&self) -> Result<Arc<Frames>> {
@@ -904,9 +927,12 @@ async fn copied(bus: &Connection, session: &OwnedObjectPath, c: &Clip) -> Kinds 
     }
     kinds.truncate(24);
     let mut out: Kinds = vec![];
+    // An app that hangs is not waited for with each of them.
+    let end = tokio::time::Instant::now() + Duration::from_secs(2);
     for k in kinds {
-        if let Some(v) = read(bus, session, &k).await.filter(|v| !v.is_empty()) {
-            out.push((k, v));
+        match tokio::time::timeout_at(end, read(bus, session, &k)).await {
+            Ok(v) => out.extend(v.filter(|v| !v.is_empty()).map(|v| (k, v))),
+            Err(_) => break,
         }
     }
     if let Some(v) = out.iter().find(|h| h.0 == PLAIN[0]).map(|h| h.1.clone()) {
@@ -926,7 +952,9 @@ async fn still(bus: &Connection, session: &OwnedObjectPath, c: &Clip, text: &[u8
     ours || read(bus, session, PLAIN[0]).await.is_some_and(|v| v == text)
 }
 
-async fn give_back(bus: Connection, session: OwnedObjectPath, c: Arc<Clip>, no: u64, since: u64, keep: Duration) {
+/// `since`: once the key is about to be pressed, how much had been taken by then.
+async fn give_back(bus: Connection, session: OwnedObjectPath, c: Arc<Clip>, no: u64, since: impl Future<Output = u64>, keep: Duration) {
+    let since = since.await;
     let (mut taken, mut arrived, at) = (c.taken.subscribe(), c.arrived.subscribe(), tokio::time::Instant::now());
     let long = async {
         let _ = taken.wait_for(|n| *n > since).await;

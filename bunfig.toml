@@ -14,7 +14,3 @@ globals = { __match = "readonly" } # matching.js, injected ahead of it
 [[lint.overrides]]
 files = ["core/src/live.js"]
 globals = { __host = "readonly" } # set by live.rs
-
-[[lint.overrides]]
-files = ["core/src/agent.js"]
-globals = { __match = "readonly" } # set by matching.js, which goes before it

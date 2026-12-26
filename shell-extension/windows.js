@@ -9,7 +9,7 @@ import {act, cancel} from './actions.js';
 const OURS = /^(computer-dive|org\.computerdive\.app)$/i;
 const LISTED = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG, Meta.WindowType.UTILITY];
 
-const ours = window => OURS.test(window.get_wm_class() ?? '') || OURS.test(window.get_gtk_application_id() ?? '');
+export const ours = window => OURS.test(window.get_wm_class() ?? '') || OURS.test(window.get_gtk_application_id() ?? '');
 const all = () => global.get_window_actors().map(actor => actor.meta_window).filter(Boolean); // bottom to top
 
 // The tracker names a window after whatever started it (our browser would be "Terminal"), so its own class goes first.
@@ -23,7 +23,7 @@ function appName(window) {
 export class Windows {
     /** The list as it was last told, and how many times it has changed. */
     text = '';
-    n = 0;
+    n = Math.floor(GLib.get_monotonic_time() / 1000); // not from 0 again after the screen was locked, which would make the first lists older than the last one
     _soon = 0;
 
     /** @param {() => void} tell called when the list may have changed, once for all that changes in one go */

@@ -40,7 +40,7 @@
       const n = norm(name), whole = raw(q, n), at = q.lastIndexOf(" "), roles = at < 0 ? null : KINDS[q.slice(at + 1)];
       if (!roles) return whole;
       const s = raw(q.slice(0, at), n);
-      return Math.max(whole, s > 0 ? s + (roles.includes(role) ? 8 : -8) : 0);
+      return Math.max(whole, s <= 0 ? 0 : !roles.includes(role) ? s - 8 : s < 98 ? Math.min(s + 8, 89) : s + 8);
     };
     const bare = unhinted(name);
     return bare === null ? of(name) : Math.max(of(name), of(bare) - 1);

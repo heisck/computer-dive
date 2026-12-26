@@ -38,7 +38,7 @@ struct State {
     /// What pages have asked for and not got yet: (session, request), since when, and how often by then they had asked for just this.
     asked: HashMap<(String, String), (Instant, u32)>,
     /// How often they have asked for the same: (session, address, what was sent along).
-    again: HashMap<(String, String, String), u32>,
+    again: HashMap<(String, String, String), (Instant, u32)>,
     /// Told where on the screen a script of ours clicks or fills something in.
     saw: Option<mpsc::UnboundedSender<Value>>,
 }
@@ -221,6 +221,12 @@ impl Browser {
             Ok(now) if now.target != t.target && r.as_ref().is_err_and(|e| e.to_string() == GONE) => self.eval_in(&now.target, expr, Instant::now() + Duration::from_secs(5)).await,
             _ => r,
         }
+    }
+
+    /// One of our helpers that changes something in the page in use: once, whatever becomes of the page.
+    pub async fn once(&self, call: &str) -> Result<Value> {
+        let t = self.active()?;
+        self.script(&t.target, &format!("return {call}"), Instant::now() + Duration::from_secs(5)).await
     }
 
     /// Our own world in a frame, with the helpers in it.
@@ -412,8 +418,11 @@ impl Browser {
     pub async fn close_tabs(&self, which: &str) -> Result<usize> {
         let (tabs, here) = (self.named().await, self.active()?.target);
         let w = which.to_lowercase();
-        let nth = w.trim_start_matches("tab ").parse::<usize>().ok().filter(|n| (1..=tabs.len()).contains(n));
-        let numbered = nth.map(|n| tabs.get(n.wrapping_sub(1)).map(|t| t.target.clone()).unwrap_or_default());
+        // A number that no tab stands at may still be what one is called, "2048", but never what several have somewhere.
+        let numbered = match w.trim_start_matches("tab ").parse::<usize>() {
+            Ok(n) => Some(tabs.get(n.wrapping_sub(1)).map(|t| t.target.clone()).or_else(|| matching::sole(n, tabs.iter().map(|t| (t.title.as_str(), t.target.clone())))).unwrap_or_default()),
+            Err(_) => None,
+        };
         let hit = |t: &Tab| match w.as_str() {
             _ if numbered.is_some() => numbered.as_ref() == Some(&t.target),
             "all" => true,
@@ -693,10 +702,11 @@ fn on_event(cdp: &Arc<Cdp>, st: &Mutex<State>, m: &Value) {
             if s.again.len() > 2000 {
                 s.again.clear();
             }
-            let n = s.again.entry((sid.into(), r("url"), r("postData"))).or_default();
-            *n += 1;
-            let n = *n;
-            s.asked.insert((sid.into(), p["requestId"].as_str().unwrap_or_default().into()), (Instant::now(), n));
+            let (now, e) = (Instant::now(), s.again.entry((sid.into(), r("url"), r("postData"))).or_insert((Instant::now(), 0)));
+            // Asked for now and then it is no page that keeps asking, but somebody who does the same again.
+            *e = (now, if now - e.0 > Duration::from_secs(20) { 1 } else { e.1 + 1 });
+            let n = e.1;
+            s.asked.insert((sid.into(), p["requestId"].as_str().unwrap_or_default().into()), (now, n));
         }
         "Network.loadingFinished" | "Network.loadingFailed" => {
             s.asked.remove(&(sid.into(), p["requestId"].as_str().unwrap_or_default().into()));

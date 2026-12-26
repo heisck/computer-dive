@@ -84,15 +84,18 @@ impl App {
             self.weigh(q, "in your own panel").await?;
         }
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
-        let [x, y, w, h] = c.rect;
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let place = |c: &Control| (c.rect[0] + c.rect[2] / 2.0, c.rect[1] + c.rect[3] / 2.0);
         let _h = self.hands.lock().await;
+        let (x, y) = place(&c);
         self.cursor(x, y, "click");
         // A click by place a moment ago had our windows let it through, and they may still.
         let passing = *self.panels.passing.lock().unwrap();
         if let Some(t) = passing {
             tokio::time::sleep_until(t.into()).await;
         }
+        // The panel may have moved, changed or gone while all that was waited for.
+        let c = self.numbered().into_iter().find(|p| p.0 == n && p.1.name == c.name && p.1.state != "disabled").map(|p| p.1).ok_or_else(|| anyhow!("{what} is gone or can't be pressed any longer"))?;
+        let (x, y) = place(&c);
         let said = self.panels.said.notified();
         tokio::pin!(said);
         said.as_mut().enable();

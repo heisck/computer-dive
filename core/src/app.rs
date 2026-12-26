@@ -1383,9 +1383,12 @@ impl App {
         }
     }
 
-    async fn weigh(&self, title: String, detail: &str) -> Result<()> {
+    /// True: that took a while, and what is to be pressed may have moved.
+    async fn weigh(&self, title: String, detail: &str) -> Result<bool> {
+        let began = Instant::now();
         self.settled().await;
-        self.confirm(title, detail).await
+        self.confirm(title, detail).await?;
+        Ok(began.elapsed() > Duration::from_millis(50))
     }
 
     /// Asks first, in careful mode only: normally what the user asked for includes the steps it takes.
@@ -1744,7 +1747,7 @@ impl App {
                 let p = Self::screen(&v);
                 self.cursor(p.0, p.1, "click");
                 self.arrive().await;
-                let n = b.eval(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
+                let n = b.once(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
                 Ok(format!("clicked all {n} \"{}\"", s(&v, "name")))
             }
             "click" | "press" if a["many"].is_array() => {
@@ -1929,7 +1932,7 @@ impl App {
                 {
                     b.hover(p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)).await?;
                 }
-                match b.eval(&format!("__dive.paste({})", json!(text))).await?.as_str() {
+                match b.once(&format!("__dive.paste({})", json!(text))).await?.as_str() {
                     Some("secret") => bail!("that is a password or card field; the user fills it themselves"),
                     Some("insert") => b.insert_text(text).await?,
                     Some("nowhere") => return Ok("pasted, but nothing there takes text, so check that it arrived".into()),
@@ -2033,10 +2036,10 @@ impl App {
                 let call = format!("__dive.media({},{})", json!(op), json!(to));
                 // An embedded player is in a frame of its own.
                 let v = match b.eval("__dive.plays()").await? == true {
-                    true => b.eval(&call).await?,
+                    true => b.once(&call).await?,
                     false => match self.in_frames(&b, &format!("__dive.plays()&&{call}")).await {
                         Some(v) => v,
-                        None => b.eval(&call).await?,
+                        None => b.once(&call).await?,
                     },
                 };
                 match v["error"].as_str() {
@@ -2066,7 +2069,8 @@ impl App {
         }
         let file = matching::file(t);
         // A file that a window shows, though its name could be an address: "notes.md", "main.py".
-        if !new && !own && file.is_none() && matching::url(t).is_some() && self.desk.is_some() && let Some(w) = self.windows().await.iter().find(|w| matching::holds_file(s(w, "title"), t)) {
+        // Not a browser's window: a page of "booking.com" may be called so, and be another than its first.
+        if !new && !own && file.is_none() && matching::url(t).is_some() && self.desk.is_some() && let Some(w) = self.windows().await.iter().find(|w| matching::holds_file(s(w, "title"), t) && !matching::browsed(s(w, "title"))) {
             self.in_front(w["id"].as_u64()).await?;
             return Ok(format!("\"{}\" is in front", s(w, "title")));
         }
@@ -2403,7 +2407,7 @@ impl App {
         if on.starts_with('d') && on[1..].parse::<u32>().is_ok() || self.here().await == Place::Desk {
             return self.desk_click(on, button, count, wait).await;
         }
-        let v = self.web_target(on, wait).await?;
+        let mut v = self.web_target(on, wait).await?;
         let name = s(&v, "name").to_string();
         if let Some(o) = v["options"].as_array() {
             return Ok(format!("\"{name}\" has {}; choose with type", o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | ")));
@@ -2414,7 +2418,9 @@ impl App {
         }
         if let Some(q) = gate::press(&name) {
             let b = self.browser().await?.active()?;
-            self.weigh(q, &format!("on {}", gate::host(&b.url))).await?;
+            if self.weigh(q, &format!("on {}", gate::host(&b.url))).await? {
+                v = self.web_target(on, wait).await?;
+            }
         }
         let p = Self::screen(&v);
         self.cursor(p.0, p.1, "click");
@@ -2465,6 +2471,10 @@ impl App {
         let (mut done, mut n) = (HashSet::new(), 0);
         for _ in 0..60 {
             loop {
+                // Where each press makes another one like it there is no end to them.
+                if done.len() >= 500 {
+                    bail!("stopped after {n} of them, as there are always more");
+                }
                 a.look(&self.others().await, None).await?;
                 let next = a.called(&first.name, first.role).into_iter().find(|c| !done.contains(&c.id));
                 let Some(c) = next else { break };
@@ -2628,7 +2638,6 @@ impl App {
         }
     }
 
-    /// Brings the window a control is in to the front: what is worked on is to be seen.
     /// Whether the window in use is what shows at the middle of this box.
     async fn is_front(&self, area: Option<[f64; 4]>) -> bool {
         let Some(b) = area else { return false };
@@ -2636,6 +2645,7 @@ impl App {
         front.is_some() && front == Some(self.window_at((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).await)
     }
 
+    /// Brings the window a control is in to the front: what is worked on is to be seen.
     async fn bring(&self, n: &a11y::Node) {
         if let Some(id) = n.behind {
             let _ = self.raise(id).await;
@@ -2654,8 +2664,10 @@ impl App {
         if !n.has(24) {
             bail!("\"{}\" is disabled", n.name);
         }
-        if let Some(q) = gate::press(&n.name) {
-            self.weigh(q, "in the app you are using").await?;
+        if let Some(q) = gate::press(&n.name)
+            && self.weigh(q, "in the app you are using").await?
+        {
+            n = self.desk_node(on, 0).await?;
         }
         self.press_node(&n, button, count).await
     }
@@ -2697,6 +2709,7 @@ impl App {
 
     async fn type_in(&self, on: &str, text: &str, enter: bool, clear: bool, wait: u64) -> Result<String> {
         // At a place: what is there gets the keyboard first, as for anybody else.
+        let place = self.point(on);
         let on = if let Some((x, y)) = self.point(on) {
             if let Some(d) = &self.desk {
                 d.apart(x, y).await;
@@ -2717,7 +2730,10 @@ impl App {
                 let end = Instant::now() + Duration::from_millis(400);
                 loop {
                     let seen = self.read_front(a).await.look.is_some();
-                    if let Some(n) = a.focused_field() {
+                    // The field that was clicked, not the one that had the keyboard until then and is still said to.
+                    if let Some(n) = a.focused_field()
+                        && (Instant::now() > end || place.is_none_or(|(x, y)| n.holds(x, y) || !a.fields().iter().any(|f| f.holds(x, y))))
+                    {
                         break Some(n);
                     }
                     if !seen {
@@ -2738,7 +2754,9 @@ impl App {
                 match self.desk_node(on, wait.min(400)).await {
                     Ok(n) => Some(n),
                     Err(_) if let Some(n) = a.date_field(on) => Some(n),
-                    Err(_) if !on.starts_with('d') || on[1..].parse::<u32>().is_err() => match a.only_field() {
+                    Err(e) if !on.starts_with('d') || on[1..].parse::<u32>().is_err() => match a.only_field() {
+                        // Where several go by the name, the only field is meant if it is one of them.
+                        Some(n) if a.sought(on).is_err_and(|names| !names.contains(&n.name)) => return Err(e),
                         Some(n) => Some(n),
                         None => Some(self.desk_node(on, wait).await?),
                     },
@@ -2785,7 +2803,9 @@ impl App {
                 }
                 // A date in one go, into its day, month and year in the order they stand in.
                 if n.role == "spinner" && let Some(date) = matching::date(text) && let Some(parts) = a.date_parts(n) {
-                    a.focus(&parts[0].0).await;
+                    if !a.focus(&parts[0].0).await && !parts[0].0.has(a11y::FOCUSED) {
+                        bail!("\"{field}\" would not take the keyboard, so nothing was typed");
+                    }
                     for (p, i) in &parts {
                         for c in format!("{:0w$}", date[*i], w = if *i == 0 { 4 } else { 2 }).chars() {
                             self.write(d, &c.to_string(), false, None).await?;
@@ -2811,7 +2831,15 @@ impl App {
                         d.key("BackSpace").await?;
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.
-                    if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
+                    let keys = text.is_ascii() && text.len() < 60;
+                    if !keys && clear && !on.is_empty() && n.role == "textbox" {
+                        // The app is told directly, which is faster than the keys that empty the field: they would take the new text with them.
+                        let end = Instant::now() + Duration::from_millis(400);
+                        while a.told(&n.at).await.is_some_and(|t| !t.trim().is_empty()) && Instant::now() < end {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }
+                    if keys || !a.insert(n, text).await {
                         unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
                     }
                 }
@@ -4094,7 +4122,8 @@ impl App {
 
     /// The program that plays, as something to wait for: Some once it has ended, with why if nobody was told.
     pub fn playing(&self) -> Option<watch::Receiver<Option<Option<String>>>> {
-        self.play.lock().unwrap().as_ref().map(|p| p.over.clone()).filter(|o| o.borrow().is_none())
+        // One that ended while the model was at something else it has yet to be told of.
+        self.play.lock().unwrap().as_ref().map(|p| p.over.clone()).filter(|o| !matches!(&*o.borrow(), Some(None)))
     }
 
     /// Takes the frames, the keyboard and the mouse for the programs that will be sent to it.

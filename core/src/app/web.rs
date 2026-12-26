@@ -49,10 +49,10 @@ fn blank(url: &str) -> bool {
     url.is_empty() || ["about:blank", "about:newtab", "about:home", "about:privatebrowsing"].contains(&url) || url.starts_with("chrome://new-tab") || url.starts_with("chrome://newtab")
 }
 
-/// Whether the browser's field for the address holds just this one, or doesn't tell. Some leave out how it begins.
+/// Whether the browser's field for the address holds just this one, to the last letter. Some leave out how it begins.
 fn holds(field: &str, url: &str) -> bool {
-    let plain = |u: &str| bare(u.trim().trim_start_matches("https://").trim_start_matches("http://")).to_string();
-    field.is_empty() || plain(field) == plain(url)
+    let whole = |u: &str| u.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+    whole(field) == whole(url)
 }
 
 /// Firefox keeps the address it could not load; only the title tells.
@@ -228,8 +228,10 @@ impl App {
                         // The page that was there may only have changed its own address. And until it is called something the tab goes by its address: whether
                         // it failed isn't known yet.
                         let old = was.as_ref().is_some_and(|w| w.0 == p.at) && bare(&p.url) != bare(url);
-                        let unnamed = title.is_empty() || bare(&p.url).starts_with(bare(title));
-                        if old && began.elapsed() < Duration::from_millis(1500) || unnamed && nameless.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(400) {
+                        // With the wanted address still in the field, the one that was there is only waiting to go.
+                        let old = old && (began.elapsed() < Duration::from_millis(1500) || began.elapsed() < patience && plain(&self.in_field(a).await) == plain(url));
+                        let unnamed = title.is_empty() || plain(&p.url).starts_with(plain(title));
+                        if old || unnamed && nameless.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(400) {
                             continue;
                         }
                         *self.tab.lock().unwrap() = p.front().cloned();
@@ -312,13 +314,22 @@ impl App {
             // Or what it guesses the rest to be goes along.
             d.key("Delete").await?;
             let end = Instant::now() + Duration::from_secs(1);
-            while !holds(&a.held(&bar).await, url) && Instant::now() < end {
+            // One that tells nothing all that time never does.
+            let right = loop {
+                let field = a.told(&bar).await.filter(|f| !f.is_empty());
+                if field.as_ref().is_some_and(|f| holds(f, url)) {
+                    break true;
+                }
+                if Instant::now() > end {
+                    break field.is_none();
+                }
                 tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            };
+            d.arrived().await;
             if !self.has_keys(window).await {
                 return Ok(false);
             }
-            if Instant::now() < end {
+            if right {
                 break;
             }
             if last {
@@ -499,7 +510,9 @@ impl App {
         }
         // Closing: the one in front, or those that are called so.
         let which = if op == "close" { which } else { "" };
-        let nth = which.trim_start_matches("tab ").parse::<usize>().ok().filter(|n| (1..=p.tabs.len()).contains(n));
+        // A number that no tab stands at may still be what one is called, "2048", but never what several have somewhere.
+        let nth = which.trim_start_matches("tab ").parse::<usize>().ok();
+        let nth = nth.map(|n| if (1..=p.tabs.len()).contains(&n) { Some(n - 1) } else { matching::sole(n, p.tabs.iter().enumerate().map(|(i, t)| (&t.1, i))) });
         let gone: Vec<(usize, &(_, String))> = p
             .tabs
             .iter()
@@ -508,7 +521,7 @@ impl App {
                 "" => *i == p.tab,
                 "all" => true,
                 "others" | "other" => *i != p.tab,
-                _ if nth.is_some() => nth == Some(i + 1),
+                _ if nth.is_some() => nth == Some(Some(*i)),
                 w => matching::about(&t.1, w) || matching::title(w, &t.1) >= 98.0,
             })
             .collect();

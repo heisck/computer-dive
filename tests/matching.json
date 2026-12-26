@@ -38,6 +38,8 @@
   ["Add", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
   ["Add", ["Add", "Add to list"], "Add"],
   ["Add to", ["Add to cart", "Add to cart"], "Add to cart"],
+  ["Add button", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
+  ["Add button", ["Add to cart", "Add"], "Add"],
   ["Nothing", ["Add"], null],
   ["Open the file", ["Open file", "Open files"], "Open file"]
  ],

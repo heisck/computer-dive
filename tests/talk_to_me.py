@@ -1,6 +1,7 @@
 """The whole of it by voice, as a user has it: "talk to me from now on", an answer with a number and a link, "stop talking", "I want to clone my voice",
 reading the sentence out, and hearing it. Uses your subscription. Everything is real but the room (see own_voice.py) and the user, who is another voice."""
 from lib import *
+assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"      # before anything is changed
 # The recorder takes a microphone only, so the room is made to look like one.
 import glob, re, struct, threading
 run = os.environ["XDG_RUNTIME_DIR"]; fails = 0; PY = os.environ.get("DIVE_SPEAK_PYTHON") or str(REPO / "stt/.venv/bin/python"); os.environ["DIVE_SPEAK_PYTHON"] = PY

@@ -2,6 +2,7 @@
 nothing is lost. A job that was said to be done isn't asked about again. Stand-in models, no AI.      scripts/headless.sh python3 tests/halves.py"""
 import http.server, re, threading
 from lib import *
+assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"      # before anything is changed
 told = []; t0 = time.time(); T = lambda: round(time.time() - t0, 2)
 def words(m): return m["content"] if isinstance(m["content"], str) else " ".join(p.get("text", "") for p in m["content"])
 n = 0

@@ -22,6 +22,9 @@ struct Run {
     done: watch::Receiver<Option<Value>>,
 }
 
+/// How a request begins that is made again after the service failed.
+const FAILED: &str = "(The AI service failed for a moment";
+
 /// Told when all of a sentence had been passed on before it was over.
 pub const THAT_WAS_IT: &str = "(That was the whole sentence.)";
 /// Half a sentence that comes in while the model is at a job waits for the rest, so that it is woken once, with all of it.
@@ -93,6 +96,9 @@ pub struct Brain {
     history: Mutex<Vec<(String, String)>>,
     /// How often in a row the service has failed.
     refused: AtomicU32,
+    /// The last message that wasn't about a failure, and what came of the last turn.
+    asked: Mutex<String>,
+    went: Mutex<crate::timed::Went>,
     /// What it did for the user lately and how that ended, without remarks that turned out to be nothing for it.
     jobs: Mutex<Vec<(String, String)>>,
     /// The programs last run and what came of them, for the model when it begins afresh.
@@ -248,6 +254,8 @@ impl Brain {
             done: Default::default(),
             history: Default::default(),
             refused: Default::default(),
+            asked: Default::default(),
+            went: Default::default(),
             jobs: Default::default(),
             recent: Default::default(),
             system: Default::default(),
@@ -632,6 +640,7 @@ impl Brain {
                 *self.done.lock().unwrap() = done;
                 let _ = self.log.send(json!({"t": "turn", "ask": text, "reply": "", "acts": [], "ok": false, "halted": true}));
                 self.thought();
+                *self.went.lock().unwrap() = crate::timed::Went::Stopped;
                 self.busy.send_replace(false);
                 self.app.show(json!({"t": "state", "mode": "idle"}));
                 return Ok(());
@@ -649,6 +658,9 @@ impl Brain {
         }
         if !ours {
             self.history.lock().unwrap().push((text.into(), String::new()));
+        }
+        if !text.starts_with(FAILED) {
+            *self.asked.lock().unwrap() = text.into();
         }
         crate::trace(&format!("asked: {text}"));
         crate::mark("asked");
@@ -1041,7 +1053,7 @@ impl Brain {
                     "message_start" => {
                         self.thinks();
                         // The answers to everything the last message asked for are in, so what is left of it was cut off.
-                        self.runs.lock().unwrap().clear();
+                        self.drop_runs();
                         {
                             let mut t = self.turn.lock().unwrap();
                             t.text.clear();
@@ -1060,11 +1072,15 @@ impl Brain {
                 }
             }
             "result" => {
+                let halted = self.halting.load(Ordering::SeqCst);
                 // An action cut off while it was being written never gets its end, and would hold up every later one.
-                self.runs.lock().unwrap().clear();
+                if halted {
+                    self.runs.lock().unwrap().clear();
+                } else {
+                    self.drop_runs();
+                }
                 self.open.store(false, Ordering::SeqCst);
                 self.has_heard();
-                let halted = self.halting.load(Ordering::SeqCst);
                 if halted || m["is_error"] == true {
                     self.going.lock().unwrap().drain(..).for_each(|r| r.so_far.end());
                 }
@@ -1114,6 +1130,8 @@ impl Brain {
             return self.finish(&m, true);
         }
         let Some(how) = how else { return self.finish(&m, false) };
+        // It is told now, and once.
+        self.app.end_play();
         let (screen, picture) = self.app.outcome("lead", 90, None).await;
         let picture = self.app.with_strip(picture).await;
         if self.moved_on(epoch) {
@@ -1125,6 +1143,8 @@ impl Brain {
 
     fn told_too(&self, text: String, picture: Option<Result<(String, Vec<u8>)>>) {
         let _ = self.write(match picture {
+            // The other CLIs only take pictures as what a program gives back.
+            Some(Ok(_)) if !self.app.sharp.load(Ordering::Relaxed) => Cmd::User(format!("{text}\n(For the picture, take it again.)")),
             Some(Ok((n, j))) => Cmd::Seen(format!("{text}\n{n}"), j),
             Some(Err(e)) => Cmd::User(format!("{text}\n(no picture: {e:#})")),
             None => Cmd::User(text),
@@ -1199,15 +1219,37 @@ impl Brain {
         }
     }
 
+    pub fn last_asked(&self) -> String {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// What came of the last turn.
+    pub fn went(&self) -> crate::timed::Went {
+        *self.went.lock().unwrap()
+    }
+
+    /// What was cut off while it was being written has done its first steps all the same, and the model, which doesn't know, would do them again.
+    fn drop_runs(&self) {
+        let mut seen: Vec<Arc<Run>> = vec![];
+        for r in self.runs.lock().unwrap().drain().map(|r| r.1) {
+            if !seen.iter().any(|s| Arc::ptr_eq(s, &r)) {
+                seen.push(r);
+            }
+        }
+        let did: Vec<String> = seen.iter().map(|r| r.so_far.log.lock().unwrap().join("\n")).filter(|l| !l.is_empty()).collect();
+        if !did.is_empty() {
+            self.did(format!("a program of yours was cut off while you wrote it, after it had done this: {}", did.join("\n")));
+        }
+    }
+
     /// A request failed at the service, mostly for a moment only: it goes on by itself, so that nobody has to say it all once more.
     fn ask_again(self: &Arc<Self>, secs: u64) {
-        let (me, epoch, asked) = (self.clone(), self.app.epoch.load(Ordering::SeqCst), self.history.lock().unwrap().len());
+        let (me, epoch, ask) = (self.clone(), self.app.epoch.load(Ordering::SeqCst), self.last_asked());
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
             // Unless they stopped it or have said something since, which was a new request.
-            let last = Some(me.history.lock().unwrap()).filter(|h| h.len() == asked).and_then(|h| h.last().map(|l| l.0.clone()));
-            if let Some(ask) = last.filter(|_| !me.working() && !me.moved_on(epoch)) {
-                let _ = me.ask(&format!("(The AI service failed for a moment, and what you were at was cut short. Go on with \"{ask}\" where you were.)"), false).await;
+            if !ask.is_empty() && me.last_asked() == ask && !me.working() && !me.moved_on(epoch) {
+                let _ = me.ask(&format!("{FAILED}, and what you were at was cut short. Go on with \"{ask}\" where you were.)"), false).await;
             }
         });
     }
@@ -1221,6 +1263,7 @@ impl Brain {
         self.app.strip.lock().unwrap().take();
         self.hints.lock().unwrap().clear();
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
+        *self.went.lock().unwrap() = if halted { crate::timed::Went::Stopped } else if m["is_error"] == true { crate::timed::Went::Failed } else { crate::timed::Went::Done };
         if halted && self.again.load(Ordering::SeqCst) {
             // Nobody stopped it: the same is asked again right away, with the rest of the sentence.
             *self.goal.lock().unwrap() = None;
@@ -1238,9 +1281,11 @@ impl Brain {
         {
             self.finished(&g.text, if halted { "(they stopped it)".into() } else { answer.clone() });
         }
-        if !text.is_empty() && text != "-" {
+        // The beginning of an answer it failed over is no answer.
+        let failed = m["is_error"] == true && !halted;
+        if !failed && !text.is_empty() && text != "-" {
             self.app.say(&text, "done", &Value::Null);
-        } else if m["is_error"] == true && !halted {
+        } else if failed {
             let why: String = m["result"].as_str().or(m["subtype"].as_str()).unwrap_or("no reason given").chars().take(160).collect();
             let n = self.refused.fetch_add(1, Ordering::SeqCst);
             let again = [3, 15].get(n as usize).copied().filter(|_| passing(&why));
@@ -1385,7 +1430,8 @@ impl Brain {
         self.running.lock().unwrap().push(d.clone());
         tokio::spawn(async move {
             let first = me.fed(&mut rx, epoch).await;
-            if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| c.trim_start().starts_with("cancel(")) {
+            static CANCEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:\s|//.*\n|/\*(?s:.*?)\*/)*(?:await\s+)?cancel\(").expect("regex"));
+            if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| CANCEL.is_match(c)) {
                 for r in me.running.lock().unwrap().iter().take_while(|r| !Arc::ptr_eq(r, &d)) {
                     r.end();
                 }
@@ -1427,15 +1473,22 @@ impl Brain {
                     if held.is_empty() {
                         (prose, early) = (None, a["code"].as_str().map(Into::into));
                         let r = live.run(format!("__did=({}\n)", a["code"].as_str().unwrap_or_default()), false, epoch, me.clone(), d.clone()).await;
+                        if r == Ok(false) {
+                            // It can't be read, so nothing of it was done: all of the statement will say what is wrong with it.
+                            early = None;
+                        }
                         r.map_err(|e| e.replacen("__did=(", "", 1).replacen("\n)`", "`", 1))
                     } else {
-                        Ok(true)
+                        Ok(false)
                     }
                 } else {
                     prose = None;
                     let code = a["code"].as_str().unwrap_or_default();
+                    static THEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\.\s*(?:then|catch|finally)\b").expect("regex"));
                     let did = early.take();
                     match did.as_ref().and_then(|e| code.strip_prefix(e.as_str())) {
+                        // What was waited for already is no promise any more.
+                        Some(more) if THEN.is_match(more) => held = format!("await Promise.resolve(__did){more}"),
                         Some(more) => held = format!("__did{more}"),
                         None => held += code,
                     }
@@ -1524,7 +1577,8 @@ impl Brain {
         let r = tokio::select! {
             biased;
             r = self.serve(what, a, epoch, d) => r,
-            _ = d.ended() => Err(anyhow::anyhow!("ended")),
+            // A script in a page has to be stopped there, which it sees to itself.
+            _ = d.ended(), if what != "page" => Err(anyhow::anyhow!("ended")),
         };
         crate::mark("served");
         let ms = t0.elapsed().as_millis() as u64;
