@@ -1,6 +1,6 @@
 """The user's own pointer while Dive clicks, scrolls, points and drags: it never leaves its place or changes its picture, and keeps all of the user's
 motion. Watched frame by frame, with the pointer in the picture. No model: DIVE_SHOW_POINTER=1 scripts/headless.sh python3 tests/pointer.py"""
-import threading
+import signal, threading
 from lib import *
 assert os.environ.get("DIVE_SHOW_POINTER"), "set DIVE_SHOW_POINTER=1, or what stands in for the pointer is left out of the pictures"
 sys.path.insert(0, str(REPO / "ui/tests"))
@@ -10,8 +10,11 @@ bad = 0; out = []
 def check(name, ok, said=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "|", str(said)[:300], flush=True)
 APP = '''
+import signal
 import gi; gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
+slow = []   # told to be slow, after a press it leaves a picture of its own on the pointer for a while, as a busy app does
+GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, lambda: (slow.clear() if slow else slow.append(1)) or True)
 def say(*a): print(*a, flush=True)
 def go(app):
     w = Gtk.ApplicationWindow(application=app, title="Under"); b = Gtk.Box(orientation=1); w.set_child(b)
@@ -20,7 +23,7 @@ def go(app):
     q.connect("pressed", lambda g, n, x, y: say("user", n, g.get_current_button(), round(x), round(y))); q.connect("released", lambda g, n, x, y: say("user up", round(x), round(y)))
     z = Gtk.EventControllerScroll(flags=1); z.connect("scroll", lambda g, x, y: say("user scroll", y)); top.add_controller(z)
     f = Gtk.GestureDrag(); f.connect("drag-end", lambda g, x, y: say("user dragged", round(x))); top.add_controller(f); t = Gtk.TextView(vexpand=True); b.append(t)
-    c = Gtk.GestureClick(propagation_phase=1); c.connect("pressed", lambda g, n, x, y: say("press")); t.add_controller(c)
+    c = Gtk.GestureClick(propagation_phase=1); c.connect("pressed", lambda g, n, x, y: say("press") or slow and (top.set_cursor_from_name("crosshair"), GLib.timeout_add(200, lambda: top.set_cursor_from_name(None)))); t.add_controller(c)
     s = Gtk.EventControllerScroll(flags=1); s.connect("scroll", lambda g, x, y: say("scroll", y)); t.add_controller(s)
     t.get_buffer().set_text("some words of text to select " * 60); t.get_buffer().connect("mark-set", lambda b, i, k: b.get_has_selection() and say("selected"))
     m = Gtk.EventControllerMotion(); m.connect("enter", lambda *_: say("enter")); m.connect("leave", lambda *_: say("leave")); t.add_controller(m)
@@ -67,6 +70,11 @@ if (pointer(user.frame) or (0,))[0] < 100: user.shot(REPO / "tests/logs/pointer-
 jobs = {"clicks": ([click] * 20, lambda: out.count("press") == 20), "the wheel": ([{"do": "scroll", "by": 1}] * 8, lambda: sum(float(l.split()[1]) for l in out if "scroll" in l) == 64),
         "a drag": ([{"do": "drag", "on": at(TEXT), "to": "700,520"}] * 3, lambda: sum(l.startswith("dragged") and abs(int(l.split()[1]) + 200) <= 4 for l in out) == 3), "pointing": ([{"do": "hover", "on": at(TEXT)}], lambda: "enter" in out and "leave" not in out)}
 c.act(click); user.pump(.3)
+p.send_signal(signal.SIGUSR1); user.pump(.3)
+start, seen, end, _ = during(act(click), 400); odd = sum(q[2] != start[2] for q in seen if q)
+check("an app that is slow to put the picture back: the user's pointer keeps theirs", start and seen and not odd and end and end[2] == start[2], f"another picture in {odd} of {len(seen)} frames")
+p.send_signal(signal.SIGUSR1)
+out.clear()
 for name, (acts, came) in jobs.items():
     start, seen, end, _ = during(act(*acts)); odd = [q and q[:2] for q in seen if q != start]
     check(f"{name}: the user's pointer stays, with the same picture", start and not odd and end == start, f"{len(odd)} of {len(seen)} frames differ {odd[:4]}"); check(f"{name}: and it arrived", came() and not wrong, (wrong, [l for l in out if l not in ('enter', 'leave')][:12]))

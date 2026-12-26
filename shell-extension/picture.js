@@ -143,12 +143,21 @@ export class Picture {
         this.actor.set({translation_x: x, translation_y: y});
     }
 
-    /** Shows the real one again once the user has moved it and its picture has come to rest. */
+    /** The real one looks as the user's did: the app has put theirs back. */
+    _restored() {
+        const real = this._tracker.get_sprite(), [x, y] = this._tracker.get_hot(), was = this._was;
+        return !!was && x === was.hot[0] && y === was.hot[1] && real?.get_width() === was.texture?.get_width() && real?.get_height() === was.texture?.get_height();
+    }
+
+    /**
+     * Shows the real one again once the user has moved it and its picture has come to rest. A picture that isn't the one they had
+     * may only be a busy app's, not yet put back: it gets as long as apps get to change it before it is taken to be right.
+     */
     _later() {
         if (this._timer || !this._standing)
             return;
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
-            if (this._standing && (this._away || !this._moved || now() - this._changedAt < SETTLE_MS))
+            if (this._standing && (this._away || !this._moved || now() - this._changedAt < SETTLE_MS || now() < this._watchUntil && !this._restored()))
                 return this._moved ? GLib.SOURCE_CONTINUE : (this._timer = 0, GLib.SOURCE_REMOVE);
             this._timer = 0;
             this._hide();
