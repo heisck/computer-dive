@@ -76,7 +76,7 @@ class Desktop:
                 time.sleep(0.001)
 
     def wait(self, condition, timeout, message):
-        end = time.monotonic() + timeout
+        end = time.monotonic() + max(timeout, 20)       # a busy computer takes longer; what never happens still fails
         while not condition():
             assert time.monotonic() < end, message
             self.pump(0.02)

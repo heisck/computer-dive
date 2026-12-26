@@ -45,16 +45,25 @@ def main():
         def inked(a, b):
             return sum(max(abs(i - j) for i, j in zip(p, q)) > 90 for p, q in zip(a, b))
 
+        def still(boxes, ok=lambda got: True):
+            """What these places show once it has stopped changing: how long that takes depends on how busy the computer is."""
+            got = [None]
+
+            def settled():
+                d.pump(0.6)
+                before, got[0] = got[0], [crop(b) for b in boxes]
+                return got[0] == before and ok(got[0])
+
+            d.wait(settled, 60, "not all of the sample was drawn")
+            return got[0]
+
         def drawn(font_of):
             core.send("erase")
-            d.pump(0.6)
-            blank = [crop(c) for c in cells]
+            blank = still(cells)
             core.send("draw", id="f", shapes=[{"k": "text", "text": SAMPLE, "font": font_of(n), "size": 24, "color": "black", "x": c[0], "y": c[1]} for n, c in zip(names, cells)])
-            d.pump(3.0)
-            return blank, [crop(c) for c in cells]
+            return blank, still(cells, lambda got: all(inked(a, b) > 200 for a, b in zip(blank, got)))
 
-        blank, ours = drawn(lambda _: NONE)
-        assert all(inked(a, b) > 200 for a, b in zip(blank, ours)), "not all of the sample was drawn"
+        _, ours = drawn(lambda _: NONE)
         _, asked = drawn(lambda n: n)
         d.shot(os.path.join(HERE, "shots", "fonts-draw.png"))
         same = [n for n, a, b in zip(names, ours, asked) if n not in OURS and inked(a, b) < 40]
@@ -62,13 +71,13 @@ def main():
         core.send("erase")
 
         def said(font, n):
+            box = [(300, 300, 420, 50)]
+            blank = still(box)[0]
             core.drain()
             core.send("say", text=SAMPLE, tone="done", font=font, at=[300, 300, 500], plain=True, dark=False, now=True, n=n)
-            core.expect("note", 6)
-            d.pump(0.5)
-            got = crop((300, 300, 420, 50))
+            core.expect("note", 20)
+            got = still(box, lambda got: inked(blank, got[0]) > 200)[0]
             core.send("erase")
-            d.pump(0.5)
             return got
 
         ours = said(NONE, 1)
