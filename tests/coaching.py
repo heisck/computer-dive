@@ -2,7 +2,7 @@
 coach says reaches the one working in the middle of the job, and what it wants kept is kept at once. Stand-in models, no AI."""
 import http.server, threading
 from lib import *
-bad = 0; seen = {"lookout": [], "coach": [], "brain": []}; wrong = {"name": "do_it_right", "does": "presses what is really there", "say": ["do it right"], "at": "Dive fixture", "code": "function do_it_right() { click('Subscribe'); }"}
+bad = 0; sat = []; seen = {"lookout": [], "coach": [], "brain": []}; wrong = {"name": "do_it_right", "does": "presses what is really there", "say": ["do it right"], "at": "Dive fixture", "code": "function do_it_right() { click('Subscribe'); }"}
 def check(n, ok, *x): global bad; bad += not ok; print("ok  " if ok else "FAIL", n, *x, flush=True)
 def words(m): return m["content"] if isinstance(m["content"], str) else " ".join(p.get("text", "") for p in m["content"])
 def go(code): return [{"tool_calls": [{"index": 0, "id": f"c{len(seen['brain'])}", "type": "function", "function": {"name": "go", "arguments": json.dumps({"code": code})}}]}]
@@ -12,12 +12,15 @@ def plan(body):
         seen["brain"].append(last)
         if "one step" in last: return go("click('Subscribe'); done()")
         if "<advice>" in last: return go("do_it_right(); done()")
+        if any("sit it out" in words(m) for m in body["messages"][-9:]) and "<advice>" not in last: sat.append(last); time.sleep(.6); return go("click('No such thing', {ms: 200})" if len(sat) < 4 else "run('sleep 6.5'); click('Subscribe')" if len(sat) == 4 else "done()")
         if "keep at it" in last or "FAILED" in last: time.sleep(.6); return go("click('No such thing', {ms: 200})")
         return [{"content": "-"}]
     if system.startswith("You look over the shoulder"):
         seen["lookout"].append(last); return [{"content": "stuck – it keeps pressing something that isn't there" if last.count("FAILED") and len(seen["lookout"]) > 1 else "fine"}]
     if system.startswith("You are the coach"):
-        seen["coach"].append(last); return [{"content": json.dumps({"advice": "There is no such button. Use do_it_right().", "programs": [wrong]})}]
+        end = time.time() + 8
+        while "sit it out" in last and time.time() < end and len(sat) < 4: time.sleep(.1)
+        seen["coach"].append(last); time.sleep(1.6 if sat else 0); return [{"content": json.dumps({"advice": "There is no such button. Use do_it_right().", "programs": [wrong]})}]
     return [{"content": "you"}]
 class Fake(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -37,4 +40,6 @@ r = c.say("please keep at it", limit=40)[-1]
 check("the lookout read along", len(seen["lookout"]) >= 2, len(seen["lookout"]), "times in", r.get("steps"), "steps"); check("the coach was asked once it was stuck", seen["coach"] and "stuck: it keeps pressing" in seen["coach"][0], len(seen["coach"]))
 check("its advice came in the middle of the job", any("<advice>" in b and "do_it_right" in b for b in seen["brain"])); check("and turned it round", r.get("ok") is not None and "do_it_right" in json.dumps(json.loads(book.read_text())["programs"]) and r.get("steps", 99) < 25, r.get("steps"), "steps")
 check("what the coach wrote was run", json.loads(book.read_text())["programs"]["do_it_right"]["worked"] == 1)
+n = len(seen["brain"]); c.say("please sit it out", limit=40); told = [b for b in seen["brain"][n:] if "<advice>" in b]
+check("a program of a few seconds is not broken into for advice: it comes with what that came to", told and "still running" not in told[0], len(told))
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
