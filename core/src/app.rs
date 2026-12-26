@@ -1038,9 +1038,12 @@ impl App {
             let mut view = self.view(f, None, widest).await?;
             anyhow::Ok(tokio::task::spawn_blocking(move || kind.encode(&view.rgb, view.w as u32, view.h as u32).map(|p| { view.rgb = vec![]; (view, Arc::new(p)) })).await??)
         };
-        // Beside it, so that it costs next to nothing.
-        let (view, moving) = tokio::join!(view, self.motion());
-        let (view, picture) = view?;
+        // Beside it, and hardly waited for, so that it costs next to nothing.
+        let (view, moving) = (std::pin::pin!(view), std::pin::pin!(self.motion()));
+        let ((view, picture), moving) = match futures_util::future::select(view, moving).await {
+            futures_util::future::Either::Left((v, m)) => (v?, tokio::time::timeout(Duration::from_millis(40), m).await.ok().flatten()),
+            futures_util::future::Either::Right((m, v)) => (v.await?, m),
+        };
         then.tiles = view.tiles.clone();
         Ok(Arc::new(Shot { then, view, picture, moving }))
     }
