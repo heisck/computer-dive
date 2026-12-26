@@ -35,7 +35,7 @@ if __name__ == "__main__":
         if (u := used()) >= int(os.environ.get("LIMIT", 101)): print(f"stopped: {u} % of the 5 hours is used"); break
         big = os.environ.get("BIG") == "1" or os.environ.get("BIG") == "2" and n % 2; ps = []
         for name, how in ways:
-            exe, _, words = how.partition("+"); at = out / f"{n}-{name}"; at.mkdir(exist_ok=True); env = {**os.environ, "DIVE_BIN": str(pathlib.Path(exe).resolve()), "DIVE_OUT": str(at), "DIVE_AS_NAME": name, **({"SIZE": "1920x1080", "SCALE": "1.25"} if big else {}), **({"DIVE_AS_SWAP": str(pathlib.Path(words).resolve())} if words else {})}
+            exe, _, words = how.partition("+"); at = out / f"{n}-{name}"; at.mkdir(exist_ok=True); env = {**os.environ, "DIVE_BIN": str(pathlib.Path(exe).resolve()), "DIVE_OUT": str(at), "DIVE_AS_NAME": name, **({"SIZE": "1920x1080", "SCALE": "1.25"} if big else {}), **({words.split("=")[0]: words.split("=")[1]} if "=" in words else {"DIVE_AS_SWAP": str(pathlib.Path(words).resolve())} if words else {})}
             ps.append((at, name, subprocess.Popen([repo / "scripts/turn.sh", "desk", repo / "scripts/headless.sh", "python3", "-u", repo / "tests/journeys.py", *rest], env=env, stdout=open(at / "said", "a"), stderr=subprocess.STDOUT, cwd=repo)))
         for at, name, p in ps:
             p.wait(); f = at / "rows.jsonl"
