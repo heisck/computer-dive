@@ -224,7 +224,7 @@ So even a perfect clock would save 0.15 to 0.3 s a step there; the rest is the m
 - **How a play went comes with its report:** up to six small pictures of the seconds before the last movement, and what the program did last.
 - **The next program takes over between two frames,** with what the first one kept in `mem`: 34 to 123 ms between their frames under load. With `tell: 6` it reports and plays on; a bare `-` leaves the play to it, and the model hears when it ends.
 - **A thing is followed by its looks** (`s.cut`), 3 to 4 ms for the whole screen on a quiet laptop: found on its way in every frame, 351 of 351 with every processor busy.
-- **A picture of what moves says what, where and how fast,** worked out beside the encoding and waited for 40 ms at most.
+- **A picture of what moves says what, where and how fast,** worked out beside the encoding and waited for 100 ms at most. With 40 ms it was left out of 12 of 112 pictures on a busy laptop, with 150 of none of 103; half came within 25 ms, 95 % within 65.
 - **From the frame to the act** (nothing else running, one run of 6 s each, ms, median/p95), old -> new: ball 9.7/13.0 -> 10.4/13.1, running 6.2/8.3 -> 6.0/7.2, maze 4.4/4.7 -> 4.3/6.4, pieces 4.5/5.7 -> 4.3/5.2, wandering figure 8.1/11.0 -> 8.9/12.6. No quicker, as good as no dearer.
 
 **With the real model it is not shown to be better.** Four plays each of at most 100 s, old and new in turn (the new one was still being worked on between them):
