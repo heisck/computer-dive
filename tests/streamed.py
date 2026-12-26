@@ -21,7 +21,9 @@ class Service(http.server.BaseHTTPRequestHandler):
         if work:
             piece('{"code":"'); wrote.append(time.time())
             for i in range(LINES): piece(f"run('date +%s.%N >>{at}')\\n"); time.sleep(.1)
-            piece("done()\"}"); wrote.append(time.time()); [put(t) for t in kept]
+            # A call can go at its bracket: the service gives what follows it, if only the end, nearly a tenth of a second later.
+            piece(f"run('date +%s.%N >>{at}')"); wrote.append(time.time()); time.sleep(.5)
+            piece("\\ndone()\"}"); wrote.append(time.time()); [put(t) for t in kept]
         else: piece("-")
         out(type="content_block_stop", index=0); out(type="message_delta", delta={"stop_reason": "tool_use" if work else "end_turn"}, usage={"output_tokens": 3}); out(type="message_stop"); self.wfile.write(b"0\r\n\r\n")
 at = pathlib.Path(tempfile.mkdtemp()) / "ran"
@@ -30,7 +32,8 @@ def check(good, *what): global fails; fails += not good; print("ok  " if good el
 for k in [k for k in os.environ if k.startswith("CLAUDE")]: del os.environ[k]
 c = Core("--no-ui", "--no-voice", env={"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "not-a-key", "CLAUDECODE": "1", "CLAUDE_CODE_PLUGIN_DIRS": "/a/plugin", "CLAUDE_CODE_CHILD_SESSION": "1"})
 c.say("make it so"); ran = [float(x) for x in at.read_text().split()] if at.exists() else []
-first = (ran[0] - wrote[0]) * 1000 if ran else 1e9; check(len(ran) == LINES and first < 500, f"the first line ran {first:.0f} ms after it was begun, the whole took {(wrote[1] - wrote[0]) * 1000:.0f} ms to write, {len(ran)} of {LINES} lines ran")
+first = (ran[0] - wrote[0]) * 1000 if ran else 1e9; check(len(ran) == LINES + 1 and first < 500, f"the first line ran {first:.0f} ms after it was begun, the whole took {(wrote[2] - wrote[0]) * 1000:.0f} ms to write, {len(ran)} of {LINES + 1} lines ran")
+late = (ran[-1] - wrote[1]) * 1000 if ran else 1e9; check(late < 300, f"the last ran {late:.0f} ms after its bracket, 500 before the rest came")
 def env(p):
     try: return (p / "environ").read_bytes().decode(errors="replace").split("\0") if b"--input-format" in (p / "cmdline").read_bytes() else []
     except OSError: return []

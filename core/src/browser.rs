@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-const AGENT: &str = include_str!("agent.js");
+const AGENT: &str = concat!(include_str!("matching.js"), "\n", include_str!("agent.js"));
 
 #[derive(Clone, Default, Debug)]
 pub struct Tab {

@@ -13,6 +13,7 @@ const NAME = 'org.computerdive.Shell';
 const PATH = '/org/computerdive/Shell';
 const INTERFACE = `<node><interface name="${NAME}">
   <method name="GetWindows"><arg type="s" direction="out"/></method>
+  <method name="Now"><arg type="t" name="n" direction="out"/><arg type="t" name="input" direction="out"/><arg type="s" name="windows" direction="out"/></method>
   <method name="FocusWindow"><arg type="t" name="id" direction="in"/><arg type="b" direction="out"/></method>
   <method name="OpenApp"><arg type="s" name="id" direction="in"/><arg type="b" name="another" direction="in"/><arg type="b" direction="out"/></method>
   <method name="WindowAction"><arg type="t" name="id" direction="in"/><arg type="s" name="what" direction="in"/><arg type="b" direction="out"/></method>
@@ -29,6 +30,7 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="Glass"><arg type="s" name="name" direction="in"/><arg type="d" name="width" direction="in"/><arg type="s" name="lenses" direction="in"/><arg type="b" direction="out"/></method>
   <method name="GlassPose"><arg type="s" name="pose" direction="in"/><arg type="d" name="from" direction="in"/></method>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
+  <signal name="Windows"><arg type="t" name="n"/><arg type="s" name="windows"/></signal>
 </interface></node>`;
 
 export default class ComputerDive extends Extension {
@@ -51,11 +53,14 @@ export default class ComputerDive extends Extension {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
         const sharing = this._sharing = new Sharing();
-        const windows = this._windows = new Windows();
+        // Told as they change while somebody uses us, so that nobody has to ask before every step.
+        const tell = () => this._clients.size && windows.changed() && this._signal('Windows', new GLib.Variant('(ts)', [windows.n, windows.text]));
+        const windows = this._windows = new Windows(tell);
         const glass = this._glass = new Glass();
         /** @type {Record<string, (...args: any[]) => any>} */
         const methods = {
             GetWindows: () => new GLib.Variant('(s)', [JSON.stringify(windows.list())]),
+            Now: () => (tell(), new GLib.Variant('(tts)', [windows.n, Math.floor(GLib.get_monotonic_time() / 1000) - global.backend.get_core_idle_monitor().get_idletime(), windows.text])),
             FocusWindow: id => new GLib.Variant('(b)', [windows.focus(Number(id))]),
             OpenApp: (id, another) => new GLib.Variant('(b)', [windows.open(id, another)]),
             WindowAction: (id, what) => new GLib.Variant('(b)', [windows.act(Number(id), what)]),

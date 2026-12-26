@@ -9,7 +9,7 @@ use crate::debug;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
@@ -91,6 +91,8 @@ pub struct Brain {
     /// The same, for what quotes pages and apps, whose words must not pass for the user's.
     done: Mutex<Vec<String>>,
     history: Mutex<Vec<(String, String)>>,
+    /// How often in a row the service has failed.
+    refused: AtomicU32,
     /// What it did for the user lately and how that ended, without remarks that turned out to be nothing for it.
     jobs: Mutex<Vec<(String, String)>>,
     /// The programs last run and what came of them, for the model when it begins afresh.
@@ -210,6 +212,12 @@ impl Job {
     }
 }
 
+/// Whether a failure of the service may be over in a moment. A limit that is used up or a key that is wrong stays so until somebody sees to it.
+fn passing(why: &str) -> bool {
+    let why = why.to_lowercase();
+    !["hit your", "usage limit", "quota", "credit", "billing", "key", "401", "403", "log in", "login"].iter().any(|w| why.contains(w))
+}
+
 const AT_THE_END: &str = "[the screen at the end:";
 
 /// How long it has to be quiet after a job before it is looked back on: what the user says about it comes right after.
@@ -237,6 +245,7 @@ impl Brain {
             notes: Default::default(),
             done: Default::default(),
             history: Default::default(),
+            refused: Default::default(),
             jobs: Default::default(),
             recent: Default::default(),
             system: Default::default(),
@@ -559,7 +568,13 @@ impl Brain {
         }
         // Mid-task the model already has a fresh screen from its last action, unless it left its program to it.
         if running && !self.open.load(Ordering::SeqCst) {
-            let screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
+            // From here on, or what waits for the end of their sentence would go off during the look.
+            if !ours {
+                self.app.unheard.send_replace(true);
+            }
+            let (screen, small) = tokio::join!(self.app.look("lead", false, 90), self.glimpse());
+            seen = small;
+            let screen = screen.unwrap_or_else(|e| e.to_string());
             msg += &format!("\n\n(Your program is still running.)\n<screen>\n{}\n</screen>", prompt::outside(&screen));
         }
         if !running {
@@ -654,6 +669,17 @@ impl Brain {
             self.busy.send_replace(false);
         }
         r
+    }
+
+    /// The screen for a glance beside its text: the small picture, or a sharp one where the text says little.
+    async fn glimpse(&self) -> Option<(String, Vec<u8>)> {
+        if !self.app.sharp.load(Ordering::Relaxed) {
+            return None;
+        }
+        if self.app.blind.load(Ordering::Relaxed) || self.app.pictorial.load(Ordering::Relaxed) {
+            return self.app.screenshot(None).await.ok();
+        }
+        self.app.sketch().await.ok()
     }
 
     /// What it learned earlier that bears on this request, without what it has been told already in this conversation.
@@ -981,7 +1007,7 @@ impl Brain {
                                 let piece = e["delta"]["partial_json"].as_str().unwrap_or_default();
                                 let mut c = r.parser.lock().unwrap();
                                 for s in c.feed(piece) {
-                                    let _ = r.feed.send(json!({"code": s}));
+                                    let _ = r.feed.send(s);
                                 }
                                 if let Some(a) = c.writing() {
                                     let _ = r.feed.send(json!({"partial": a}));
@@ -1002,10 +1028,11 @@ impl Brain {
                     },
                     "content_block_stop" => {
                         if let Some(r) = self.runs.lock().unwrap().remove(&format!("#{}", e["index"])) {
-                            let rest = r.parser.lock().unwrap().rest().unwrap_or_default();
-                            let _ = r.feed.send(json!({"code": rest, "last": true}));
+                            let mut c = r.parser.lock().unwrap();
+                            if !c.ended() {
+                                let _ = r.feed.send(json!({"code": c.rest().unwrap_or_default(), "last": true}));
+                            }
                             let _ = r.feed.send(Value::Null);
-                            self.has_heard();
                         }
                     }
                     "message_start" => {
@@ -1059,7 +1086,7 @@ impl Brain {
         }
     }
 
-    /// The model has answered: if everything said was known to it, what it lets go on may go on.
+    /// The model has answered, or begun to: if everything said was known to it, what it lets go on may go on.
     fn has_heard(&self) {
         let t = self.turn.lock().unwrap();
         if t.heard >= t.asks && self.half.lock().unwrap().is_none() {
@@ -1138,6 +1165,19 @@ impl Brain {
         }
     }
 
+    /// A request failed at the service, mostly for a moment only: it goes on by itself, so that nobody has to say it all once more.
+    fn ask_again(self: &Arc<Self>, secs: u64) {
+        let (me, epoch, asked) = (self.clone(), self.app.epoch.load(Ordering::SeqCst), self.history.lock().unwrap().len());
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            // Unless they stopped it or have said something since, which was a new request.
+            let last = Some(me.history.lock().unwrap()).filter(|h| h.len() == asked).and_then(|h| h.last().map(|l| l.0.clone()));
+            if let Some(ask) = last.filter(|_| !me.working() && !me.moved_on(epoch)) {
+                let _ = me.ask(&format!("(The AI service failed for a moment, and what you were at was cut short. Go on with \"{ask}\" where you were.)"), false).await;
+            }
+        });
+    }
+
     /// The turn is over.
     fn finish(self: &Arc<Self>, m: &Value, halted: bool) {
         self.thought();
@@ -1166,7 +1206,17 @@ impl Brain {
             self.app.say(&text, "done", &Value::Null);
         } else if m["is_error"] == true && !halted {
             let why: String = m["result"].as_str().or(m["subtype"].as_str()).unwrap_or("no reason given").chars().take(160).collect();
-            self.app.say(&format!("The AI didn't answer: {why}"), "warn", &Value::Null);
+            let n = self.refused.fetch_add(1, Ordering::SeqCst);
+            let again = [3, 15].get(n as usize).copied().filter(|_| passing(&why));
+            if n == 0 || again.is_none() {
+                self.app.say(&format!("The AI didn't answer: {why}{}", if again.is_some() { " (I'm asking again)" } else { "" }), "warn", &Value::Null);
+            }
+            if let Some(secs) = again {
+                self.ask_again(secs);
+            }
+        }
+        if m["is_error"] != true || halted {
+            self.refused.store(0, Ordering::SeqCst);
         }
         // Words that came in while it worked, and turned out to be nothing for it, must not end the job: `-` after them only means "not for me".
         let left = (!halted && !t.over && !t.done && m["is_error"] != true && t.asks > 1 && matches!(text.as_str(), "" | "-")).then(|| {
@@ -1282,6 +1332,10 @@ impl Brain {
     /// Starts a program: its statements run in order as they are written, and the first error ends it.
     fn begin(self: &Arc<Self>) -> Arc<Run> {
         self.over.store(false, Ordering::SeqCst);
+        // Its first statement is still to be written: by then it is known how the windows are.
+        if let Some(d) = self.app.desk.clone() {
+            tokio::spawn(async move { d.ask_windows().await.map(drop) });
+        }
         self.start_program(self.now(), Done::default())
     }
 
@@ -1303,6 +1357,8 @@ impl Brain {
                     desk.cut();
                 }
             }
+            // Only now that its `cancel()` has been seen to: what was held back until the model had heard them would be done before it.
+            me.has_heard();
             let order = me.order.clone();
             let turn = order.lock().await;
             me.programs.fetch_add(1, Ordering::SeqCst);
@@ -1311,7 +1367,7 @@ impl Brain {
             if me.kept.swap(kept, Ordering::Relaxed) != kept {
                 let _ = live.run(format!("__keep({})", json!(crate::learned::names())), false, epoch, me.clone(), Arc::new(Done { aside: true, ..Default::default() })).await;
             }
-            let (mut failed, mut prose, mut held, mut next) = (false, None, String::new(), first);
+            let (mut failed, mut prose, mut held, mut early, mut next) = (false, None, String::new(), None::<String>, first);
             while let Some(a) = next.take() {
                 if failed || d.quit.load(Ordering::Relaxed) {
                     next = me.fed(&mut rx, epoch).await;
@@ -1329,10 +1385,29 @@ impl Brain {
                         me.began();
                     }
                     r.map(|_| true).map_err(|e| format!("{e:#}"))
+                } else if a["early"] == true {
+                    // Part of a longer statement it has to wait for that one. What it comes to is kept for what may follow it.
+                    if held.is_empty() {
+                        (prose, early) = (None, a["code"].as_str().map(Into::into));
+                        let r = live.run(format!("__did=({}\n)", a["code"].as_str().unwrap_or_default()), false, epoch, me.clone(), d.clone()).await;
+                        r.map_err(|e| e.replacen("__did=(", "", 1).replacen("\n)`", "`", 1))
+                    } else {
+                        Ok(true)
+                    }
                 } else {
                     prose = None;
-                    held += a["code"].as_str().unwrap_or_default();
-                    live.run(held.clone(), a["last"] == true, epoch, me.clone(), d.clone()).await
+                    let code = a["code"].as_str().unwrap_or_default();
+                    let did = early.take();
+                    match did.as_ref().and_then(|e| code.strip_prefix(e.as_str())) {
+                        Some(more) => held = format!("__did{more}"),
+                        None => held += code,
+                    }
+                    // Nothing followed, and unless it is the last its value is of no use.
+                    if a["last"] != true && matches!(held.trim(), "__did" | "__did;") {
+                        Ok(true)
+                    } else {
+                        live.run(held.clone(), a["last"] == true, epoch, me.clone(), d.clone()).await.map_err(|e| e.replacen("__did", did.as_deref().unwrap_or("__did").trim(), 1))
+                    }
                 };
                 match r {
                     Ok(true) if a["partial"].is_null() => held.clear(),
@@ -1407,12 +1482,14 @@ impl Brain {
     pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
         let (t0, waits) = (Instant::now(), what == "sleep" || a["do"] == "wait");
         let what_for = if a["do"].is_string() { format!("{} {}", a["do"].as_str().unwrap_or_default(), a["on"].as_str().or(a["text"].as_str()).unwrap_or_default()) } else { what.to_string() };
+        crate::mark("asked");
         // Nothing of a program that has been put an end to goes on: what it was at is dropped.
         let r = tokio::select! {
             biased;
             r = self.serve(what, a, epoch, d) => r,
             _ = d.ended() => Err(anyhow::anyhow!("ended")),
         };
+        crate::mark("served");
         let ms = t0.elapsed().as_millis() as u64;
         if !d.aside && ms > 0 {
             let mut t = self.turn.lock().unwrap();
@@ -1457,7 +1534,12 @@ impl Brain {
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
-                let r = if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await }?;
+                let r = tokio::select! {
+                    // First: what waited for the end of their sentence is let go in the same moment as it is put an end to.
+                    biased;
+                    _ = d.ended() => bail!("ended"),
+                    r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
+                };
                 d.add(r.clone());
                 r.into()
             }
@@ -1737,9 +1819,9 @@ impl Brain {
             _ = async {
                 tokio::select! {
                     _ = self.more.notified() => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
-                    // Most programs are over soon, and then it is told with what they came to.
+                    // Most programs are over soon, and then it is told with what they came to. Told sooner it hardly ever ended one: 2 of 46 within 8 s, 10 of 29 later.
                     _ = self.hinted.notified() => tokio::select! {
-                        _ = tokio::time::sleep_until(began + std::time::Duration::from_secs(4)) => {}
+                        _ = tokio::time::sleep_until(began + std::time::Duration::from_secs(8)) => {}
                         _ = self.more.notified() => {}
                     },
                 }
@@ -1750,11 +1832,14 @@ impl Brain {
                 self.job.lock().unwrap().add(format!("so far:\n{log}"));
                 let advice = self.advice();
                 self.going.lock().unwrap().push(run.clone());
-                let screen = self.app.look(who, false, 90).await.unwrap_or_else(|e| e.to_string());
+                // With a picture: the one its program asked for comes at the end of that, and without any it would first have to look.
+                let (screen, small) = tokio::join!(self.app.look(who, false, 90), self.glimpse());
+                let screen = screen.unwrap_or_else(|e| e.to_string());
+                let told = |t: String| match small { Some((n, j)) => Out::Image(format!("{t}\n{n}"), j), None => Out::Text(t) };
                 if let Some(a) = advice {
-                    return Ok(Out::Text(format!("(This program is still running and goes on by itself; reply `-` to leave it to it. A new program waits for it to end, unless its first statement is `cancel()`, which ends it at once.)\n<done>\n{}\n</done>{a}\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
+                    return Ok(told(format!("(This program is still running and goes on by itself; reply `-` to leave it to it. A new program waits for it to end, unless its first statement is `cancel()`, which ends it at once.)\n<done>\n{}\n</done>{a}\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
                 }
-                return Ok(Out::Text(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
+                return Ok(told(format!("(They said something, so you are told now. This program is still running and goes on by itself. Reply `-` to leave it to it, or, if they asked something, \
 with just the answer. A new program waits for this one to end, unless its first statement is `cancel()`, which ends this one at once.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen))));
             }
         }
@@ -1856,4 +1941,19 @@ pub fn write_private(p: &std::path::Path, s: &str) -> Result<()> {
     let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(p)?;
     f.write_all(s.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn asks_again_only_what_may_pass() {
+        for (why, again) in [
+            ("Failed to refresh OAuth token: another process is refreshing it. This is usually transient", true),
+            ("API Error: 529 overloaded", true),
+            ("You've hit your 5-hour limit · resets 2:50pm", false),
+            ("the server says 401: check the key", false),
+        ] {
+            assert_eq!(super::passing(why), again, "{why}");
+        }
+    }
 }

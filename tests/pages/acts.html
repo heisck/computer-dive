@@ -1,0 +1,10 @@
+<!doctype html><title>acts</title>
+<style>body{font:16px sans-serif;margin:0;height:4000px}button,input{position:fixed;padding:10px 24px;width:90px;box-sizing:border-box}#pad{position:fixed;left:40px;top:260px;width:700px;height:200px;background:#eef}</style>
+<button style="left:40px;top:40px">Left</button><button style="left:600px;top:40px">Right</button>
+<input aria-label="First" style="left:40px;top:150px;width:200px"><input aria-label="Second" style="left:500px;top:150px;width:200px"><div id="pad"></div><p style="margin:500px 40px">Words that are there</p>
+<script>
+// Tells bench/after.py when each thing done to it has arrived. acts.html?NAME: its title.
+document.title = "acts " + (location.search.slice(1) || "page"); let last = 0;
+const tell = (e) => { const at = performance.timeOrigin + performance.now(); if (e.type != "scroll" || at - last > 60) navigator.sendBeacon("/at", e.type + " " + at); if (e.type == "scroll") last = at; };
+for (const t of ["pointerdown", "pointerup", "dblclick", "input", "keydown", "scroll", "focus"]) (t == "focus" ? window : document).addEventListener(t, tell, true);
+</script>

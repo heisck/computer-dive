@@ -4,6 +4,15 @@ import os, pathlib, subprocess, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from lib import Core
 
+# A program whose command is not its name, installed before the core looks what there is.
+run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
+(run / "quillcmd").write_text("""#!/usr/bin/python3
+import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk
+def run(app): Gtk.ApplicationWindow(application=app, title="Fancy Writer").present()
+a = Gtk.Application(application_id="org.example.Writer"); a.connect("activate", run); a.run()
+"""); (run / "quillcmd").chmod(0o700)
+apps = pathlib.Path(os.environ["XDG_DATA_HOME"], "applications"); apps.mkdir(parents=True, exist_ok=True)
+(apps / "org.example.Writer.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Fancy Writer\nExec={run}/quillcmd %U\n")
 c = Core("--no-model", "--no-ui", "--no-voice")
 fails = 0
 
@@ -26,7 +35,7 @@ check("a reflex knows what is around it", 'const times = 3; function twice(x) { 
 check("a key called Print", 'key("Print"); key("Menu"); log("pressed")', "pressed\n")
 # A window of this desktop, to be worked by names that are nearly right.
 APP = """
-import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk, GLib
+import gi, subprocess; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk, GLib
 def run(app):
     w = Gtk.ApplicationWindow(application=app, title="Keys and Things"); box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); w.set_child(box)
     buttons = {}
@@ -39,7 +48,19 @@ def run(app):
     def add(name):
         b = Gtk.Button(label=name); b.connect("clicked", pressed); box.append(b); buttons[name] = b
     for name in ["Generate key", "Delete all", "Send later", "Add to cart", "Add to list", "Remake", "Load", "Continue", "Refresh"]: add(name)
+    for i in range(30): add(f"Filler {i}")
+    add("Far Away")
+    def pick(b):
+        print("Pick", flush=True); subprocess.Popen(["/usr/bin/python3", "-c", PICK])
+    o = Gtk.Button(label="Choose"); o.connect("clicked", pick); box.prepend(o)
+    w.set_child(None); s = Gtk.ScrolledWindow(); s.set_child(box); w.set_default_size(300, 500); w.set_child(s)
     w.present()
+PICK = '''
+import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk
+def run(app):
+    w = Gtk.ApplicationWindow(application=app, title="Pick one"); b = Gtk.Button(label="Take it"); b.connect("clicked", lambda _: app.quit()); w.set_child(b); w.present()
+a = Gtk.Application(application_id="org.example.Pick"); a.connect("activate", run); a.run()
+'''
 a = Gtk.Application(application_id="org.example.Keys"); a.connect("activate", run); a.run()
 """
 app = subprocess.Popen(["/usr/bin/python3", "-c", APP], stdout=subprocess.PIPE, text=True)
@@ -69,6 +90,10 @@ pressed("off for a moment", 'click("Load"); click("Continue")', ["Load", "Contin
 pressed("made anew under the same number", 'const id = see().find(x => x.name === "Refresh").id; click("Remake"); wait(300); click(id)', ["Remake", "Refresh"])
 pressed("a number without its letter", 'click(see().find(x => x.name === "Refresh").id.slice(1))', ["Refresh"])
 check("another window by another name", 'window("raise", "keys"); window("raise", "Keys and Things"); log("came")', "came")
+pressed("far below what shows", 'click("Far Away")', ["Far Away"])
+pressed("after a dialog of another program has closed, its opener is gone on in", 'click("Choose"); wait("Take it"); click("Take it"); wait(700); click("Refresh")', ["Pick", "Refresh"])
+check("a program is opened by its command", 'log(open("quillcmd"))', "")
+check("and it is in front", 'log(see().length >= 0 && room() !== null); wait("Fancy Writer"); log("there")', "there")
 app.kill()
 c.close()
 print(f"{fails} failed")

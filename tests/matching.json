@@ -1,0 +1,54 @@
+{
+ "score": [
+  ["Generate a new key", "Generate key", "button", true],
+  ["Generate a new SMTP key", "Generate SMTP key", "button", true],
+  ["the Save button", "Save", "button", true],
+  ["Send", "Send (Ctrl+Enter)", "button", true],
+  ["Send", "Send message", "button", true],
+  ["Pay", "Pay now", "button", true],
+  ["Buy", "Buy now", "button", true],
+  ["Setting", "Settings", "button", true],
+  ["Play", "Play (k)", "button", true],
+  ["Search", "Search mail", "button", true],
+  ["Delete all", "Delete all messages", "button", true],
+  ["Sign in", "Sign in with Google", "button", true],
+  ["please click-through", "Click through", "button", true],
+  ["dont save", "Don't save", "button", true],
+  ["Résumé", "Résumé", "button", true],
+  ["t3 code", "T3Code", "button", true],
+  ["Delete", "Delete all", "button", false],
+  ["Send", "Send later", "button", false],
+  ["Reply", "Reply all", "button", false],
+  ["Delete", "Delete account", "button", false],
+  ["Delete", "Deleted items", "button", false],
+  ["Send", "Sender", "button", false],
+  ["Follow", "Following", "button", false],
+  ["Follow", "Unfollow", "button", false],
+  ["Save", "Save as…", "button", false],
+  ["Accept", "Accept all", "button", false],
+  ["Delete all completed items", "Delete all items", "button", false],
+  ["Delete the old draft", "Delete draft", "button", false],
+  ["Send email now", "Send now", "button", false],
+  ["Delete all", "Delete", "button", false],
+  ["Save", "Don't save", "button", false],
+  ["Sign", "Sign out", "button", false],
+  ["Subscribe", "Settings", "button", false]
+ ],
+ "best": [
+  ["Add", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
+  ["Add", ["Add", "Add to list"], "Add"],
+  ["Add to", ["Add to cart", "Add to cart"], "Add to cart"],
+  ["Nothing", ["Add"], null],
+  ["Open the file", ["Open file", "Open files"], "Open file"]
+ ],
+ "nearest": [
+  ["Generate a key", ["Save", "Keys", "Generate"], ["Keys", "Generate"]],
+  ["zzz", ["Save", "Open"], ["Save", "Open"]]
+ ],
+ "countless": [
+  ["Inbox (3)", "Inbox (41)", true],
+  ["2 new messages", "5 new messages", true],
+  ["Page 2", "Page 3", false],
+  ["Delete 1 file", "Delete 20 files", false]
+ ]
+}

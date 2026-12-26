@@ -372,7 +372,7 @@ impl App {
             if front(&self.windows().await).map(id) == Some(w) {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            self.windows_change(Duration::from_millis(15)).await;
         }
         // One with a dialog open doesn't come up itself, the dialog does.
         let all = self.windows().await;

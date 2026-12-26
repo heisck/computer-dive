@@ -258,7 +258,9 @@ class Speaker:
         self.busy = False
         self._work: queue.Queue = queue.Queue()
         self.player = Player(self.model.rate, self._begun, self._silent)
-        self.recorder = Recorder(self.model.rate, lambda v: self.link.send({"t": "clone_level", "v": v}), self._read)
+        self.recorder = Recorder(dive_clean.SR if self.clean else self.model.rate, lambda v: self.link.send({"t": "clone_level", "v": v}), self._read)
+        self._run: dive_clean.Run | None = None        # the recording being made, cleaned while it is made
+        self._reading = threading.Lock()
         self._mine()
         threading.Thread(target=self._make, daemon=True).start()
 
@@ -348,17 +350,31 @@ class Speaker:
         self.last = time.monotonic()
         self.link.send({"t": "clone", "state": state, "text": READ, "have": MINE in self.names(), "why": why})
 
+    def _clean_along(self, run: dive_clean.Run):
+        """While they read, so that there is next to nothing left to do when they stop."""
+        try:
+            while run is self._run and self.recorder._proc:
+                run.feed(self.recorder.audio())
+                time.sleep(0.1)
+        except Exception as exc:                       # noqa: BLE001  (then the whole of it is cleaned at the end)
+            print(f"dive-speak: cleaning: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            if run is self._run:
+                self._run = None
+
     def _read(self):
         """The reading is over."""
-        self.recorder.stop()
-        sound = self.recorder.sound
-        if self.clean:
-            self._show("ready", "One moment…")          # cleaning takes some seconds
-        audio, wrong = usable(self.recorder.audio(), self.recorder.rate, self.clean)
-        if not self.cloning or sound is not self.recorder.sound:
-            return                                     # closed, or read again, meanwhile
-        self.sound = None if wrong else audio
-        self._show("ready" if wrong else "recorded", wrong)
+        with self._reading:                            # their stop and its getting too long may come at once
+            if self.cloning != "recording":
+                return
+            self.recorder.stop()
+            made, run, self._run = self.recorder.sound, self._run, None
+            sound, rate = self.recorder.audio(), self.model.rate
+            clean = self.clean if not run else lambda *_: dive_clean.resample(run.end(sound), self.recorder.rate, rate)
+            audio, wrong = usable(dive_clean.resample(sound, self.recorder.rate, rate), rate, clean)
+            if self.cloning != "recording" or self.recorder.sound is not made:
+                return                                 # closed or deleted meanwhile
+            self.sound = None if wrong else audio
+            self._show("ready" if wrong else "recorded", wrong)
 
     def clone(self, do: str):
         if do == "open":
@@ -371,10 +387,13 @@ class Speaker:
             try:
                 self.recorder.start()
                 self._show("recording")
+                if isinstance(self.clean, dive_clean.Cleaner):
+                    self._run = dive_clean.Run(self.clean)
+                    threading.Thread(target=self._clean_along, args=(self._run,), daemon=True).start()
             except (OSError, subprocess.SubprocessError) as exc:
                 self._show("ready", str(exc).capitalize() + ".")
         elif do == "stop" and self.cloning == "recording":
-            self._read()
+            threading.Thread(target=self._read, daemon=True).start()     # so that "close" is heard meanwhile
         elif do == "play" and self.cloning == "recorded":
             self.hush()
             self.busy = True

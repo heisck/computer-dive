@@ -188,6 +188,12 @@ pub fn uncounted(title: &str) -> &str {
     }
 }
 
+/// A name without how many there are of something, which changes by itself: "Inbox (3)", "2 new messages".
+pub fn countless(name: &str) -> String {
+    static COUNT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\(\d+\+?\)|\b\d+\+? (new|unread|more|notifications?|messages?)\b").expect("regex"));
+    norm(&COUNT.replace_all(&name.to_lowercase(), "$1"))
+}
+
 /// The one of `all` that fits best, by its score and name. Two that fit about equally and are called differently can't be told apart, and
 /// pressing either could be wrong: then their names are what comes back.
 pub fn best<T>(least: f32, all: impl IntoIterator<Item = (f32, String, T)>) -> Result<Option<T>, Vec<String>> {
@@ -393,6 +399,55 @@ mod tests {
         assert_eq!(of("Add to", &["Add to cart", "Add to cart"]), Ok(Some("Add to cart".into())));
         assert_eq!(of("Nothing", &["Add"]), Ok(None));
         assert_eq!(nearest("Generate a key", ["Save", "Keys", "Generate"]), ["Keys", "Generate"]);
+    }
+    /// matching.js has these rules too, for pages: the same table is put to both.
+    #[test]
+    fn both_sides() {
+        let text = include_str!("../../tests/matching.json");
+        let t: Value = serde_json::from_str(text).unwrap();
+        let js = rquickjs::Runtime::new().unwrap();
+        let cx = rquickjs::Context::full(&js).unwrap();
+        let theirs: String = cx.with(|ctx| {
+            ctx.eval::<(), _>(include_str!("matching.js")).unwrap();
+            ctx.globals().set("text", text).unwrap();
+            ctx.eval(r#"const t = JSON.parse(text), m = __match; JSON.stringify({
+                score: t.score.map(([q, n, r]) => m.score(q, n, r)),
+                best: t.best.map(([q, names]) => { const b = m.best(45, names.map((n) => [m.score(q, n, "button"), n, n])); return b.ties ?? b.item ?? null; }),
+                nearest: t.nearest.map(([q, names]) => m.nearest(q, names)),
+                countless: t.countless.map(([a, b]) => m.countless(a) === m.countless(b)) })"#).unwrap()
+        });
+        let theirs: Value = serde_json::from_str(&theirs).unwrap();
+        let rows = |k: &str| t[k].as_array().unwrap().iter().enumerate();
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let list = |v: &Value| v.as_array().unwrap().iter().map(text).collect::<Vec<_>>();
+        for (i, r) in rows("score") {
+            let s = score(&text(&r[0]), &text(&r[1]), &text(&r[2]));
+            assert_eq!(s >= 45.0, r[3] == true, "{r}: {s}");
+            assert!((theirs["score"][i].as_f64().unwrap() - s as f64).abs() < 0.01, "{r}: {s} here, {} in pages", theirs["score"][i]);
+        }
+        for (i, r) in rows("best") {
+            let q = text(&r[0]);
+            let got = match best(45.0, list(&r[1]).into_iter().map(|n| (score(&q, &n, "button"), n.clone(), n))) {
+                Ok(n) => serde_json::json!(n),
+                Err(names) => serde_json::json!(names),
+            };
+            assert_eq!((&got, &theirs["best"][i]), (&r[2], &r[2]), "{r}");
+        }
+        for (i, r) in rows("nearest") {
+            let names = list(&r[1]);
+            let got = serde_json::json!(nearest(&text(&r[0]), names.iter().map(String::as_str)));
+            assert_eq!((&got, &theirs["nearest"][i]), (&r[2], &r[2]), "{r}");
+        }
+        for (i, r) in rows("countless") {
+            let same = countless(&text(&r[0])) == countless(&text(&r[1]));
+            assert_eq!((same, &theirs["countless"][i]), (r[2] == true, &r[2]), "{r}");
+        }
+    }
+    #[test]
+    fn counts() {
+        assert_eq!(countless("Inbox (3)"), countless("Inbox (41)"));
+        assert_eq!(countless("2 new messages"), countless("5 new messages"));
+        assert!(countless("Page 2") != countless("Page 3") && countless("Delete 1 file") != countless("Delete 20 files"));
     }
     #[test]
     fn titles() {
