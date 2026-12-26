@@ -850,12 +850,18 @@ impl Desktop {
         (all.into_iter().map(|t| (t.0, titled(&t.1.1))).collect(), front)
     }
 
+    /// The first and the last things a page is made of.
+    async fn ends(&self, page: &Ref) -> Option<Vec<Ref>> {
+        let kids: Vec<Ref> = self.call(page, ACC, "GetChildren", &()).await.ok()?;
+        Some(kids.iter().take(2).chain(kids.iter().skip(2).rev().take(3)).cloned().collect())
+    }
+
     /// How many screens a page is long and how many are above: what is in it says where it begins and ends.
     async fn screens(&self, page: &Ref, view: [f64; 4]) -> Option<(f64, f64)> {
-        let kids: Vec<Ref> = self.call(page, ACC, "GetChildren", &()).await.ok()?;
-        let some: Vec<Ref> = kids.iter().take(2).chain(kids.iter().skip(2).rev().take(3)).cloned().collect();
+        let some = self.ends(page).await?;
         let all: Vec<_> = self.each(&some, |k| self.extents(k.clone())).await.into_iter().flatten().filter(|b| b.3 > 0).collect();
-        let (top, end) = (all.first()?.1 as f64, all.iter().map(|b| b.1 + b.3).max()? as f64);
+        // The first may be a bar that stays where it is.
+        let (top, end) = (all.iter().map(|b| b.1).min()? as f64, all.iter().map(|b| b.1 + b.3).max()? as f64);
         let long = (end - top) / view[3];
         (long > 1.2).then(|| (long, ((view[1] - top) / view[3]).clamp(0.0, long - 1.0)))
     }
@@ -1713,6 +1719,37 @@ impl Desktop {
         n.area.is_some() && self.extents(n.at.clone()).await.is_some_and(|b| b != n.raw)
     }
 
+    /// The control that stands where this one did, in a page that has made its content anew and says the very same in the same places: the numbers
+    /// stay as they were told. If anything stands elsewhere, it could be the one of the next row.
+    pub async fn redrawn(&self, n: &Node, windows: &[Value]) -> Option<Node> {
+        let all = |of: &Mutex<Vec<Node>>| of.lock().unwrap().iter().filter(|n| !n.rim).cloned().collect::<Vec<Node>>();
+        let (was, words) = (all(&self.last), all(&self.words));
+        // What was only moved still has a size.
+        if !was.iter().any(|w| w.at == n.at) || self.extents(n.at.clone()).await.is_some_and(|b| b.2 > 0 && b.3 > 0) {
+            return None;
+        }
+        let same = |was: &[Node], now: &[Node]| was.len() == now.len() && was.iter().zip(now).all(|(a, b)| (a.role, a.raw, &a.name, &a.value, a.under) == (b.role, b.raw, &b.name, &b.value, b.under));
+        // It may be read while only half of it is there.
+        let end = Instant::now() + Duration::from_millis(250);
+        loop {
+            self.look(windows, None).await.ok()?;
+            if same(&was, &all(&self.last)) && same(&words, &all(&self.words)) {
+                break;
+            }
+            if Instant::now() > end {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let (mut ids, mut last) = (self.ids.lock().unwrap(), self.last.lock().unwrap());
+        for (a, b) in was.iter().zip(last.iter_mut().filter(|n| !n.rim)).filter(|(a, b)| a.at != b.at) {
+            ids.0.remove(&a.at);
+            ids.0.insert(b.at.clone(), a.id);
+            b.id = a.id;
+        }
+        last.iter().find(|m| m.id == n.id).cloned()
+    }
+
     /// Whether the control that went by this number is no more.
     pub async fn gone(&self, on: &str) -> bool {
         let Some(at) = self.numbered_ref(on) else { return false };
@@ -1885,6 +1922,11 @@ impl Desktop {
                 some.push((at, b));
             }
         }
+        // All that is in view may stay where it is, also where the page goes on: then what it begins and ends with takes it along.
+        let ends = self.ends(&page).await.unwrap_or_default();
+        let more = self.screens(&page, [0.0, view.1 as f64, 0.0, view.3 as f64]).await.is_some_and(|(long, above)| if by > 0.0 { long - above > 1.05 } else { above > 0.05 });
+        let boxes = if more { self.each(&ends, |at| self.extents(at.clone())).await } else { vec![] };
+        some.extend(ends.iter().zip(boxes).filter_map(|(at, b)| Some((at, b.filter(|b| b.3 > 0)?))));
         const WINDOW: u32 = 1;
         let k = self.told_in(&page).await;
         let sent = |n: i32| (n as f64 * k).round() as i32;

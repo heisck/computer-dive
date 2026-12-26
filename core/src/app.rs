@@ -2569,9 +2569,14 @@ impl App {
         // By its number it is at hand from an earlier look, but may have moved since. Else, or if it has, it is looked for afresh.
         if a11y::numbered(on).is_some()
             && let Some(n) = a.find(on).filter(|n| !n.under)
-            && let Some(n) = a.now(n, &self.others().await, self.quiet(), self.idle()).await
         {
-            return Ok(n);
+            let windows = self.others().await;
+            if let Some(n) = a.now(n.clone(), &windows, self.quiet(), self.idle()).await {
+                return Ok(n);
+            }
+            if let Some(n) = a.redrawn(&n, &windows).await {
+                return Ok(n);
+            }
         }
         let (numbered, mut tried, mut hunted) = (a11y::numbered(on), None::<Instant>, false);
         // The window may have been read already, as it still is.
@@ -2808,9 +2813,22 @@ impl App {
         if let Some(l) = last.as_ref().filter(|l| l.2 && (l.1.at == n.at || !follows(&l.1, n))) {
             tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
         }
+        // A page may make its list anew for the press before: the button that stood there until then takes a press and does nothing.
+        let page = n.web && n.behind.is_none() && self.desk.is_some();
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n) && (!page || l.1.name == n.name));
+        if let Some(l) = last.as_ref().filter(|_| page && next) {
+            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
+        }
         // What was done before may have moved it while the cursor was on its way.
         let shifted = a.shifted(n).await;
-        let moved = if shifted { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let mut moved = None;
+        if shifted {
+            let windows = self.others().await;
+            moved = a.now(n.clone(), &windows, Duration::ZERO, Duration::ZERO).await;
+            if moved.is_none() {
+                moved = a.redrawn(n, &windows).await;
+            }
+        }
         let lost = shifted && moved.is_none();
         let n = moved.as_ref().unwrap_or(n);
         let mut over = if lost { None } else { a.beneath(n, &mine).await };
@@ -2834,8 +2852,6 @@ impl App {
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
         // Nor can it where the button before may yet move the others.
         // A page gets the real mouse, which it can tell from the other, but for the next of several of a name: there the neighbour would be hit.
-        let page = n.web && n.behind.is_none() && self.desk.is_some();
-        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n) && (!page || l.1.name == n.name));
         let own = one && (!page || next);
         let met = own && !next && !lost && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         // Counted from when it was done: on a busy computer that alone took over half a second.

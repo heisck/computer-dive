@@ -3,6 +3,7 @@
 <button style="left:40px;top:40px">Left</button><button style="left:600px;top:40px">Right</button>
 <input aria-label="First" style="left:40px;top:150px;width:200px"><input aria-label="Second" style="left:500px;top:150px;width:200px"><div id="pad"></div><p style="margin:500px 40px">Words that are there</p>
 <script>
+for (let i = 0; i < 60; i++) document.body.append(Object.assign(document.createElement("div"), { textContent: "line " + i, style: "margin:20px 40px" }));
 // Tells bench/after.py when each thing done to it has arrived. acts.html?NAME: its title.
 document.title = "acts " + (location.search.slice(1) || "page"); let last = 0;
 const tell = (e) => { const at = performance.timeOrigin + performance.now(); if (e.type != "scroll" || at - last > 60) navigator.sendBeacon("/at", e.type + " " + at); if (e.type == "scroll") last = at; };
