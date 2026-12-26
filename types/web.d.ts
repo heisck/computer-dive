@@ -10,6 +10,7 @@ interface Window {
   Widgets: any;
 }
 declare var __dive: any;
+declare var __match: any;
 declare var Motion: any;
 declare var Widgets: any;
 declare var Ink: any;
