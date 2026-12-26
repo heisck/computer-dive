@@ -436,11 +436,14 @@
   }, { capture: true, passive: true });
   let pointer = [-1, -1], byHand = -1e9, steps = [];
   addEventListener("pointermove", (e) => {
-    // Ours arrives in one jump, a hand takes many small steps.
-    const now = performance.now(), jump = Math.hypot(e.clientX - pointer[0], e.clientY - pointer[1]) > 80;
-    pointer = [e.clientX, e.clientY];
-    steps = jump ? [] : steps.filter((t) => now - t < 500);
-    if (e.isTrusted && steps.push(now) > 4) byHand = now;
+    // Ours arrives in one jump, a hand takes many small steps, which a busy page is given several at a time.
+    const merged = e.getCoalescedEvents?.();
+    for (const m of merged?.length ? merged : [e]) {
+      const jump = Math.hypot(m.clientX - pointer[0], m.clientY - pointer[1]) > 80;
+      pointer = [m.clientX, m.clientY];
+      steps = jump ? [] : steps.filter((t) => m.timeStamp - t < 500);
+      if (e.isTrusted && steps.push(m.timeStamp) > 4) byHand = performance.now();
+    }
   }, { capture: true, passive: true });
   /** What the user means by "this": what their mouse is on, unless we did something in the page since (`idle` ms ago), and the text they have selected. */
   const pointed = (idle) => {

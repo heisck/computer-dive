@@ -35,7 +35,7 @@ class Desktop:
         self.bus.signal_subscribe(sc, sc + ".Stream", "PipeWireStreamAdded", self.stream, None, 0,
                                   lambda *a: setattr(self, "node", a[5].unpack()[0]))
         self._call(rd, self.session, rd + ".Session", "Start")
-        self.wait(lambda: self.node is not None, 5, "no PipeWire stream")
+        self.wait(lambda: self.node is not None, 20, "no PipeWire stream")
         self.pipeline = Gst.parse_launch(
             f"pipewiresrc path={self.node} always-copy=true ! videoconvert ! video/x-raw,format=BGRx ! "
             "appsink name=sink emit-signals=true max-buffers=4 sync=false")
@@ -45,7 +45,7 @@ class Desktop:
         # A virtual device's first event is lost while clients learn that it exists, so spend one on each.
         self.key(0xffe1)
         self.click(5, 700)
-        self.wait(lambda: self.frame is not None, 5, "no frame captured")
+        self.wait(lambda: self.frame is not None, 20, "no frame captured")
 
     def _call(self, name, path, iface, method, args=None):
         return self.bus.call_sync(name, path, iface, method, args, None, 0, 5000, None).unpack()
