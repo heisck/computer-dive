@@ -32,8 +32,9 @@ check(r2["mem"]["n"] > r["mem"]["n"] + 40 and r2["mem"]["gap"] < 200, f"nobody l
 page("bat"); go("reflex((s, io) => io.down('left'), {seconds: 60, tell: 1})"); t = time.time(); go("click('500,300')"); check(time.time() - t < 3, f"anything else done with the mouse ends it, {time.time() - t:.1f} s")
 go("reflex((s, io, mem) => { mem.n = 1 }, {seconds: 60, tell: 1})"); go("reflex(null)"); r = report(go("log(reflex((s, io, mem) => io.stop(String(mem.n)), {seconds: 3}))")); check(r["reason"] == "undefined", "and so does reflex(null)", r["reason"])
 # By its looks, on a ground of the same colours: where it is against where the page says.
-go(f"open('{G}?figure')"); r = report(go("""log(reflex((s, io, mem) => { mem.it ??= s.cut([s.x + 450, s.y + 270, 42, 40]); const f = s.find(mem.it); mem.all = (mem.all ?? 0) + 1; if (f) (mem.at ??= []).push(Math.round(f.x - s.x), Math.round(f.y - s.y)) }, {seconds: 9}))"""))
-k = r.get("mem") or {}; at = k.get("at", []); at = list(zip(at[::2], at[1::2])); import math
-way = [(450 + 400 * math.sin(t / 200 * .9), 270 + 230 * math.sin(t / 200 * 1.3)) for t in range(2000)]; beside = [p for p in at if min(math.dist(p, w) for w in way) > 5]  # however few frames a busy computer shows
-check(len(at) > .9 * k.get("all", 1e9) and max(abs(x - 450) for x, _ in at) > 150 and not beside, f"a thing is followed by its looks: seen in {len(at)} of {k.get('all')} frames, not on its way: {beside}, the program took {r['script_ms_p50']} ms (p95 {r['script_ms_p95']})")
+go(f"open('{G}?figure')"); r = report(go("""log(reflex((s, io, mem) => { mem.it ??= s.cut([s.x + 450, s.y + 270, 42, 40]); const f = s.find(mem.it); mem.all = (mem.all ?? 0) + 1; if (!f) return;
+  const x = f.x - s.x, y = f.y - s.y; let off = 1e9; for (let t = 0; t < 10; t += .01) off = Math.min(off, Math.hypot(450 + 400 * Math.sin(t * .9) - x, 270 + 230 * Math.sin(t * 1.3) - y));
+  mem.got = (mem.got ?? 0) + 1; mem.far = Math.max(mem.far ?? 0, Math.abs(x - 450)); if (off > 5) (mem.beside ??= []).push([Math.round(x), Math.round(y), f.score]) }, {seconds: 9}))"""))
+# Where it was found is measured against the way it takes, however few frames a busy computer shows.
+k = r.get("mem") or {}; check(k.get("got", 0) > .9 * k.get("all", 1e9) and k.get("far", 0) > 150 and not k.get("beside"), f"a thing is followed by its looks: seen in {k.get('got')} of {k.get('all')} frames, not on its way: {k.get('beside', [])[:20]}, the program and this check of it took {r['script_ms_p50']} ms (p95 {r['script_ms_p95']})")
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))
