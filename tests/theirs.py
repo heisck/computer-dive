@@ -64,6 +64,7 @@ r = step("a control further down is brought into view and clicked", "click('link
 step("everything on the page, with where links lead", "log(see('link 33', {all: true}))", "/to33" if which == "chrome" else "link 33")
 step("scrolling", "scroll(2)", "scrolled 2"); step("to words", "scroll('Part 30')", "in view"); step("and to the top", "scroll('top')", "")
 step("filling a field by name", "type('Remarks', 'hello there')", "typed into"); step("and it arrived", "wait(100)", "said hello there")
+step("what a field holds is told with it", "log('it holds', see('Remarks', {all: true})[0].value)", "it holds hello there")
 r = go(f"key('ctrl+t'); type('{base}/typed'); key('Delete'); key('Enter'); wait('Little to see')"); check("typing without a field goes to what has the keyboard", "/typed" in got, r)
 step("a tab by its words", "tab('two page')", "two page"); step("closing one by its words", "tab('close', 'typed page')", "closed 1 tab")
 step("no such tab", "tab('nothing like it')", "no tab matches", "\0")
@@ -135,6 +136,9 @@ r = go(f"tab('other page - {name}')"); check("a tab by its window's title", "swi
 go(f"open('{base}/sound', {{new: true}})"); go("click('Start the sound'); wait(1500)"); go(f"open('{base}/quiet', {{own: true}})")
 r = go("media('pause'); log('asked')"); check("what plays in the user's browser is reached from ours", "FAILED" not in r and "asked" in r, r[:400])
 r = go("media('pause'); log('again')"); check("and pausing what has stopped is fine", "FAILED" not in r, r[:400])
+# And the other way round: what plays in our own browser, asked for while the user's is in front.
+go(f"open('{base}/sound', {{own: true}})"); go("click('Start the sound'); wait(1500)"); go(f"open('{base}/quiet')")
+step("what plays in ours is reached from the user's browser", "media('pause')", ", paused")
 go(f"open('{base}/start')")
 # Loading still when the time is up: said as it is, not that it never came.
 r = go(f"open('{base}/late')"); check("a page still on its way is not said to have missed", "still loading" in r and "FAILED" not in r, r[:300])

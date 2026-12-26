@@ -45,7 +45,7 @@ fresh()
 _, took = go('click("Subscribe"); say("there"); wait(3000)'); check("words said in between", took, 0, 1.5)
 go(coming(600))
 _, took = go('click("Subscribe"); wait(() => see("arrived").length); wait(4000)'); check("after what was waited for has shown", took, 0.5, 2.8)
-fresh()
+fresh(); time.sleep(.5)  # its going shows, too
 _, took = go("wait(1500)"); check("nothing comes: in full", took, 1.45, 2.4)
 _, took = go('for (let i = 0; i < 3; i++) { click("Subscribe"); wait(600) }'); check("a loop sets its own pace", took, 1.8, 3.5)
 _, took = go('[1, 2].forEach(() => { click("Subscribe"); wait(600) })'); check("so does forEach", took, 1.2, 2.8)
