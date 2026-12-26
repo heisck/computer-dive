@@ -484,15 +484,18 @@
     el.scrollBy({ top: by * el.clientHeight * 0.85 }); return true;
   };
   // A press by the real pointer gets here a moment after it was made; what follows it must not overtake it.
-  let felt = Promise.resolve();
+  let pressed = Promise.resolve(), forget = () => {};
   const arm = (times) => {
-    felt = new Promise((done) => {
-      const up = () => { if (--times <= 0) { for (const t of ENDS) removeEventListener(t, up, true); setTimeout(done); } };
+    forget();
+    pressed = new Promise((done) => {
+      const up = () => { if (--times <= 0) { forget(); setTimeout(done); } };
       const ENDS = ["pointerup", "pointercancel", "dragend"];
       for (const t of ENDS) addEventListener(t, up, true);
-      setTimeout(() => { times = 0; up(); }, 250);
+      forget = () => { for (const t of ENDS) removeEventListener(t, up, true); };
     });
   };
+  /** Asked once the press has been made: that may be a while after `arm`, as when the cursor was waited for. */
+  const felt = () => Promise.race([pressed, new Promise((r) => setTimeout(r, 250))]).then(() => forget());
   const heat = () => {
     // YouTube's "most replayed" curve: x runs 0..1000 over the video, smaller y = more replays. The first seconds are always high.
     const d = [...document.querySelectorAll("[class*=heat-map] path,[class*=heatmap] path")].map((p) => p.getAttribute("d") || "").sort((a, b) => b.length - a.length)[0]; if (!d) return null;
@@ -531,5 +534,5 @@
   const readSoon = (q, ms) => until(() => read(q), ms);
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();

@@ -170,16 +170,17 @@
   let sent = '';
   function bounds() {
     bead.scale(density);
-    // offset* ignores the animations' transforms, so a rect is right from the first frame
-    const place = (el) => {
+    // offset* ignores the animations' transforms, so the rect is right from the first frame
+    const rect = (/** @type {HTMLElement} */ el) => {
       let x = 0, y = 0;
-      for (let e = el; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; }
+      for (let e = /** @type {Element | null} */ (el); e instanceof HTMLElement; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; }
       return [x, y, el.offsetWidth, el.offsetHeight];
     };
-    const rects = [orb, goal, ask, clone].filter((el) => !el.hidden).map(place);
+    const rects = [orb, goal, ask, clone].filter((el) => !el.hidden).map(rect);
     // The buttons of the recording panel, which the agent can press by name.
-    const controls = clone.hidden ? [] : [...clone.querySelectorAll('button')].filter((el) => el.offsetWidth)
-      .map((el) => ({ id: el.id, panel: 'Your own voice', role: 'button', name: el.getAttribute('aria-label') || (el.textContent ?? '').replace(/\s+/g, ' ').trim(), state: el.disabled ? 'disabled' : '', rect: place(el) }));
+    const controls = clone.hidden ? [] : [...clone.querySelectorAll('button')].filter((el) => el.offsetWidth).map((el) => {
+      return { id: el.id, panel: 'Your own voice', role: 'button', name: el.getAttribute('aria-label') || (el.textContent ?? '').replace(/\s+/g, ' ').trim(), state: el.disabled ? 'disabled' : '', rect: rect(el) };
+    });
     const key = JSON.stringify([rects, controls]);
     if (key === sent) return;
     sent = key;

@@ -252,7 +252,9 @@ pub struct Moved {
     pub far: f64,
     /// When it last moved.
     pub since: Instant,
-    /// The same with what the eye hardly sees: the end of a fade, after which the rest may come.
+    /// The same with what moves by itself.
+    pub any: Instant,
+    /// The same as `since` with what the eye hardly sees: the end of a fade, after which the rest may come.
     pub faint: Instant,
 }
 
@@ -281,10 +283,10 @@ impl Watch {
             s.acts();
             s.busy()
         };
-        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, faint: began });
+        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, any: began, faint: began });
         let (f, mut seq) = (Arc::downgrade(f), f.seq.clone());
         let task = tokio::spawn(async move {
-            let (mut px, mut last, mut close) = (vec![], before.clone(), before.clone());
+            let (mut px, mut last, mut close, mut had) = (vec![], before.clone(), before.clone(), before.clone());
             // Looking costs a little of the processor, and what comes much later isn't from this action.
             while began.elapsed() < Duration::from_secs(30) {
                 seq.mark_unchanged();
@@ -301,6 +303,10 @@ impl Watch {
                     if now.stirred(8, &last, &ours, &busy) > SAME {
                         m.since = Instant::now();
                         last = now.clone();
+                    }
+                    if now.stirred(8, &had, &ours, &Squares::default()) > SAME {
+                        m.any = Instant::now();
+                        had = now.clone();
                     }
                     if now.stirred(1, &close, &ours, &busy) > SAME {
                         m.faint = Instant::now();
