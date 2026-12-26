@@ -2794,7 +2794,7 @@ impl App {
         }
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
-        tokio::join!(self.arrive(), a.beneath(n));
+        tokio::join!(self.arrive(), a.first_ask(n));
         // What was done before may have moved it while the cursor was on its way.
         let moved = if a.shifted(n).await { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
         let n = moved.as_ref().unwrap_or(n);
@@ -2802,7 +2802,7 @@ impl App {
         let n = freed.as_ref().unwrap_or(n);
         if let Some(b) = freed.as_ref().and_then(|n| n.area) {
             self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
-            tokio::join!(self.arrive(), a.beneath(n));
+            tokio::join!(self.arrive(), a.first_ask(n));
             // Something stays over it wherever it is: its own action can't meet that.
             if button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && a.beneath(n).await && a.press(n).await? {
                 self.desk.as_ref().inspect(|d| d.acted());
@@ -2968,16 +2968,22 @@ impl App {
                     let ([y, m, d_], (h, min)) = (day.unwrap_or_default(), clock.unwrap_or_default());
                     for (i, (at, part)) in w.parts.iter().enumerate() {
                         let v = match part { Part::Year => y, Part::Month => m, Part::Day => d_, Part::Minute => min, Part::Second => 0, Part::Half => 1 + (h >= 12) as u32, Part::Hour if has(Part::Half) => (h + 11) % 12 + 1, Part::Hour => h };
-                        // From one part to the next the keyboard mostly goes by itself, but not after every number.
-                        if (i == 0 || !a.gets(at, a11y::FOCUSED).await) && !a.focus_part(at).await && !a.gets(at, a11y::FOCUSED).await {
-                            bail!("\"{}\" would not take the keyboard, so nothing {}was typed", w.name, if i > 0 { "more " } else { "" });
-                        }
                         let keys = match part { Part::Half => ["a", "p"][v as usize - 1].into(), Part::Year => format!("{v:04}"), _ => format!("{v:02}") };
-                        for c in keys.chars() {
-                            self.write(d, &c.to_string(), false, None).await?;
-                        }
-                        if !a.part_is(at, *part, v).await {
-                            bail!("\"{}\" did not take {text}", w.name);
+                        // On a busy computer the first key can come before the keyboard is there: then once more.
+                        for again in [false, true] {
+                            // From one part to the next the keyboard mostly goes by itself, but not after every number.
+                            if (i == 0 || again || !a.gets(at, a11y::FOCUSED).await) && !a.focus_part(at).await && !a.gets(at, a11y::FOCUSED).await {
+                                bail!("\"{}\" would not take the keyboard, so nothing {}was typed", w.name, if i > 0 { "more " } else { "" });
+                            }
+                            for c in keys.chars() {
+                                self.write(d, &c.to_string(), false, None).await?;
+                            }
+                            if a.part_is(at, *part, v).await {
+                                break;
+                            }
+                            if again {
+                                bail!("\"{}\" did not take {text}", w.name);
+                            }
                         }
                     }
                     return Ok(format!("\"{}\" is at {}{}", w.name, text.trim(), if enter { ". Enter was not pressed" } else { "" }));
@@ -3108,7 +3114,7 @@ impl App {
 
     /// Chooses `text` in a drop-down, whatever it is made of: by its letters where that is enough, else by opening it. None if `n` is something to write in.
     async fn choose(&self, a: &a11y::Desktop, n: &a11y::Node, text: &str, wait: u64, again: bool) -> Result<Option<String>> {
-        let (list, d) = (n.role == "combobox", self.desk.as_ref().unwrap());
+        let (list, d, mut told) = (n.role == "combobox", self.desk.as_ref().unwrap(), true);
         if !(list && !n.has(a11y::EDITABLE) || n.opens()) {
             return Ok(None);
         }
@@ -3118,6 +3124,8 @@ impl App {
         // The one that is meant; of two that fit alike neither is taken.
         let which = |all: &[String]| matching::best(60.0, all.iter().map(|o| (matching::score(text, o, ""), o.clone(), o.clone()))).map_err(|names| anyhow!("\"{text}\" could be any of: {}; say which", names.join(" | ")));
         if list {
+            // In one that is open they only move the light.
+            let shut = !n.has(a11y::EXPANDED);
             let letters = a.by_letters(n);
             let (mut now, mut all) = a.choices(n).await;
             // One that has just come may not have them yet, and Firefox tells them only once it is open.
@@ -3128,25 +3136,33 @@ impl App {
                     break;
                 }
             }
-            if now == text || n.value == text {
+            if shut && (now == text || n.value == text) {
                 return chose(text);
             }
+            told = !letters || !n.web || shut && !all.is_empty();
             let best = which(&all)?;
             if !all.is_empty() && best.is_none() {
                 let near = matching::nearest(text, all.iter().map(String::as_str));
                 bail!("\"{}\" has no \"{text}\"; it has {}", n.name, near.join(" | "));
             }
-            if letters && (a.focus(n).await || n.has(a11y::FOCUSED)) {
-                let best = best.unwrap_or(text.into());
-                let _h = self.hands.lock().await;
-                self.write(d, &best, false, None).await?;
-                let end = Instant::now() + Duration::from_millis(400);
-                while Instant::now() < end {
-                    self.looked().await;
-                    if a.choices(n).await.0 == best || a.same(n).is_some_and(|n| matching::norm(&n.value) == matching::norm(&best)) {
-                        return chose(&best);
+            if letters && shut && let Some(best) = best && (a.focus(n).await || n.has(a11y::FOCUSED)) {
+                // Letters that come within a second of others count as one word with them: then once more, by itself.
+                for last in [false, true] {
+                    let h = self.hands.lock().await;
+                    self.write(d, &best, false, None).await?;
+                    drop(h);
+                    let end = Instant::now() + Duration::from_millis(400);
+                    while Instant::now() < end {
+                        self.looked().await;
+                        if a.choices(n).await.0 == best || a.same(n).is_some_and(|n| matching::norm(&n.value) == matching::norm(&best)) {
+                            return chose(&best);
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if last {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1000)).await;
                 }
             }
         }
@@ -3184,6 +3200,33 @@ impl App {
                     self.tap(o.area.unwrap_or_default()).await?;
                     break o.name;
                 }
+            }
+            // Firefox only says what a list has once it is open, and it takes the letters then.
+            let all = if told || wrote.is_some() { vec![] } else { a.unfolded(&before).await };
+            if !all.is_empty() {
+                self.known_front().await?;
+                let best = which(&all);
+                let Ok(Some(best)) = best else {
+                    d.key("Escape").await?;
+                    best?;
+                    bail!("\"{}\" has no \"{text}\"; it has {}", n.name, matching::nearest(text, all.iter().map(String::as_str)).join(" | "));
+                };
+                let h = self.hands.lock().await;
+                self.write(d, &best, false, None).await?;
+                drop(h);
+                wrote = Some(String::new());
+                let end = Instant::now() + Duration::from_millis(500);
+                while !a.at_entry(&best) && Instant::now() < end {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    self.looked().await;
+                }
+                if a.at_entry(&best) {
+                    let _h = self.hands.lock().await;
+                    self.known_front().await?;
+                    d.key("Enter").await?;
+                    break best;
+                }
+                began = Instant::now();
             }
             // Qt shows its entries in a window of their own, which takes the letters too.
             if qt {

@@ -455,7 +455,7 @@ impl Desktop {
 
     /// Whether a part of a date or time gets to `v` in time: a busy browser takes more than half a second to show it. Whether it is morning can also stand there as a word.
     pub async fn part_is(&self, at: &Ref, part: Part, v: u32) -> bool {
-        let end = Instant::now() + Duration::from_millis(1200);
+        let end = Instant::now() + Duration::from_millis(900);
         loop {
             let (now, text) = tokio::join!(self.number(at, "CurrentValue"), self.held(at));
             // 0 is also what an empty one says.
@@ -1629,6 +1629,21 @@ impl Desktop {
         self.last.lock().unwrap().iter().find(|n| n.has(FOCUSED)).map(|n| n.at.clone())
     }
 
+    /// The entry that an open list is at.
+    pub fn at_entry(&self, name: &str) -> bool {
+        self.last.lock().unwrap().iter().any(|n| n.has(FOCUSED) && matching::norm(&n.name) == matching::norm(name))
+    }
+
+    /// All that is in a list which the browser has opened outside the page, as Firefox does.
+    pub async fn unfolded(&self, before: &HashSet<Ref>) -> Vec<String> {
+        let one = self.last.lock().unwrap().iter().find(|n| n.rim && n.role == "menuitem" && !before.contains(&n.at)).map(|n| n.at.clone());
+        let Some(one) = one else { return vec![] };
+        match self.above(&one).await {
+            Some(list) => self.options(&list, 2000).await.1,
+            None => vec![],
+        }
+    }
+
     /// The same control in the window as it was last looked at.
     pub fn same(&self, n: &Node) -> Option<Node> {
         self.last.lock().unwrap().iter().find(|m| m.at == n.at).cloned()
@@ -2015,7 +2030,9 @@ impl Desktop {
     async fn met(&self, n: &Node) -> Option<(Vec<Ref>, Vec<Ref>, Ref)> {
         const WINDOW: u32 = 1;
         let page = self.page.lock().unwrap().at.clone().filter(|p| p.0 == n.at.0 && !n.rim && n.behind.is_none() && n.raw.2 > 0)?;
-        let middle = (n.raw.0 + n.raw.2 / 2, n.raw.1 + n.raw.3 / 2, WINDOW);
+        let k = self.told_in(&page).await;
+        let sent = |n: i32| (n as f64 * k).round() as i32;
+        let middle = (sent(n.raw.0 + n.raw.2 / 2), sent(n.raw.1 + n.raw.3 / 2), WINDOW);
         let hit = self.call::<_, Ref>(&page, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await.ok()?;
         let round = |at: Ref| async {
             let mut all = vec![at];
@@ -2028,6 +2045,13 @@ impl Desktop {
         (met.last() == Some(&page)).then_some((met, mine, page))
     }
 
+    /// So that the next question what a click there meets gets the true answer.
+    pub async fn first_ask(&self, n: &Node) {
+        if self.met(n).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+
     /// Whether a click on the middle of this would meet another part of the page: a bar that stays at the top while the page goes by underneath, say.
     pub async fn beneath(&self, n: &Node) -> bool {
         // What it is in or stands right beside belongs to it, as the drawing of a tick box does.
@@ -2036,8 +2060,7 @@ impl Desktop {
 
     /// Whether the browser itself says that a click there meets this.
     pub async fn open_to(&self, n: &Node) -> bool {
-        self.met(n).await;
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        self.first_ask(n).await;
         self.met(n).await.is_some_and(|m| m.0.contains(&n.at))
     }
 
@@ -2054,7 +2077,7 @@ impl Desktop {
         Some(Node { area: n.area.map(|a| moved(a, n.raw, raw, n.scale)), raw, ..n.clone() })
     }
 
-    /// Firefox tells places in the window's own count, but takes the one to scroll to in pixels of the screen.
+    /// Firefox tells places in the window's own count, but takes one that it is asked about, or is to scroll to, in pixels of the screen.
     async fn told_in(&self, page: &Ref) -> f64 {
         if self.kit(page).await == "Chromium" { 1.0 } else { f64::from_bits(self.dense.load(Ordering::Relaxed)) }
     }
