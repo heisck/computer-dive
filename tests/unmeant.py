@@ -8,15 +8,19 @@ def check(name, ok, *said): global bad; bad += not ok; print("ok  " if ok else "
 def start(*a, to=subprocess.DEVNULL): return subprocess.Popen(["/usr/bin/python3", "-u", ODD, *a], stdout=to, stderr=subprocess.DEVNULL)
 c = Core("--no-model", "--no-ui", "--no-voice"); d = Desktop(); d.pump(.5); go = lambda s: c.ask({"t": "go", "code": s})[0]["r"].split("</done>")[0]
 q = start("Notes to self", to=open(out, "w")); mine = title("Notes to self")["id"]; s = start("Slow thing", "slow", f"to={mine}"); title("Slow thing"); time.sleep(1.5)
-def theirs(): time.sleep(.3); return ([""] + [l[7:-1] for l in out.read_text().splitlines()])[-1]
+def theirs(want=None):
+    """What their window holds. Waited for where something is to come: a busy window writes it down late."""
+    end = time.time() + 3; now = None
+    while now is None or want is not None and now != want and time.time() < end: time.sleep(.3); now = ([""] + [l[7:-1] for l in out.read_text().splitlines()])[-1]
+    return now
 def away():
     time.sleep(.45); d.key(0xffe1); subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(mine)], capture_output=True)
 def meanwhile(code): threading.Thread(target=away).start(); return go(code)
 fine = lambda r: "FAILED" not in r
 go("window('right', 'Notes to self'); window('left', 'Slow thing'); open('Slow thing'); wait(500)"); w = title("Notes to self"); at = f"{w['x'] + w['w'] // 2},{w['y'] + w['h'] // 2}"
-r = go(f"click('{at}'); wait(300); type('', 'one')"); check("another window that was itself clicked on takes what is typed", fine(r) and theirs() == "one", r, theirs())
-r = go("open('Slow thing'); wait(300); open('Notes to self'); type('', ' two')"); check("so does one that was opened", fine(r) and theirs() == "one two", r, theirs())
-r = go(f"open('Slow thing'); type('{at}', ' three'); type('', ' four')"); check("and one that was typed into at a place", fine(r) and theirs() == "one two three four", r, theirs()); had = theirs()
+r = go(f"click('{at}'); wait(300); type('', 'one')"); check("another window that was itself clicked on takes what is typed", fine(r) and theirs("one") == "one", r, theirs())
+r = go("open('Slow thing'); wait(300); open('Notes to self'); type('', ' two')"); check("so does one that was opened", fine(r) and theirs("one two") == "one two", r, theirs())
+r = go(f"open('Slow thing'); type('{at}', ' three'); type('', ' four')"); check("and one that was typed into at a place", fine(r) and theirs("one two three four") == "one two three four", r, theirs()); had = theirs()
 for then in ("type('', '2024')", "key('ctrl+a'); key('BackSpace')", "wait(200); type('', '2024'); key('Return')"):
     go("open('Slow thing'); wait(300)"); r = meanwhile(f"click('Think'); click('Carry on'); {then}"); check(f"the user goes there while a click waits; then {then}: not in their window", theirs() == had, r, theirs())
 # To us it is the same whether they went there just as the press was made or the press brought it up.
@@ -27,7 +31,7 @@ for then in ("type('', '2024'); key('Return')", "key('ctrl+a'); key('BackSpace')
         late = bool(gap) and now != had and sorted(now) == sorted(had + "2024"[:len(now) - len(had)]) and "pressed Return" not in r
         check(f"it comes up with a press; then {gap}{then}: not there" + ", and it is said why" * bool(gap), (now == had or late) and (not gap or "is in front now instead of" in r and "open('Slow thing')" in r), r, now); had = now if late else had
 # A select-all on its way as their window came up may have left their text selected.
-r = go("key('ctrl+End'); type('', ' meant')"); check("asked for once more, it is meant", fine(r) and theirs() == had + " meant", r, theirs()); had = theirs()
+r = go("key('ctrl+End'); type('', ' meant')"); check("asked for once more, it is meant", fine(r) and theirs(had + " meant") == had + " meant", r, theirs()); had = theirs()
 for gap in ("", "wait(400); ", ""):
     go("open('Slow thing'); wait(300)"); r = go(f"click('Hand over'); {gap}window('maximize')"); time.sleep(.5); w = title("Notes to self")["w"]
     check(f"it comes up with a press; then {gap}window('maximize') without a name: not that one", w < 1200, r, w); go("window('left', 'Slow thing'); wait(300)")

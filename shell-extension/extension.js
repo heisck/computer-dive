@@ -5,6 +5,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {Glass} from './glass.js';
 import {Hand} from './hand.js';
+import {Keys} from './keys.js';
 import {Sharing} from './sharing.js';
 import {Takeover} from './takeover.js';
 import {Windows} from './windows.js';
@@ -42,6 +43,8 @@ export default class ComputerDive extends Extension {
     _windows = null;
     /** @type {Hand | null} */
     _hand = null;
+    /** @type {Keys | null} */
+    _keys = null;
     /** @type {Sharing | null} */
     _sharing = null;
     /** @type {Glass | null} */
@@ -52,6 +55,7 @@ export default class ComputerDive extends Extension {
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
+        this._keys = new Keys(() => this._clients.size > 0);
         const sharing = this._sharing = new Sharing();
         // Told as they change while somebody uses us, so that nobody has to ask before every step.
         const tell = () => this._clients.size && windows.changed() && this._signal('Windows', new GLib.Variant('(ts)', [windows.n, windows.text]));
@@ -123,12 +127,13 @@ export default class ComputerDive extends Extension {
         this._clients.forEach(id => Gio.bus_unwatch_name(id));
         this._clients.clear();
         this._hand?.destroy();
+        this._keys?.destroy();
         this._takeover?.destroy();
         this._windows?.destroy();
         this._sharing?.destroy();
         this._glass?.destroy();
         this._glass = null;
-        this._takeover = this._windows = this._sharing = this._hand = null;
+        this._takeover = this._windows = this._sharing = this._hand = this._keys = null;
         this._owner = this._object = 0;
     }
 }

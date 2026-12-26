@@ -168,14 +168,14 @@
 
   // The host limits its window to what is really there, so clicks around the bead reach the app beneath.
   let sent = '';
+  // offset* ignores the animations' transforms, so the rect is right from the first frame
+  const rect = (/** @type {HTMLElement} */ el) => {
+    let x = 0, y = 0;
+    for (let e = /** @type {Element | null} */ (el); e instanceof HTMLElement; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; }
+    return [x, y, el.offsetWidth, el.offsetHeight];
+  };
   function bounds() {
     bead.scale(density);
-    // offset* ignores the animations' transforms, so the rect is right from the first frame
-    const rect = (/** @type {HTMLElement} */ el) => {
-      let x = 0, y = 0;
-      for (let e = /** @type {Element | null} */ (el); e instanceof HTMLElement; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; }
-      return [x, y, el.offsetWidth, el.offsetHeight];
-    };
     const rects = [orb, goal, ask, clone].filter((el) => !el.hidden).map(rect);
     // The buttons of the recording panel, which the agent can press by name.
     const controls = clone.hidden ? [] : [...clone.querySelectorAll('button')].filter((el) => el.offsetWidth).map((el) => {
@@ -194,8 +194,8 @@
     reporting = setTimeout(() => {
       const at = {};
       for (const id of ['orb', 'mic', 'input', 'quit', 'clone-rec', 'clone-listen', 'clone-use', 'clone-delete', 'clone-close']) {
-        const r = $(id).getBoundingClientRect();
-        if (r.width) at[id] = [r.x + r.width / 2, r.y + r.height / 2];
+        const [x, y, w, h] = rect($(id));
+        if (w) at[id] = [x + w / 2, y + h / 2];
       }
       Dive.host({ t: 'layout', at });
     }, 200);

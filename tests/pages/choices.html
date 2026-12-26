@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><title>Choices</title>
+<style>body{font:17px sans-serif;margin:24px} [hidden]{display:none!important} .list{border:1px solid;padding:4px;display:inline-block} .list div{padding:4px} #glass{position:fixed;inset:0;z-index:9}</style>
+<h1>Choices</h1>
+<p><button id=owner aria-haspopup=listbox>Owner: nobody</button> <span id=find class=list hidden><input id=q aria-label="Find someone"><span id=hits role=listbox></span></span></p>
+<p><label>Region <select id=region><option>Pacific<option>Korea (North)<option>Korea (South)</select></label>
+<label>Nation <select id=nation></select></label> <label>Fit <select id=fit><option>Any<option>Slim fit<option>Slim</select></label></p>
+<div>Tags <span role=combobox aria-label=Tags tabindex=0 aria-expanded=false aria-haspopup=listbox id=tags>Pick some</span><span role=listbox aria-multiselectable=true id=taglist class=list hidden><div role=option aria-selected=false>Blue</div><div role=option aria-selected=false>Green</div></span></div>
+<fieldset><legend>Working time</legend><label>Hours <input type=number min=0 max=23 value=7 id=hours></label> <label>Minutes <input type=number min=0 max=59 value=30 id=minutes></label></fieldset>
+<p><label>Lap <input type=time step=1 id=lap></label> <label>Alarm <input type=time id=alarm></label> <label>Due <input type=date id=due></label></p>
+<p>Drawn field <span id=drawn role=textbox aria-label="Drawn field" tabindex=0 style="display:inline-block;width:200px;height:24px;border:1px solid"></span>
+<button id=fleeting>Fleeting</button> <button id=gone>Remove it</button> <button id=under>Under glass</button> <button id=lay>Lay the glass</button></p>
+<div id=glass aria-label="Sheet of glass" role=img hidden></div>
+<script>
+const $=(i)=>document.getElementById(i), say=(x)=>document.title="Choices: "+x;
+$("nation").innerHTML=["Albania",...Array.from({length:40},(_,i)=>"Land "+(i+10)),"Österreich","Zypern"].map(c=>`<option>${c}`).join("");
+for(const i of ["region","nation","fit","hours","minutes","lap","alarm","due"]) $(i).oninput=()=>say(i+"="+$(i).value);
+// A list that looks for what is typed and, where there is none of that name, offers to make it.
+const people=["Priya Nair","Tom Wu","Ada Byron"], show=()=>{ const t=$("q").value, has=people.filter(p=>p.toLowerCase().includes(t.toLowerCase())); const all=has.length?has:[`Create "${t}"`,`Nothing found for ${t}`];
+  $("hits").replaceChildren(...all.map(n=>{const o=document.createElement("div");o.role="option";o.textContent=n;o.onclick=()=>{$("find").hidden=true;$("owner").textContent="Owner: "+n;say("owner="+n)};return o})) };
+$("owner").onclick=()=>{ $("q").value=""; $("find").hidden=false; show(); $("q").focus() }; $("q").oninput=()=>setTimeout(show,100);
+onkeydown=(e)=>{ if(e.key=="Escape") $("find").hidden=$("taglist").hidden=true };
+// Several can be chosen: it shuts after each, says the same as before, and a second press takes the choice back.
+$("tags").onclick=()=>{ $("taglist").hidden=false; $("tags").ariaExpanded="true" };
+for(const o of $("taglist").children) o.onclick=()=>{ o.ariaSelected=o.ariaSelected=="true"?"false":"true"; $("taglist").hidden=true; $("tags").ariaExpanded="false"; say("tags="+[...$("taglist").children].filter(o=>o.ariaSelected=="true").map(o=>o.textContent)+".") };
+$("drawn").onkeydown=(e)=>{ e.preventDefault(); say("drawn "+e.key) };
+$("gone").onclick=()=>$("fleeting").remove(); $("lay").onclick=()=>$("glass").hidden=false; $("under").oncontextmenu=(e)=>{e.preventDefault();say("menu of it")}; $("glass").oncontextmenu=(e)=>{e.preventDefault();say("the glass was hit")};
+</script>

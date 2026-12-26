@@ -344,6 +344,8 @@ Four readings of the whole change, each of one part, before it is let out. Every
 | Dragging a thing by its name to a place wasn't possible: "not found", and the AI needed two or three more programs. | before |
 | A drag to a place that is no number ("NaN,NaN") left the pointer such that no later click arrived. Refused now, in all four places it could come from. | before |
 | A click by place followed by typing failed where the click had brought up another window. | this work |
+| A window told to go to a side in the moment it was being made stayed where it opened, and was said to have gone. It is placed once it is drawn. `tests/arrange.py`: wrong 7 of 10 → 0 of 10. | before |
+| Ctrl+A and Backspace right after a press that hands over to another program's window could reach that window and take the user's text: the input method gives a key to whatever has the keyboard once it is done with it. Such a key of ours is dropped now (`shell-extension/keys.js`); the user's own never are, nor those for a new window. `tests/unmeant.py`. | before |
 
 **Left as it is:** on a computer with three times the work it can do, an address typed into a tab that Firefox was still opening arrived cut short once in 24 times. `open(…)`, which is what the AI is told to use, doesn't type.
 

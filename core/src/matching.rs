@@ -208,14 +208,14 @@ pub fn countless(name: &str) -> String {
 }
 
 /// The one of `all` that fits best, by its score and name. Two that fit about equally and are called differently can't be told apart, and
-/// pressing either could be wrong: then their names are what comes back.
+/// pressing either could be wrong: then their names are what comes back. So with two that only differ in what stands in brackets.
 pub fn best<T>(least: f32, all: impl IntoIterator<Item = (f32, String, T)>) -> Result<Option<T>, Vec<String>> {
     let mut all: Vec<_> = all.into_iter().filter(|x| x.0 >= least).collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let Some((top, first)) = all.first().map(|x| (x.0, norm(&x.1))) else { return Ok(None) };
-    if top < SURE {
+    if top < 100.0 {
         let mut names = vec![];
-        for x in all.iter().take_while(|x| x.0 > top - 3.0) {
+        for x in all.iter().take_while(|x| if top < SURE { x.0 > top - 3.0 } else { x.0 == top }) {
             if !names.iter().any(|n: &String| norm(n) == norm(&x.1)) && (names.is_empty() || norm(&x.1) != first) {
                 names.push(x.1.clone());
             }
@@ -363,11 +363,15 @@ pub fn url(s: &str) -> Option<String> {
 pub fn date(s: &str) -> Option<[u32; 3]> {
     let p: Vec<u32> = s.trim().split('-').map(str::parse).collect::<Result<_, _>>().ok()?;
     let d: [u32; 3] = p.try_into().ok()?;
-    ((1000..10000).contains(&d[0]) && (1..13).contains(&d[1]) && (1..32).contains(&d[2])).then_some(d)
+    let long = match d[1] { 2 if d[0].is_multiple_of(4) && (!d[0].is_multiple_of(100) || d[0].is_multiple_of(400)) => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 };
+    ((1000..10000).contains(&d[0]) && (1..13).contains(&d[1]) && (1..=long).contains(&d[2])).then_some(d)
 }
 
-/// A date, a time of the day or both: `2027-01-31`, `14:30`, `2:30 pm`, `2027-01-31T14:30`.
-pub fn moment(s: &str) -> Option<(Option<[u32; 3]>, Option<(u32, u32)>)> {
+/// Hours, minutes, and seconds if any are given.
+pub type Clock = (u32, u32, Option<u32>);
+
+/// A date, a time of the day or both: `2027-01-31`, `14:30`, `14:30:45`, `2:30 pm`, `2027-01-31T14:30`.
+pub fn moment(s: &str) -> Option<(Option<[u32; 3]>, Option<Clock>)> {
     let s = s.trim().to_lowercase();
     if let Some(d) = date(&s) {
         return Some((Some(d), None));
@@ -376,8 +380,9 @@ pub fn moment(s: &str) -> Option<(Option<[u32; 3]>, Option<(u32, u32)>)> {
     let (bare, late) = match (clock.strip_suffix("am"), clock.strip_suffix("pm")) { (Some(c), _) => (c, Some(false)), (_, Some(c)) => (c, Some(true)), _ => (clock, None) };
     let mut p = bare.trim().split(':').map(str::parse::<u32>);
     let (h, m) = (p.next()?.ok()?, match p.next() { Some(m) => m.ok()?, None if late.is_some() => 0, None => return None });
+    let sec = p.next().transpose().ok()?;
     let h = match late { Some(l) if (1..13).contains(&h) => h % 12 + if l { 12 } else { 0 }, Some(_) => return None, None => h };
-    (h < 24 && m < 60).then_some((day, Some((h, m))))
+    (h < 24 && m < 60 && sec.is_none_or(|s| s < 60) && p.next().is_none()).then_some((day, Some((h, m, sec))))
 }
 
 /// A file or folder that is there, from its path.
@@ -406,12 +411,14 @@ mod tests {
     fn dates_and_times_as_they_are_given() {
         let m = super::moment;
         assert_eq!(m("2027-01-31"), Some((Some([2027, 1, 31]), None)));
-        assert_eq!(m("14:30"), Some((None, Some((14, 30)))));
-        assert_eq!(m("2:30 PM"), Some((None, Some((14, 30)))));
-        assert_eq!(m("12 am"), Some((None, Some((0, 0)))));
-        assert_eq!(m("2027-01-31T09:05"), Some((Some([2027, 1, 31]), Some((9, 5)))));
-        assert_eq!(m("2027-01-31 9:05pm"), Some((Some([2027, 1, 31]), Some((21, 5)))));
-        for no in ["31.1.2027", "4", "25:00", "13 pm", "at noon", ""] {
+        assert_eq!(m("14:30"), Some((None, Some((14, 30, None)))));
+        assert_eq!(m("2:30 PM"), Some((None, Some((14, 30, None)))));
+        assert_eq!(m("12 am"), Some((None, Some((0, 0, None)))));
+        assert_eq!(m("2027-01-31T09:05"), Some((Some([2027, 1, 31]), Some((9, 5, None)))));
+        assert_eq!(m("2027-01-31 9:05pm"), Some((Some([2027, 1, 31]), Some((21, 5, None)))));
+        assert_eq!(m("14:30:45"), Some((None, Some((14, 30, Some(45))))));
+        assert_eq!(m("2028-02-29"), Some((Some([2028, 2, 29]), None)));
+        for no in ["31.1.2027", "4", "25:00", "13 pm", "at noon", "", "14:30:99", "14:30:45:1", "14:30:x", "2027-02-29", "2027-04-31"] {
             assert_eq!(m(no), None, "{no}");
         }
     }

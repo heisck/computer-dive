@@ -40,13 +40,17 @@ for i in range(12): t.setItem(i, 0, QTableWidgetItem(f"Row {'ABCDEFGHIJKL'[i]}")
 t.cellClicked.connect(lambda r, _: w.setWindowTitle(f"Rows {t.item(r, 0).text()}"))
 def ask():
     d = QDialog(w); d.setWindowTitle("Details"); f = QFormLayout(d); f.addRow("Name", QLineEdit()); c = QComboBox(); c.addItems(["Family", "Friends", "Neighbours", "Work"]); f.addRow("Group", c)
-    c.currentTextChanged.connect(lambda x: d.setWindowTitle(f"Details {x}")); d.open()
+    e = QComboBox(); e.addItems(["Any", "Large (old)", "Large", "Übergröße"]); f.addRow("Size", e)
+    for x in (c, e): x.currentTextChanged.connect(lambda x: d.setWindowTitle(f"Details {x}."))
+    d.open()
 b = w.addToolBar("Actions"); b.addAction("Details").triggered.connect(ask); w.show(); a.exec()"""
     p = subprocess.Popen(["/usr/bin/python3", "-c", APP]); time.sleep(3)
     check("a row where it is, not the one above it", "click('Row E')", "Rows Row E")
     check("a drop-down in a dialog that has just come, by the words beside it", "click('Details'); type('Group', 'Neighbours')", "Details Neighbours")
     check("and once more", "type('Group', 'Friends')", "Details Friends")
     check("what it hasn't got", "type('Group', 'Nobody')", 'has no "Nobody"', "Family | Friends", "Details Friends")
+    check("the very name, not the one before it that begins with it", "type('Size', 'Large')", "Details Large.")
+    check("one with a letter that the keyboard hasn't got", "type('Size', 'Übergröße')", "Details Übergröße.")
 else:
     page = (pathlib.Path(__file__).parent / "pages" / "rounds.html").as_uri(); p = other(which if which == "firefox" else "chrome-read", page); time.sleep(4)
     c.ask({"t": "go", "code": "wait('Rounds')"})
@@ -85,4 +89,36 @@ else:
     check("what a page only fetches on the way down", "click('Copper kettle')", "took Copper kettle", most=7000)
     check("back up", "scroll('top'); wait(300)")
     check("but not while there is a sign that says to wait", "click('Work'); click('Finished')", "finished")
+    # The second page: what is easily chosen, pressed or written wrong.
+    c.ask({"t": "go", "code": "click('Other page'); wait('Working time')"})
+    check("one of a list that looks for what is typed", "type('Owner', 'Priya')", "owner=Priya Nair")
+    check("its offer to make one is not one of them", "type('Owner', 'Kofi')", "nothing was chosen", 'Create "Kofi"', "owner=Priya Nair"); c.ask({"t": "go", "code": "key('escape')"})
+    check("two that differ only in brackets", "type('Region', 'Korea')", "could be any of", "Korea (North) | Korea (South)", "owner=Priya Nair")
+    check("the very name, not the one before it that begins with it", "type('Fit', 'Slim')", "fit=Slim", 'chose "Slim"')
+    check("one with a letter that the keyboard hasn't got", "type('Nation', 'Österreich')", "nation=Österreich", most=4500)
+    check("one of several that can be chosen, once", "type('Tags', 'Blue'); wait(300)", "tags=Blue.")
+    check("two fields for numbers are not a time", "type('Hours', '5')", "hours=5")
+    check("the seconds of a time", "type('Lap', '14:35:20')", "lap=14:35:20")
+    check("and are told", "log(see('Lap').map(x => x.value).join())", "14:35:20")
+    check("seconds where there are none", "type('Alarm', '14:35:20')", "can't take", "lap=14:35:20")
+    check("a time with more behind it", "type('Lap', '14:35:20:7')", "can't take", "lap=14:35:20")
+    check("morning after afternoon", "type('Alarm', '14:35'); type('Alarm', '9:05')", "alarm=09:05")
+    check("a day that doesn't exist", "type('Due', '2027-02-31')", "can't take", "alarm=09:05")
+    check("a field that never says what is in it is waited for once", "click('Drawn field'); type('', 'a'); wait(300); type('', 'b')", "drawn b")
+    ms = int(next((l for l in c.ask({"t": "go", "code": "let t = Date.now(); type('', 'c'); log(Date.now() - t)"})[0]["r"].splitlines() if l.strip().isdigit()), 9999)); fails += ms > 390; print("ok  " if ms <= 390 else "FAIL", f"{ms:5} ms and then no more", flush=True)
+    check("a control that is gone is told of at once", "const b = see('Fleeting')[0]; click('Remove it'); wait(200); let t = Date.now(); try { click(b) } catch (e) { log(Date.now() - t < 1300 ? 'soon' : 'late', String(e)) }", "soon", "no longer there")
+    check("what lies under something that can't be got away is not pressed", "click('Lay the glass'); click('Under glass', {right: true})", "is covered by", "Sheet of glass")
+    # The user goes to another window while something is waited for, and there is a button of that name in it.
+    sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "ui/tests")); from desktop import Desktop; import threading
+    THEIRS = """
+import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk
+def run(app):
+    w = Gtk.ApplicationWindow(application=app, title="Theirs", default_width=500, default_height=300); b = Gtk.Button(label="Hand it in"); b.connect("clicked", lambda _: w.set_title("Theirs: handed in")); w.set_child(b); w.present()
+a = Gtk.Application(application_id="org.example.Theirs"); a.connect("activate", run); a.run()"""
+    q = subprocess.Popen(["/usr/bin/python3", "-c", THEIRS]); d = Desktop(); d.pump(.5); end = time.time() + 15
+    while not (t := next((w for w in windows() if w["title"] == "Theirs" and w["focused"]), None)) and time.time() < end: time.sleep(.1)
+    c.ask({"t": "go", "code": "open('Choices'); wait(500)"})
+    def away(): time.sleep(.7); d.key(0xffe1); subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.FocusWindow", str(t["id"])], capture_output=True)
+    threading.Thread(target=away).start(); check("nothing is pressed in a window that the user goes to meanwhile", "click('Hand it in')", "FAILED")
+    time.sleep(.5); ok = any(w["title"] == "Theirs" for w in windows()); fails += not ok; print("ok  " if ok else "FAIL", "      and their button is as it was", flush=True); q.terminate()
 p.terminate(); c.close(); print("all well" if not fails else f"{fails} failed"); sys.exit(bool(fails))

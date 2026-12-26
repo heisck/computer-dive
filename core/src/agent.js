@@ -289,7 +289,7 @@
     cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
     const best = cands[0];
     // Two that score alike under different names: pressing either could be wrong.
-    if (best.s >= 45 && best.s < 90) {
+    if (best.s >= 45 && best.s < 100) {
       const near = cands.filter((c) => c.s > best.s - 3 && c.said && (c === best || !c.el.contains(best.el) && !best.el.contains(c.el) && !(c.el.href && c.el.href === best.el.href)));
       const { ties } = __match.best(45, near.map((c) => [c.s, c.said, c]));
       if (ties) return { ties };
@@ -302,14 +302,14 @@
   const origin = () => [screenX + (outerWidth - innerWidth) / 2, screenY + (outerHeight - innerHeight) - (outerWidth - innerWidth) / 2];
   // `still` = only looking, so the page must not move.
   const describe = (f, still = false) => {
-    const el = f.el; let b = topBox(el); const seen = onScreen(b);
+    const el = f.el; let b = topBox(el), went = false; const seen = onScreen(b);
     // The middle is where the click lands, so that is what has to be in view.
     const mid = [b[0] + b[2] / 2, b[1] + b[3] / 2], [l, t, r, d] = shown();
-    if (!still && (!seen || mid[0] < l || mid[0] >= r || mid[1] < t + 4 || mid[1] > d - 4)) { el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }); b = topBox(el); }
+    if (!still && (!seen || mid[0] < l || mid[0] >= r || mid[1] < t + 4 || mid[1] > d - 4)) { el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }); const to = topBox(el); went = Math.hypot(to[0] - b[0], to[1] - b[1]) > 1; b = to; }
     let x = b[0] + b[2] / 2, y = b[1] + b[3] / 2;
     if (el.localName === "a" && b[3] > 0) { const r = [...el.getClientRects()].find((q) => q.width > 2 && q.height > 2); if (r && el.getClientRects().length > 1) { x += r.x + r.width / 2 - (el.getBoundingClientRect().x + el.getBoundingClientRect().width / 2); y += r.y + r.height / 2 - (el.getBoundingClientRect().y + el.getBoundingClientRect().height / 2); } }
     const o = origin(), covered = !hittable(el, b);
-    return { id: idOf(el), x, y, box: b.map(Math.round), ox: o[0], oy: o[1], role: role(el), name: name(el), href: el.href || el.closest?.("a")?.href || "", s: Math.round(f.s), n: f.n, same: f.same, seen, covered, under: covered ? cover(b) : undefined, disabled: !!(el.disabled || el.ariaDisabled === "true"), pwd: isPwd(el), form: !!el.closest?.("form"), submit: el.type === "submit", ticked: ["checkbox", "switch"].includes(role(el)) ? !!(el.checked ?? el.ariaChecked === "true") : undefined, options: el.localName === "select" ? [...el.options].map((o) => o.text.trim()) : undefined };
+    return { id: idOf(el), x, y, box: b.map(Math.round), ox: o[0], oy: o[1], role: role(el), name: name(el), href: el.href || el.closest?.("a")?.href || "", s: Math.round(f.s), n: f.n, same: f.same, seen, went, covered, under: covered ? cover(b) : undefined, disabled: !!(el.disabled || el.ariaDisabled === "true"), pwd: isPwd(el), form: !!el.closest?.("form"), submit: el.type === "submit", ticked: ["checkbox", "switch"].includes(role(el)) ? !!(el.checked ?? el.ariaChecked === "true") : undefined, options: el.localName === "select" ? [...el.options].map((o) => o.text.trim()) : undefined };
   };
   // What lies on top, in words the user would know it by.
   const cover = (b) => {

@@ -371,6 +371,15 @@ pub async fn window(d: &Desk, op: &str, on: &str, front: u64, also: &[(u32, Stri
         }
         Some(hit.ok_or_else(|| anyhow!("no window like \"{on}\"; open: {}", all.iter().map(label).collect::<Vec<_>>().join(" | ")))?)
     };
+    // One that is made but not drawn yet gets its place only then: what it was told before that is lost, and its first place would pass for the new one.
+    let mut w = w.cloned();
+    let end = Instant::now() + Duration::from_secs(3);
+    while w.as_ref().is_some_and(|w| w["coming"] == true) && op != "close" && Instant::now() < end {
+        d.news(Duration::from_millis(20)).await;
+        let now = d.windows().await.unwrap_or_default();
+        w = now.into_iter().find(|n| w.as_ref().is_some_and(|w| w["id"] == n["id"])).or(w);
+    }
+    let w = w.as_ref();
     let id = w.and_then(|w| w["id"].as_u64()).unwrap_or(0);
     if !d.window_action(id, op).await? {
         // Without our extension GNOME's shortcuts still cover the common ones, for the window in use.

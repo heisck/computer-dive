@@ -1579,9 +1579,11 @@ impl App {
         let end = Instant::now() + Duration::from_millis(400);
         while !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
             // Right after a window was brought up the one it covers may still have been told of as the upper one: then it was clicked, not that.
+            // Only the one the work is in, or a new one: any other that lies there may be the user's, who has just gone to it.
             if let Some(at) = at
                 && let Some(w) = front(&self.windows().await).and_then(|w| w["id"].as_u64())
                 && w == self.window_at(at).await
+                && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.id == w || !b.all.contains(&w))
             {
                 self.went.store(w, Ordering::SeqCst);
                 return true;
@@ -2633,6 +2635,10 @@ impl App {
                 Some(n) => return Ok(n),
                 None => covered = None,
             }
+            // What a page makes anew is there again at once.
+            if gone && began.elapsed() > Duration::from_millis(300) {
+                bail!("{on} is no longer there; look again");
+            }
             // Elsewhere on the page, perhaps.
             if covered.is_none() && !gone && !held && a.paged() && tried.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
                 let there = a.reach(on).await;
@@ -2647,11 +2653,11 @@ impl App {
             }
             let still = view.iter().any(|v| v.lives() && !v.now().bare && !v.now().waits && v.now().any.max(v.now().faint).elapsed() > Duration::from_millis(1500));
             if Instant::now() > end || began.elapsed() > GIVEN_UP && still && !a.loading() {
-                if gone {
-                    bail!("{on} is no longer there; look again");
-                }
-                if still && !std::mem::replace(&mut hunted, true) && covered.is_none() && a.longer() && Self::hunt(a, on).await {
-                    continue;
+                if still && !std::mem::replace(&mut hunted, true) && covered.is_none() && a.longer() {
+                    self.known_front().await?;
+                    if Self::hunt(a, on).await {
+                        continue;
+                    }
                 }
                 let t = seen.map(|w| w.app).unwrap_or_else(|_| "the window".into());
                 // So that the next try is right.
@@ -2785,6 +2791,8 @@ impl App {
         {
             n = self.desk_node(on, 0).await?;
         }
+        // The user may have gone to another window while it was waited for.
+        self.known_front().await?;
         self.press_node(&n, button, count).await
     }
 
@@ -2794,38 +2802,46 @@ impl App {
         }
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
-        tokio::join!(self.arrive(), a.first_ask(n));
+        let (_, mine) = tokio::join!(self.arrive(), a.first_ask(n));
+        // A button's own action comes a moment later than the mouse would, and what is pressed after it must not come before it.
+        let last = self.lit.lock().unwrap().clone();
+        if let Some(l) = last.as_ref().filter(|l| l.2 && (l.1.at == n.at || !follows(&l.1, n))) {
+            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
+        }
         // What was done before may have moved it while the cursor was on its way.
-        let moved = if a.shifted(n).await { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let shifted = a.shifted(n).await;
+        let moved = if shifted { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let lost = shifted && moved.is_none();
         let n = moved.as_ref().unwrap_or(n);
-        let freed = if a.beneath(n).await { a.centre(n).await } else { None };
+        let mut over = if lost { None } else { a.beneath(n, &mine).await };
+        let freed = if over.is_some() { a.centre(n).await } else { None };
         let n = freed.as_ref().unwrap_or(n);
         if let Some(b) = freed.as_ref().and_then(|n| n.area) {
             self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
-            tokio::join!(self.arrive(), a.first_ask(n));
-            // Something stays over it wherever it is: its own action can't meet that.
-            if button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && a.beneath(n).await && a.press(n).await? {
+            let (_, mine) = tokio::join!(self.arrive(), a.first_ask(n));
+            over = a.beneath(n, &mine).await;
+        }
+        // Something stays over it wherever it is: only its own action can't meet that. Plain words are pressed for what lies there.
+        if let Some(by) = over.filter(|_| !matches!(n.role, "text" | "heading")) {
+            if button == "left" && count == 1 && a.press(n).await? {
                 self.desk.as_ref().inspect(|d| d.acted());
                 return Ok(format!("pressed {} \"{}\"", n.role, n.name));
             }
+            bail!("\"{}\" is covered by {}, so it was not clicked: see to that first", n.name, if by.is_empty() { "something else on the page".into() } else { format!("\"{by}\"") });
         }
         // Nor does the row of a table do by itself what a click on it does.
         let one = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
-        // Nor can it where the button before may yet move the others, and a click would come before what that one does by its own.
-        let last = self.lit.lock().unwrap().clone();
-        // A page gets the real mouse, which it can tell from the other, but for the next one of a list: there the neighbour would be hit.
+        // Nor can it where the button before may yet move the others.
+        // A page gets the real mouse, which it can tell from the other, but for the next of several of a name: there the neighbour would be hit.
         let page = n.web && n.behind.is_none() && self.desk.is_some();
-        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n));
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n) && (!page || l.1.name == n.name));
         let own = one && (!page || next);
-        if let Some(l) = last.filter(|l| l.1.at == n.at && l.2) {
-            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
-        }
-        let met = own && !next && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        let met = own && !next && !lost && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         // Counted from when it was done: on a busy computer that alone took over half a second.
         let lit = |itself| *self.lit.lock().unwrap() = Some((Instant::now(), n.clone(), itself));
         if own && !met && a.press(n).await? {
-            lit(true);
+            lit(!page);
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2840,6 +2856,9 @@ impl App {
             }
             bail!("\"{}\" can't be pressed without the Computer Dive shell extension", n.name)
         };
+        if lost {
+            bail!("\"{}\" has moved out of sight since it was looked at, so it was not clicked; look again", n.name);
+        }
         let _h = self.hands.lock().await;
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.clear_way(&[(x, y)]).await;
@@ -2855,6 +2874,7 @@ impl App {
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.cursor(x, y, "click");
         self.arrive().await;
+        self.known_front().await?;
         let _h = self.hands.lock().await;
         self.clear_way(&[(x, y)]).await;
         self.desk.as_ref().unwrap().click(x, y, "left", 1).await
@@ -2885,7 +2905,7 @@ impl App {
                     let seen = self.read_front(a).await.look.is_some();
                     // The field that was clicked, not the one that had the keyboard until then and is still said to.
                     if let Some(n) = a.focused_field()
-                        && (Instant::now() > end || place.is_none_or(|(x, y)| n.holds(x, y) || !a.fields().iter().any(|f| f.holds(x, y))))
+                        && (Instant::now() > end || a.keyed(&n).await && place.is_none_or(|(x, y)| n.holds(x, y) || !a.fields().iter().any(|f| f.holds(x, y))))
                     {
                         break Some(n);
                     }
@@ -2940,7 +2960,9 @@ impl App {
             let mut unseen = "";
             if let Some(n) = &n {
                 if ["slider", "spinner"].contains(&n.role) && let Ok(v) = text.trim().trim_end_matches('%').parse::<f64>() {
-                    if !a.set_number(n, v).await {
+                    // Firefox takes a number so without telling the page, so in a page it is typed.
+                    let typed = n.web && n.role == "spinner" && n.has(a11y::EDITABLE);
+                    if typed || !a.set_number(n, v).await {
                         // Browsers let only the keyboard in. Without it, all of what has it would be replaced.
                         if !a.focus(n).await && !n.has(a11y::FOCUSED) {
                             bail!("\"{field}\" would not take the keyboard, so nothing was typed");
@@ -2962,23 +2984,35 @@ impl App {
                 let whole = if n.parts.is_empty() { a.whole_of(n) } else { Some(n.clone()) };
                 if let Some(w) = whole {
                     let has = |p| w.parts.iter().any(|x| x.1 == p);
-                    let Some((day, clock)) = matching::moment(text).filter(|m| m.0.is_some() == has(Part::Day) && m.1.is_some() == has(Part::Hour)) else {
+                    let Some((day, clock)) = matching::moment(text).filter(|m| m.0.is_some() == has(Part::Day) && m.1.is_some() == has(Part::Hour) && (has(Part::Second) || m.1.and_then(|c| c.2).unwrap_or(0) == 0)) else {
                         bail!("\"{}\" is a {} field and can't take \"{text}\"; give all of it like {}", w.name, w.role, match w.role { "date" => "2027-01-31", "time" => "14:30", _ => "2027-01-31T14:30" });
                     };
-                    let ([y, m, d_], (h, min)) = (day.unwrap_or_default(), clock.unwrap_or_default());
+                    let ([y, m, d_], (h, min, sec)) = (day.unwrap_or_default(), clock.unwrap_or_default());
                     for (i, (at, part)) in w.parts.iter().enumerate() {
-                        let v = match part { Part::Year => y, Part::Month => m, Part::Day => d_, Part::Minute => min, Part::Second => 0, Part::Half => 1 + (h >= 12) as u32, Part::Hour if has(Part::Half) => (h + 11) % 12 + 1, Part::Hour => h };
-                        let keys = match part { Part::Half => ["a", "p"][v as usize - 1].into(), Part::Year => format!("{v:04}"), _ => format!("{v:02}") };
+                        let v = match part { Part::Year => y, Part::Month => m, Part::Day => d_, Part::Minute => min, Part::Second => sec.unwrap_or(0), Part::Half => 1 + (h >= 12) as u32, Part::Hour if has(Part::Half) => (h + 11) % 12 + 1, Part::Hour => h };
+                        let keys = match part { Part::Year => format!("{v:04}"), _ => format!("{v:02}") };
                         // On a busy computer the first key can come before the keyboard is there: then once more.
                         for again in [false, true] {
                             // From one part to the next the keyboard mostly goes by itself, but not after every number.
                             if (i == 0 || again || !a.gets(at, a11y::FOCUSED).await) && !a.focus_part(at).await && !a.gets(at, a11y::FOCUSED).await {
                                 bail!("\"{}\" would not take the keyboard, so nothing {}was typed", w.name, if i > 0 { "more " } else { "" });
                             }
-                            for c in keys.chars() {
-                                self.write(d, &c.to_string(), false, None).await?;
+                            if *part == Part::Half {
+                                // Its letters are others in every language; up goes from one to the other.
+                                for _ in 0..2 {
+                                    if a.part_is(at, *part, v, 0).await {
+                                        break;
+                                    }
+                                    self.known_front().await?;
+                                    d.key("Up").await?;
+                                    a.part_is(at, *part, v, 300).await;
+                                }
+                            } else {
+                                for c in keys.chars() {
+                                    self.write(d, &c.to_string(), false, None).await?;
+                                }
                             }
-                            if a.part_is(at, *part, v).await {
+                            if a.part_is(at, *part, v, 900).await {
                                 break;
                             }
                             if again {
@@ -3015,7 +3049,8 @@ impl App {
                         unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
                         // A page under load takes the last letters later than the next click, which would leave them out. One that writes it in its own way is only waited for until it is done with that.
                         let (end, mut last) = (Instant::now() + Duration::from_millis(1000), (String::new(), Instant::now()));
-                        while n.role == "textbox" && let Some(now) = a.contents(n).await {
+                        let mute = a.mute.lock().unwrap().contains(&n.at);
+                        while n.role == "textbox" && let Some(now) = a.contents(n).await.filter(|now| !mute || !now.is_empty()) {
                             if now != last.0 {
                                 last = (now, Instant::now());
                             }
@@ -3024,6 +3059,12 @@ impl App {
                                 break;
                             }
                             tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        // One that says nothing of what is in it isn't waited for the next time.
+                        if !text.is_empty() && last.0.is_empty() {
+                            a.mute.lock().unwrap().insert(n.at.clone());
+                        } else {
+                            a.mute.lock().unwrap().remove(&n.at);
                         }
                     }
                 }
@@ -3114,7 +3155,7 @@ impl App {
 
     /// Chooses `text` in a drop-down, whatever it is made of: by its letters where that is enough, else by opening it. None if `n` is something to write in.
     async fn choose(&self, a: &a11y::Desktop, n: &a11y::Node, text: &str, wait: u64, again: bool) -> Result<Option<String>> {
-        let (list, d, mut told) = (n.role == "combobox", self.desk.as_ref().unwrap(), true);
+        let (list, d, mut told, mut known) = (n.role == "combobox", self.desk.as_ref().unwrap(), true, vec![]);
         if !(list && !n.has(a11y::EDITABLE) || n.opens()) {
             return Ok(None);
         }
@@ -3139,13 +3180,16 @@ impl App {
             if shut && (now == text || n.value == text) {
                 return chose(text);
             }
+            known = all.clone();
             told = !letters || !n.web || shut && !all.is_empty();
             let best = which(&all)?;
             if !all.is_empty() && best.is_none() {
                 let near = matching::nearest(text, all.iter().map(String::as_str));
                 bail!("\"{}\" has no \"{text}\"; it has {}", n.name, near.join(" | "));
             }
-            if letters && shut && let Some(best) = best && (a.focus(n).await || n.has(a11y::FOCUSED)) {
+            // Not where another begins with the same letters, or the keyboard lacks one of them.
+            let begin = |best: &String| all.iter().filter(|o| matching::norm(o).starts_with(&matching::norm(best))).count();
+            if letters && shut && let Some(best) = best.filter(|b| Desk::by_keys(b) && begin(b) == 1) && (a.focus(n).await || n.has(a11y::FOCUSED)) {
                 // Letters that come within a second of others count as one word with them: then once more, by itself.
                 for last in [false, true] {
                     let h = self.hands.lock().await;
@@ -3174,16 +3218,19 @@ impl App {
         let before = a.there(open);
         let qt = list && !n.web && a.by_letters(n);
         if !open && !qt {
+            self.known_front().await?;
             self.press_node(n, "left", 1).await?;
         }
         let (mut began, mut wrote, mut shown, mut turned, mut tried) = (Instant::now(), None, (vec![], None), 0, None::<Instant>);
         // What only has the words in it is taken once all has been seen: the very name may be further down.
-        let (mut want, mut partly) = (text.to_string(), vec![]);
+        let (mut want, mut partly, mut listed) = (text.to_string(), vec![], vec![]);
         let o = loop {
             self.looked().await;
             let fit = a.choice(&want, &before, n);
-            let sure = |fit: Vec<(f32, a11y::Node)>| fit.into_iter().next().filter(|f| f.0 >= matching::SURE).map(|f| f.1);
-            partly.extend(fit.iter().filter(|f| f.0 < matching::SURE).map(|f| f.1.name.clone()));
+            let sure = |fit: Vec<(f32, a11y::Node)>| fit.into_iter().next().filter(|f| f.0 >= 100.0).map(|f| f.1);
+            // What only comes once something was looked for may be an offer to make it, or say that there is none.
+            let real = |name: &str| wrote.is_none() || listed.contains(&clip(name, 40)) || matching::norm(name).starts_with(&matching::norm(text));
+            partly.extend(fit.iter().filter(|f| f.0 < 100.0 && real(&f.1.name)).map(|f| f.1.name.clone()));
             if let Some(o) = sure(fit) {
                 if let Some(q) = gate::press(&o.name)
                     && self.weigh(q, "in the app you are using").await?
@@ -3196,60 +3243,75 @@ impl App {
                 // It may have closed meanwhile, or the user gone to another window: then what stands there now is something else.
                 self.known_front().await?;
                 if let Some(o) = sure(a.choice(&want, &before, n)) {
-                    // GTK's entries say that they can be pressed by themselves, and nothing comes of it.
-                    self.tap(o.area.unwrap_or_default()).await?;
+                    // GTK's entries say that they can be pressed by themselves, and nothing comes of it. They lose a click where the pointer wasn't yet.
+                    let at = o.area.unwrap_or_default();
+                    if !n.web {
+                        let _h = self.hands.lock().await;
+                        d.hover(at[0] + at[2] / 2.0, at[1] + at[3] / 2.0).await?;
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
+                    self.tap(at).await?;
                     break o.name;
                 }
             }
-            // Firefox only says what a list has once it is open, and it takes the letters then.
-            let all = if told || wrote.is_some() { vec![] } else { a.unfolded(&before).await };
-            if !all.is_empty() {
-                self.known_front().await?;
+            // Firefox only says what a list has once it is open, Qt shows it in a window of its own, and Chrome doesn't tell of entries that stand outside
+            // the page: the keyboard goes to the entry there.
+            let is_open = a.same(n).is_some_and(|n| n.has(a11y::EXPANDED));
+            let apart = qt && is_open;
+            let far = n.web && is_open && began.elapsed() > Duration::from_millis(300);
+            let all = if apart { a.choices(n).await.1 } else if far && !known.is_empty() { known.clone() } else if told { vec![] } else { a.unfolded(&before).await };
+            if apart || !all.is_empty() {
                 let best = which(&all);
                 let Ok(Some(best)) = best else {
+                    self.known_front().await?;
                     d.key("Escape").await?;
                     best?;
                     bail!("\"{}\" has no \"{text}\"; it has {}", n.name, matching::nearest(text, all.iter().map(String::as_str)).join(" | "));
                 };
-                let h = self.hands.lock().await;
-                self.write(d, &best, false, None).await?;
-                drop(h);
-                wrote = Some(String::new());
-                let end = Instant::now() + Duration::from_millis(500);
-                while !a.at_entry(&best) && Instant::now() < end {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                    self.looked().await;
-                }
-                if a.at_entry(&best) {
-                    let _h = self.hands.lock().await;
-                    self.known_front().await?;
-                    d.key("Enter").await?;
-                    break best;
-                }
-                began = Instant::now();
-            }
-            // Qt shows its entries in a window of their own, which takes the letters too.
-            if qt {
-                if a.same(n).is_some_and(|n| n.has(a11y::EXPANDED)) {
-                    let best = which(&a.choices(n).await.1)?;
-                    let _h = self.hands.lock().await;
-                    if let Some(best) = &best {
-                        self.write(d, best, false, None).await?;
+                let mut there = false;
+                // By its letters, or step by step where the keyboard lacks them or another begins with the same.
+                for steps in [false, true].into_iter().skip(!Desk::by_keys(&best) as usize) {
+                    let h = self.hands.lock().await;
+                    if steps {
+                        self.known_front().await?;
+                        d.key("Home").await?;
+                        for _ in 0..all.iter().position(|o| *o == best).unwrap_or(0) {
+                            d.key("Down").await?;
+                        }
+                    } else {
+                        self.write(d, &best, false, None).await?;
                     }
-                    self.known_front().await?;
-                    d.key(if best.is_some() { "Enter" } else { "Escape" }).await?;
-                    let Some(best) = best else { bail!("\"{}\" has no \"{text}\"", n.name) };
-                    break best;
+                    drop(h);
+                    let end = Instant::now() + Duration::from_millis(if steps { 1500 } else { 500 });
+                    while !there && Instant::now() < end {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        self.looked().await;
+                        there = a.at_entry(&best) || a.at_option(n, &best).await;
+                    }
+                    if there {
+                        break;
+                    }
                 }
-                // In a window that has just come the first click may go by it.
-                let area = a.same(n).and_then(|n| n.area);
-                if let (true, Some(b)) = (tried.is_none_or(|t| t.elapsed() > Duration::from_millis(600)), area) {
-                    tried = Some(Instant::now());
-                    self.tap(b).await?;
+                let _h = self.hands.lock().await;
+                self.known_front().await?;
+                d.key(if there { "Enter" } else { "Escape" }).await?;
+                if !there {
+                    bail!("\"{}\" was opened but would not go to \"{best}\", so nothing was chosen", n.name);
                 }
+                known = all;
+                break best;
+            }
+            // In a window that has just come the first click may go by it.
+            if qt
+                && tried.is_none_or(|t| t.elapsed() > Duration::from_millis(600))
+                && let Some(b) = a.same(n).and_then(|n| n.area)
+            {
+                tried = Some(Instant::now());
+                self.tap(b).await?;
             }
             // Some have a field to look in once they are open.
             if wrote.is_none() && began.elapsed() > Duration::from_millis(300) && let Some(f) = a.focused_field().filter(|f| !before.contains(&f.at)) {
+                listed = a.fresh(&before);
                 let _h = self.hands.lock().await;
                 self.write(d, text, false, Some(&f)).await?;
                 (began, wrote) = (Instant::now(), Some(f.name));
@@ -3263,22 +3325,23 @@ impl App {
                 }
                 partly.clear();
             }
-            if long && turned < 40 && began.elapsed() > Duration::from_millis(300) {
+            // A busy app shows the next ones late: that it stays the same counts only after a while.
+            if long && turned < 40 && began.elapsed() > Duration::from_millis(if turned == 0 { 300 } else if now == shown { 600 } else { 150 }) {
                 if now == shown {
                     turned = if turned < 20 { 20 } else { 40 };
                 }
                 let _h = self.hands.lock().await;
                 self.known_front().await?;
                 d.key(if turned == 20 { "Home" } else { "Page_Down" }).await?;
-                (turned, shown, began) = (turned + 1, now, Instant::now() - Duration::from_millis(150));
+                (turned, shown, began) = (turned + 1, now, Instant::now());
             }
             if began.elapsed() > Duration::from_millis(wait.min(2000)) {
                 // What it opened is a place to write in, and nothing to choose from.
-                if let (Some(f), false) = (&wrote, list) {
-                    return Ok(Some(format!("opened \"{}\" and typed into \"{f}\" there", n.name)));
-                }
                 let mut has: Vec<String> = a.fresh(&before);
                 has.truncate(12);
+                if let (Some(f), false) = (&wrote, list) {
+                    return Ok(Some(format!("opened \"{}\" and typed into \"{f}\" there, but nothing was chosen{}", n.name, if has.is_empty() { String::new() } else { format!("; it has {}", has.join(" | ")) })));
+                }
                 if !open && (!has.is_empty() || a.same(n).is_some_and(|n| n.has(a11y::EXPANDED))) {
                     let _h = self.hands.lock().await;
                     self.known_front().await?;
@@ -3292,17 +3355,24 @@ impl App {
             let end = Instant::now() + Duration::from_millis(if again { 500 } else { 800 });
             loop {
                 self.looked().await;
-                let now = a.same(n);
-                // Some say something shorter than what was chosen; that it is another than before is enough.
-                if now.as_ref().is_none_or(|n| n.value.is_empty() || n.value != had || matching::norm(&n.value) == matching::norm(&o)) {
+                let Some(now) = a.same(n) else { break };
+                let is = matching::norm(&now.value);
+                let other = is != matching::norm(&o) && known.iter().any(|k| matching::norm(k) == is);
+                // Some say something shorter than what was chosen; that it is another than before is enough, but not where that is another of its entries.
+                if now.value.is_empty() || is == matching::norm(&o) || now.value != had && !other {
                     break;
                 }
-                // It went by while the list was still opening: nothing is changed, so it can be done once more.
-                if let Some(n) = now.as_ref().filter(|now| again && now.value == had && Instant::now() > end) {
-                    return Box::pin(self.choose(a, n, text, wait, false)).await;
-                }
                 if Instant::now() > end {
-                    bail!("\"{o}\" was chosen, but \"{}\" is still at \"{}\"", n.name, now.unwrap().value);
+                    // Where several can be chosen it may say the same as before, and a second time would take it back.
+                    let taken = if known.is_empty() { a.taken(&o, &before) } else { Some(a.choices(n).await.0 == o) };
+                    if taken == Some(true) {
+                        break;
+                    }
+                    // It went by while the list was still opening: nothing is changed, so it can be done once more.
+                    if again && now.value == had && (taken == Some(false) || taken.is_none() && !n.web) {
+                        return Box::pin(self.choose(a, &now, text, wait, false)).await;
+                    }
+                    bail!("\"{o}\" was chosen, but \"{}\" is at \"{}\"", now.name, now.value);
                 }
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
@@ -3497,6 +3567,9 @@ impl App {
         }
         if !desk {
             let v = self.web_target(on, wait).await?;
+            if v["went"] == true {
+                bail!("\"{}\" had to be brought into view, so a place on the page is another one now and nothing was dragged; look again and give it anew", s(&v, "name"));
+            }
             return Ok((Self::screen(&v), format!("\"{}\"", s(&v, "name"))));
         }
         let n = self.desk_node(on, wait).await?;
@@ -3523,7 +3596,13 @@ impl App {
         let desk = self.here().await == Place::Desk;
         if desk || self.point(from).or(self.point(to)).is_some() {
             let d = self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?;
+            let before = self.a11y.as_ref().map(|a| a.scrolls());
             let ((p, a), (q, b)) = (self.drag_end(from, desk, wait).await?, self.drag_end(to, desk, wait).await?);
+            if let Some(place) = [from, to].into_iter().find(|e| self.point(e).is_some())
+                && self.a11y.as_ref().map(|a| a.scrolls()) != before
+            {
+                bail!("the other end had to be brought into view, so {place} is another place now and nothing was dragged; look again and give it anew");
+            }
             self.drag_by(&d, p, q).await?;
             return Ok(format!("dragged {a} to {b}"));
         }

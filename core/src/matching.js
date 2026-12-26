@@ -50,8 +50,8 @@
     all = all.filter((x) => x[0] >= least).sort((a, b) => b[0] - a[0]);
     if (!all.length) return {};
     const top = all[0][0], first = norm(all[0][1]), names = [];
-    if (top < 90) for (const x of all) {
-      if (x[0] <= top - 3) break;
+    if (top < 100) for (const x of all) {
+      if (top < 90 ? x[0] <= top - 3 : x[0] < top) break;
       if (!names.some((n) => norm(n) === norm(x[1])) && (!names.length || norm(x[1]) !== first)) names.push(x[1]);
     }
     return names.length > 1 ? { ties: names.slice(0, 5) } : { item: all[0][2] };

@@ -25,6 +25,7 @@ const FOCUSABLE: u32 = 11;
 pub const FOCUSED: u32 = 12;
 const PRESSED: u32 = 20;
 pub const SELECTED: u32 = 23;
+const CHECKABLE: u32 = 41;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 const BUSY: u32 = 3;
@@ -197,6 +198,18 @@ impl Part {
     }
 }
 
+/// In whatever language: the second one that goes to 59 is the seconds, and one to 12 is the hour where a month came before it, or where there are minutes but no year.
+fn told_apart<T>(parts: &mut [(T, Part, String)]) {
+    let has = |p: Part| parts.iter().any(|x| x.1 == p);
+    let hour = if has(Part::Hour) || !has(Part::Minute) { None } else if has(Part::Year) { Some(1) } else { Some(0) };
+    if let Some(p) = hour.and_then(|n| parts.iter_mut().filter(|p| p.1 == Part::Month).nth(n)) {
+        p.1 = Part::Hour;
+    }
+    if let Some(p) = parts.iter_mut().filter(|p| p.1 == Part::Minute).nth(1) {
+        p.1 = Part::Second;
+    }
+}
+
 /// What a date or a time comes to, as it is given: `2027-01-31`, `14:30`, or both; empty as long as a part is missing. And what it is.
 fn moment(parts: &[(Part, String)]) -> Option<(&'static str, String)> {
     let has = |p: Part| parts.iter().find(|x| x.0 == p).map(|x| x.1.as_str());
@@ -208,8 +221,8 @@ fn moment(parts: &[(Part, String)]) -> Option<(&'static str, String)> {
     let clock = number(Part::Hour).zip(number(Part::Minute)).and_then(|(h, m)| match has(Part::Half) {
         None => Some((h, m)),
         // An empty one says 0 of 1 to 2, or "--".
-        Some(v) => match v.split(' ').next()? { "1" | "AM" => Some((h % 12, m)), "2" | "PM" => Some((h % 12 + 12, m)), _ => None },
-    }).map(|(h, m)| format!("{h:02}:{m:02}"));
+        Some(v) => match v.to_lowercase().chars().next()? { '1' | 'a' => Some((h % 12, m)), '2' | 'p' => Some((h % 12 + 12, m)), _ => None },
+    }).map(|(h, m)| format!("{h:02}:{m:02}{}", number(Part::Second).map_or(String::new(), |s| format!(":{s:02}"))));
     Some((what, match what { "date" => day, "time" => clock, _ => day.zip(clock).map(|(d, c)| format!("{d}T{c}")) }.unwrap_or_default()))
 }
 
@@ -280,8 +293,12 @@ pub struct Desktop {
     last: Mutex<Vec<Node>>,
     /// What each number has stood for, to find it again.
     had: Mutex<HashMap<u32, Was>>,
+    /// Fields that didn't say what is in them when something was typed there.
+    pub mute: Mutex<HashSet<Ref>>,
     /// How many looks there have been.
     looks: AtomicU32,
+    /// How many times a page was moved to bring something into view.
+    scrolled: AtomicU32,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
     /// Where its empty cells are.
@@ -351,7 +368,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { over: Default::default(), own: Default::default(), had: Default::default(), looks: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { over: Default::default(), own: Default::default(), had: Default::default(), looks: Default::default(), mute: Default::default(), scrolled: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -454,12 +471,12 @@ impl Desktop {
     }
 
     /// Whether a part of a date or time gets to `v` in time: a busy browser takes more than half a second to show it. Whether it is morning can also stand there as a word.
-    pub async fn part_is(&self, at: &Ref, part: Part, v: u32) -> bool {
-        let end = Instant::now() + Duration::from_millis(900);
+    pub async fn part_is(&self, at: &Ref, part: Part, v: u32, within: u64) -> bool {
+        let end = Instant::now() + Duration::from_millis(within);
         loop {
             let (now, text) = tokio::join!(self.number(at, "CurrentValue"), self.held(at));
             // 0 is also what an empty one says.
-            let half = part == Part::Half && text.trim() == ["AM", "PM"][v as usize - 1];
+            let half = part == Part::Half && text.trim().to_lowercase().starts_with(["a", "p"][v as usize - 1]);
             if now.is_some_and(|n| n > 0.0 && n == v as f64) || text.trim().parse() == Ok(v) || half || v == 0 && now == Some(0.0) && text.is_empty() {
                 return true;
             }
@@ -845,15 +862,27 @@ impl Desktop {
 
     /// What is chosen in a drop-down and what else there is.
     async fn options(&self, at: &Ref, most: usize) -> (String, Vec<String>) {
+        let got = self.entries(at, most).await;
+        let chosen = got.iter().find(|o| o.1 >> SELECTED & 1 == 1).map(|o| o.0.clone()).unwrap_or_default();
+        (chosen, got.into_iter().map(|o| o.0).filter(|n| !n.is_empty()).collect())
+    }
+
+    /// Whether an open drop-down is at this entry, which need not be in the window as it was last looked at.
+    pub async fn at_option(&self, n: &Node, name: &str) -> bool {
+        // Qt says no more than which is chosen.
+        let at = if n.web { FOCUSED } else { SELECTED };
+        self.entries(&n.at, 2000).await.iter().any(|o| o.0 == name && o.1 >> at & 1 == 1)
+    }
+
+    /// The entries of a drop-down by name and state.
+    async fn entries(&self, at: &Ref, most: usize) -> Vec<(String, u64)> {
         let mut all: Vec<Ref> = self.call(at, ACC, "GetChildren", &()).await.unwrap_or_default();
         // They are in a list of their own.
         if let [list] = &all[..] {
             all = self.call(list, ACC, "GetChildren", &()).await.unwrap_or_default();
         }
         all.truncate(most);
-        let got = self.each(&all, |o| async move { tokio::join!(self.name(o), self.state(o)) }).await;
-        let chosen = got.iter().find(|o| o.1 >> SELECTED & 1 == 1).map(|o| o.0.clone()).unwrap_or_default();
-        (chosen, got.into_iter().map(|o| o.0).filter(|n| !n.is_empty()).collect())
+        self.each(&all, |o| async move { tokio::join!(self.name(o), self.state(o)) }).await
     }
 
     async fn extents(&self, at: Ref) -> Option<(i32, i32, i32, i32)> {
@@ -1150,7 +1179,8 @@ impl Desktop {
                 continue;
             }
             let Some(q) = up(i).take(6).find(|q| q.7 == DATED || GROUPS.contains(&q.7) && !q.6.is_empty()) else { continue };
-            let part = Part::of(r, &i.6, &values[n]);
+            // One that can be written in is a field for a number by itself, as for how many hours; a browser's own parts can't.
+            let part = if *r == "spinner" && bits(&i.9) >> EDITABLE & 1 == 1 { None } else { Part::of(r, &i.6, &values[n]) };
             if let Some(m) = moments.iter_mut().find(|m| m.at == q.0) {
                 m.parts.extend(part.map(|p| (i.0.clone(), p, values[n].clone())));
                 m.all.push(i.0.clone());
@@ -1158,11 +1188,9 @@ impl Desktop {
                 moments.push(Moment { at: q.0.clone(), parts: part.map(|p| (i.0.clone(), p, values[n].clone())).into_iter().collect(), all: vec![i.0.clone()], node: None });
             }
         }
-        for m in &mut moments {
-            // In whatever language: the second one that goes to 59 is the seconds. What has a part twice isn't one date or time but several.
-            if let Some(p) = m.parts.iter_mut().filter(|p| p.1 == Part::Minute).nth(1) {
-                p.1 = Part::Second;
-            }
+        for m in moments.iter_mut().filter(|m| m.parts.len() > 1) {
+            told_apart(&mut m.parts);
+            // What has a part twice isn't one date or time but several.
             let twice = m.parts.iter().enumerate().any(|(n, p)| m.parts[..n].iter().any(|q| q.1 == p.1));
             // Nothing else is in it, but for a button that opens a calendar.
             let q = by[&m.at];
@@ -1634,6 +1662,12 @@ impl Desktop {
         self.last.lock().unwrap().iter().any(|n| n.has(FOCUSED) && matching::norm(&n.name) == matching::norm(name))
     }
 
+    /// Whether the entry `name` is chosen. None where it isn't in the window last looked at, or doesn't say.
+    pub fn taken(&self, name: &str, before: &HashSet<Ref>) -> Option<bool> {
+        let l = self.last.lock().unwrap();
+        l.iter().find(|n| n.name == name && !before.contains(&n.at) && (n.has(SELECTABLE) || n.has(CHECKABLE))).map(|n| n.has(SELECTED) || n.has(CHECKED))
+    }
+
     /// All that is in a list which the browser has opened outside the page, as Firefox does.
     pub async fn unfolded(&self, before: &HashSet<Ref>) -> Vec<String> {
         let one = self.last.lock().unwrap().iter().find(|n| n.rim && n.role == "menuitem" && !before.contains(&n.at)).map(|n| n.at.clone());
@@ -1667,6 +1701,11 @@ impl Desktop {
     /// What there is to choose from in a drop-down that says so while it is shut, and what is chosen.
     pub async fn choices(&self, n: &Node) -> (String, Vec<String>) {
         self.options(&n.at, 2000).await
+    }
+
+    /// How many times a page was moved to bring something into view: places on it from before are others since.
+    pub fn scrolls(&self) -> u32 {
+        self.scrolled.load(Ordering::Relaxed)
     }
 
     /// Whether it isn't where it was found any more.
@@ -1816,6 +1855,7 @@ impl Desktop {
         if !self.call::<_, bool>(&at, "org.a11y.atspi.Component", "ScrollTo", &(ANYWHERE,)).await.unwrap_or(false) {
             return false;
         }
+        self.scrolled.fetch_add(1, Ordering::Relaxed);
         let end = Instant::now() + Duration::from_millis(600);
         while self.state(&at).await >> SHOWING & 1 == 0 {
             if Instant::now() > end {
@@ -1952,7 +1992,10 @@ impl Desktop {
 
     /// Whether it is still there.
     pub async fn alive(&self, at: &Ref) -> bool {
-        self.call::<_, u32>(at, ACC, "GetRole", &()).await.is_ok_and(|r| r != 0) && self.above(at).await.is_some()
+        // Firefox goes on answering for what is no more, and only says so by its state.
+        const DEFUNCT: u32 = 6;
+        let (role, above, state) = tokio::join!(self.call::<_, u32>(at, ACC, "GetRole", &()), self.above(at), self.state(at));
+        role.is_ok_and(|r| r != 0) && above.is_some() && state >> DEFUNCT & 1 == 0
     }
 
     /// The tabs of all windows of a browser, front windows or not: (tab, title, the title of its window).
@@ -2025,43 +2068,58 @@ impl Desktop {
         hit == n.at || self.property::<Ref>(&hit, ACC, "Parent").await.is_some_and(|p| p == n.at)
     }
 
-    /// What a click on the middle of this meets in the page, and this itself, each with all that it is in. Chrome guesses at first and only knows when it is
-    /// asked again a moment later.
-    async fn met(&self, n: &Node) -> Option<(Vec<Ref>, Vec<Ref>, Ref)> {
+    /// What a click on the middle of this meets in the page.
+    async fn hit(&self, n: &Node) -> Option<(Ref, Ref)> {
         const WINDOW: u32 = 1;
         let page = self.page.lock().unwrap().at.clone().filter(|p| p.0 == n.at.0 && !n.rim && n.behind.is_none() && n.raw.2 > 0)?;
         let k = self.told_in(&page).await;
         let sent = |n: i32| (n as f64 * k).round() as i32;
         let middle = (sent(n.raw.0 + n.raw.2 / 2), sent(n.raw.1 + n.raw.3 / 2), WINDOW);
         let hit = self.call::<_, Ref>(&page, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await.ok()?;
-        let round = |at: Ref| async {
-            let mut all = vec![at];
-            while all.len() < 24 && all.last() != Some(&page) && let Some(up) = self.above(all.last().unwrap()).await {
-                all.push(up);
-            }
-            all
-        };
-        let (met, mine) = tokio::join!(round(hit), round(n.at.clone()));
-        (met.last() == Some(&page)).then_some((met, mine, page))
+        Some((hit, page))
     }
 
-    /// So that the next question what a click there meets gets the true answer.
-    pub async fn first_ask(&self, n: &Node) {
-        if self.met(n).await.is_some() {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+    /// This and all that it is in, up to the page.
+    async fn round(&self, at: Ref, page: &Ref) -> Vec<Ref> {
+        let mut all = vec![at];
+        while all.len() < 24 && all.last() != Some(page) && let Some(up) = self.above(all.last().unwrap()).await {
+            all.push(up);
         }
+        all
+    }
+
+    /// Asks what a click on the middle of this meets, for the first time: Chrome guesses then, and only knows when it is asked again a moment later.
+    /// Gives what this is in, for that.
+    pub async fn first_ask(&self, n: &Node) -> Vec<Ref> {
+        let Some((_, page)) = self.hit(n).await else { return vec![] };
+        let (mine, _) = tokio::join!(self.round(n.at.clone(), &page), tokio::time::sleep(Duration::from_millis(30)));
+        mine
     }
 
     /// Whether a click on the middle of this would meet another part of the page: a bar that stays at the top while the page goes by underneath, say.
-    pub async fn beneath(&self, n: &Node) -> bool {
+    /// `mine`: what it is in. Gives the name of what lies there, which may be empty.
+    pub async fn beneath(&self, n: &Node, mine: &[Ref]) -> Option<String> {
+        let (hit, page) = self.hit(n).await.filter(|_| !mine.is_empty())?;
+        let met = self.round(hit, &page).await;
         // What it is in or stands right beside belongs to it, as the drawing of a tick box does.
-        self.met(n).await.is_some_and(|(met, mine, page)| !met.contains(&n.at) && !mine.contains(&met[0]) && !mine.get(1).is_some_and(|up| *up != page && met.contains(up)))
+        if met.last() != Some(&page) || met.contains(&n.at) || mine.contains(&met[0]) || mine.get(1).is_some_and(|up| *up != page && met.contains(up)) {
+            return None;
+        }
+        for at in met.iter().take_while(|at| **at != page && !mine.contains(at)) {
+            let name = self.name(at).await;
+            if !name.trim().is_empty() {
+                return Some(clip(name.trim(), 60));
+            }
+        }
+        Some(String::new())
     }
 
     /// Whether the browser itself says that a click there meets this.
     pub async fn open_to(&self, n: &Node) -> bool {
         self.first_ask(n).await;
-        self.met(n).await.is_some_and(|m| m.0.contains(&n.at))
+        let Some((hit, page)) = self.hit(n).await else { return false };
+        let met = self.round(hit, &page).await;
+        met.last() == Some(&page) && met.contains(&n.at)
     }
 
     /// Scrolls so that this stands in the middle of the page, and gives where it is then.
@@ -2073,6 +2131,7 @@ impl Desktop {
         let sent = |n: i32| (n as f64 * k).round() as i32;
         let to = (WINDOW, sent(n.raw.0), sent(view.1 + (view.3 - n.raw.3) / 2));
         self.call::<_, bool>(&n.at, "org.a11y.atspi.Component", "ScrollToPoint", &to).await.ok().filter(|gone| *gone)?;
+        self.scrolled.fetch_add(1, Ordering::Relaxed);
         let raw = self.still(&n.at, SCROLLED).await?;
         Some(Node { area: n.area.map(|a| moved(a, n.raw, raw, n.scale)), raw, ..n.clone() })
     }
@@ -2080,6 +2139,11 @@ impl Desktop {
     /// Firefox tells places in the window's own count, but takes one that it is asked about, or is to scroll to, in pixels of the screen.
     async fn told_in(&self, page: &Ref) -> f64 {
         if self.kit(page).await == "Chromium" { 1.0 } else { f64::from_bits(self.dense.load(Ordering::Relaxed)) }
+    }
+
+    /// Whether it has the keyboard this moment, whatever the last look said.
+    pub async fn keyed(&self, n: &Node) -> bool {
+        self.state(&n.at).await >> FOCUSED & 1 == 1
     }
 
     pub async fn focus(&self, n: &Node) -> bool {
@@ -2208,6 +2272,19 @@ mod tests {
             assert_eq!(format!("{}{}", letters(at.0), at.1 + 1), name);
         }
         assert!(["", "A", "12", "Sheet1", "a1"].iter().all(|n| cell(n).is_none()));
+    }
+
+    #[test]
+    fn dates_and_times_in_any_language() {
+        let told = |all: &[(&str, &str)]| {
+            let mut parts: Vec<_> = all.iter().filter_map(|(n, v)| Some(((), Part::of("spinner", n, v)?, v.to_string()))).collect();
+            told_apart(&mut parts);
+            moment(&parts.into_iter().map(|p| (p.1, p.2)).collect::<Vec<_>>())
+        };
+        assert_eq!(told(&[("Horas", "2 (1 to 12)"), ("Minutos", "35 (0 to 59)"), ("a. m./p. m.", "2 (1 to 2)")]), Some(("time", "14:35".into())));
+        assert_eq!(told(&[("día", "4 (1 to 31)"), ("mes", "3 (1 to 12)"), ("año", "2027 (1 to 275760)"), ("Horas", "9 (1 to 12)"), ("Minutos", "5 (0 to 59)"), ("a. m./p. m.", "1 (1 to 2)")]), Some(("datetime", "2027-03-04T09:05".into())));
+        assert_eq!(told(&[("Tag", "4 (1 to 31)"), ("Monat", "3 (1 to 12)"), ("Jahr", "2027 (1 to 275760)")]), Some(("date", "2027-03-04".into())));
+        assert_eq!(told(&[("Stunden", "14 (0 to 23)"), ("Minuten", "30 (0 to 59)"), ("Sekunden", "45 (0 to 59)")]), Some(("time", "14:30:45".into())));
     }
 
     #[test]
