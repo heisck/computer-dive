@@ -315,6 +315,8 @@ pub struct Desktop {
     page: Mutex<Page>,
     /// Where that window stood then, and the part of it the page showed in.
     stood: Mutex<(Option<Value>, Option<[f64; 4]>)>,
+    /// When the page of the window last looked at was first seen in it.
+    since: Mutex<Option<Instant>>,
     /// What lies on top of the rest in it, by its name.
     over: Mutex<Option<String>>,
 }
@@ -368,7 +370,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { over: Default::default(), own: Default::default(), had: Default::default(), looks: Default::default(), mute: Default::default(), scrolled: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { over: Default::default(), own: Default::default(), had: Default::default(), looks: Default::default(), mute: Default::default(), scrolled: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default(), since: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -934,7 +936,10 @@ impl Desktop {
                 had.insert(n.id, (n.role, n.name.clone(), area, before, [first, look]));
             }
         }
-        self.page.lock().unwrap().clone_from(&l.window.page);
+        let was = std::mem::replace(&mut *self.page.lock().unwrap(), l.window.page.clone()).at;
+        if was != l.window.page.at {
+            *self.since.lock().unwrap() = Some(Instant::now());
+        }
         self.stood.lock().unwrap().clone_from(&l.stood);
         self.over.lock().unwrap().clone_from(&l.over);
         self.last.lock().unwrap().clone_from(&l.nodes);
@@ -1638,9 +1643,19 @@ impl Desktop {
         self.page.lock().unwrap().screens.is_some_and(|(long, above)| long - above > 1.05)
     }
 
+    /// How long the page is still too new for mouse and keyboard: Firefox drops what comes in the first 100 ms and three frames of one.
+    pub fn unripe(&self) -> Duration {
+        let app = self.page.lock().unwrap().at.as_ref().map(|p| p.0.clone());
+        let firefox = app.is_some_and(|a| self.kits.lock().unwrap().get(&a).is_some_and(|k| k == "Gecko"));
+        let since = self.since.lock().unwrap().filter(|_| firefox);
+        since.map_or(Duration::ZERO, |t| Duration::from_millis(200).saturating_sub(t.elapsed()))
+    }
+
     /// The page in the window last looked at was still loading.
     pub fn loading(&self) -> bool {
-        self.page.lock().unwrap().busy
+        let page = self.page.lock().unwrap();
+        // Chromium has nothing at all of one that is still being sent, not even its address.
+        page.busy || page.url.is_empty() && page.browser()
     }
 
     /// What has come into the window that wasn't there `before` and may be chosen by this name, each with how well it fits: the best first, and of those alike the one nearest to `by`.

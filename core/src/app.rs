@@ -117,6 +117,8 @@ pub struct App {
     careful: bool,
     /// Where the cursor last went: what the agent says belongs near it.
     spot: Arc<Mutex<Option<(f64, f64)>>>,
+    /// When a page was last seen loading.
+    loading: Mutex<Option<Instant>>,
     pointer: Mutex<Cursor>,
     /// Our windows are shown: the cursor is there to be seen.
     pub watched: AtomicBool,
@@ -253,6 +255,8 @@ const BUSY: Duration = Duration::from_millis(700);
 pub const LONG_WAIT: Duration = Duration::from_secs(5);
 /// Something that isn't there yet is waited for this many milliseconds, unless the program says how long.
 const WAIT: u64 = 4000;
+/// As long as the page is still loading it is waited for this much longer.
+const LOADS: Duration = Duration::from_secs(6);
 /// Something that isn't on the screen is given up after this long, once nothing moves any more.
 const GIVEN_UP: Duration = Duration::from_millis(2200);
 
@@ -609,6 +613,7 @@ impl App {
             careful,
             returned: Default::default(),
             spot: Default::default(),
+            loading: Default::default(),
             pointer: Default::default(),
             watched: Default::default(),
             scene: Default::default(),
@@ -1454,11 +1459,18 @@ impl App {
     /// Before what the cursor is to be seen doing: until it is there. It was sent as soon as the place was known, so most of
     /// the way has usually been covered by now.
     async fn arrive(&self) {
+        self.ripe().await;
         let lands = self.pointer.lock().unwrap().lands;
         if let Some(at) = lands {
             tokio::time::sleep_until(at.into()).await;
         }
         crate::mark("there");
+    }
+
+    async fn ripe(&self) {
+        if let Some(a) = &self.a11y {
+            tokio::time::sleep(a.unripe()).await;
+        }
     }
 
     /// Points at the browser's own controls for what is done without them: `up` pixels above the page.
@@ -1499,6 +1511,9 @@ impl App {
             // What is pressed may paste: that is to find what the user had copied, not the last text that went by the clipboard.
             if (matches!(s(a, "do"), "click" | "press") || s(a, "do") == "key" && pastes(a)) && let Some(d) = &self.desk {
                 d.put_back(false).await;
+            }
+            if matches!(s(a, "do"), "key" | "paste") {
+                self.ripe().await;
             }
             let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
             if let Some(p) = at {
@@ -1821,7 +1836,7 @@ impl App {
                 let end = Instant::now() + Duration::from_millis(wait);
                 if self.here().await == Place::Desk {
                     while !self.desk_has(q).await {
-                        if Instant::now() > end {
+                        if self.up(end, wait) {
                             bail!("\"{q}\" did not appear");
                         }
                         tokio::time::sleep(Duration::from_millis(40)).await;
@@ -2557,6 +2572,16 @@ impl App {
         Ok(format!("pointing at \"{name}\""))
     }
 
+    /// Whether the time to wait is up. Unless the program said how long, a page that is still loading gets more, and a moment to be read once it is there.
+    fn up(&self, end: Instant, wait: u64) -> bool {
+        let mut seen = self.loading.lock().unwrap();
+        if self.a11y.as_ref().is_some_and(|a| a.loading()) {
+            *seen = Some(Instant::now());
+        }
+        let loads = wait == WAIT && seen.is_some_and(|t| t.elapsed() < Duration::from_millis(700));
+        Instant::now() > if loads { end + LOADS } else { end }
+    }
+
     async fn desk_node(&self, on: &str, wait: u64) -> Result<a11y::Node> {
         self.desk_find(on, wait, false).await
     }
@@ -2657,7 +2682,7 @@ impl App {
                 (view, asked) = (self.followed(), asked + 5);
             }
             let still = view.iter().any(|v| v.lives() && !v.now().bare && !v.now().waits && v.now().any.max(v.now().faint).elapsed() > Duration::from_millis(1500));
-            if Instant::now() > end || began.elapsed() > GIVEN_UP && still && !a.loading() {
+            if self.up(end, wait) || began.elapsed() > GIVEN_UP && still && !a.loading() {
                 if still && !std::mem::replace(&mut hunted, true) && covered.is_none() && a.longer() {
                     self.known_front().await?;
                     if Self::hunt(a, on).await {
