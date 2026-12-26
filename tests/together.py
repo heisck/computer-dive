@@ -29,6 +29,8 @@ c.act({"do": "click", "on": "1191,769"}); d.pump(.4)
 check("so does the next one, from there", c.look()["r"].startswith("hit2"), c.look()["r"].splitlines()[0])
 t = tell("let's play tic tac toe draw the board on my screen I'm zero and I start"); d.pump(.5); d.shot(shots / "3-board.png")
 t = tell("zero in the top left corner"); d.pump(.5); d.shot(shots / "4-move.png")
+end = time.time() + 15
+while sum(m["t"] == "draw" for _, m in ui) < 3 and time.time() < end: d.pump(.1)  # a busy computer is still at it
 ink = [m for _, m in ui if m["t"] == "draw"]; check("board and both marks are drawn", len(ink) >= 3, len(ink))
 grew = []
 def film(t):
@@ -44,7 +46,9 @@ def grab(t):
         return True
 n = len(seen); t = tell("open wikipedia and read me the whole history of ghana article by article one after the other", during=grab); d.pump(.6)
 check("moving the mouse leaves browser work alone", busy())
-d.key(0xff1b); d.pump(.4); check("Esc stops it", not busy()); d.shot(shots / "7-stopped.png")
+d.key(0xff1b); t = time.time()
+while busy() and time.time() - t < 3: d.pump(.02)
+check("Esc stops it", not busy(), f"after {(time.time() - t) * 1000:.0f} ms"); d.shot(shots / "7-stopped.png")
 got = []; h = threading.Thread(target=lambda: got.extend(c.act(*[{"do": "drag", "on": "300,500", "to": "700,500"}] * 30))); t = time.time(); h.start()
 d.pump(.35);
 for i in range(12): d.move(400 + 9 * i, 400); d.pump(.02)

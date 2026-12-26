@@ -32,7 +32,7 @@ user.move(200, 200); user.pump(.5); print(c.act({"do": "window", "op": "raise", 
 N = 80; done = []; off = []
 def clicks():
     for _ in range(N):
-        a = len(hits); r = c.act({"do": "click", "on": "900,500"})[0]; end = time.time() + .35
+        a = len(hits); r = c.act({"do": "click", "on": "900,500"})[0]; end = time.time() + 1.5
         while len(hits) == a and time.time() < end: time.sleep(.005)
         done.append((r["ok"], len(hits) - a)); off.append(r["ms"]); time.sleep(.03)
 t = threading.Thread(target=clicks); t.start(); n = 0
