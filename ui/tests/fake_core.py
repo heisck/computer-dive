@@ -59,7 +59,7 @@ class FakeCore:
 
     def expect(self, t, timeout=3.0):
         """The next message of type `t` from the UI (others are kept in .seen)."""
-        end = time.monotonic() + timeout
+        end = time.monotonic() + max(timeout, 20)     # a busy computer takes longer; what never comes still fails
         while True:
             try:
                 message = self.inbox.get(timeout=max(0.01, end - time.monotonic()))

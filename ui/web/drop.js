@@ -114,7 +114,8 @@
     }
     get moves() { return this.touched > 0 || this.streaked || (this.out && (!this.courier.settled || this.size !== this.sizeTo)); }
     tick(now) {
-      this.raf = 0;
+      // `raf` stays set until the next frame is asked for: a click that lands in here would start a second loop with `wake`,
+      // one more for every click, each sending the host every picture again.
       this.frames?.push(now);
       const dt = Math.min(50, Math.max(0, now - this.last)) / 1000;
       this.last = now;
@@ -130,7 +131,7 @@
         if (this.out) this.sprite.hide();
         this.out = false; this.size = 0; this.el.hidden = true;
       } else if (!still) this.draw();
-      if (this.moves) this.raf = requestAnimationFrame((t) => this.tick(t));
+      this.raf = this.moves ? requestAnimationFrame((t) => this.tick(t)) : 0;
     }
 
     /** Notes where it is, if it is fast enough to leave a streak there. */

@@ -89,6 +89,11 @@ def main():
         def click(key):
             d.click(*layout(key))
 
+        def soon(name, condition):
+            """What takes longer on a busy computer is waited for, not timed."""
+            d.wait(condition, 5, name)
+            passed.append(name)
+
         def bead():
             """What is in the bead is there: its blue liquid, or the resting cursor, dark with a white rim."""
             x, y = (int(v) for v in layout("orb"))
@@ -118,8 +123,7 @@ def main():
         d.shot(os.path.join(SHOTS, f"desktop-cursor{SUFFIX}.png"), crop=(440, 450, 220, 130))
         check("cursor is drawn", max(d.pixel(504, 510)) < 110)  # its dark body
         core.send("cursor", x=800, y=600, ms=0, act="move")
-        d.pump(0.7)
-        check("cursor moves, and leaves nothing behind", d.pixel(504, 510) == before and max(d.pixel(804, 610)) < 110)
+        soon("cursor moves, and leaves nothing behind", lambda: d.pixel(504, 510) == before and max(d.pixel(804, 610)) < 110)
         def red():
             p = d.pixel(804, 610)
             return p[0] > 150 and p[0] > max(p[1:]) + 60
@@ -133,7 +137,7 @@ def main():
         for _ in range(20):
             core.send("level", v=0.8)
             d.pump(0.05)
-        check("the bead is painted", bead() > 15)
+        soon("the bead is painted", lambda: bead() > 15)
         core.send("cursor", act="idle")
         d.pump(0.3)
         check("an idle cursor without a position is accepted", host.poll() is None)
@@ -153,12 +157,10 @@ def main():
         check("ink is drawn, blue unless told otherwise", blue(d.pixel(138, 220)))
         check("a second drawing leaves the first", d.pixel(490, 250)[0] > 180 and d.pixel(490, 250)[1] < 120 and blue(d.pixel(138, 220)))
         core.send("erase", id="other")
-        d.pump(0.4)
-        check("erasing one drawing keeps the others", d.pixel(490, 250)[1] > 200 and blue(d.pixel(138, 220)))
+        soon("erasing one drawing keeps the others", lambda: d.pixel(490, 250)[1] > 200 and blue(d.pixel(138, 220)))
         core.send("erase")
         core.send("predict", box=None)
-        d.pump(0.5)
-        check("erase removes it all", d.pixel(138, 220)[0] > 200)
+        soon("erase removes it all", lambda: d.pixel(138, 220)[0] > 200)
 
         # an answer is written where the core says, by the cursor, and clicks still go through it
         core.send("state", mode="idle")
@@ -176,8 +178,7 @@ def main():
         d.click(spot[0] + 50, spot[1] + 20)
         check("clicks pass through an answer", backdrop.count("click") == clicks + 1)
         core.send("erase")
-        d.pump(0.5)
-        check("and it is wiped away", not dark(spot[0] + 8, spot[1] + 22))
+        soon("and it is wiped away", lambda: not dark(spot[0] + 8, spot[1] + 22))
 
         # white words can be read on a white page, and the glass is where they are
         def light(p):
@@ -207,25 +208,24 @@ def main():
         words, around = "These words are white.", (432, 420, 207, 110)
         clean = seen(*around)
         box = written(text=words, at=[420, 440, 220], n=5)
-        check("white words on a white page can be read", contrast(box) > 4.5)
+        soon("white words on a white page can be read", lambda: contrast(box) > 4.5)
         core.drain()
         core.send("say", text=words, tone="done", at=[420, 620, 220], size=17, n=5)
         moved = core.expect("note")["box"]
-        d.pump(1.2)
-        check("moved, they can still be read", abs(moved[1] - 620) < 4 and contrast(moved) > 4.5)
-        check("and nothing of the box stays behind", differs(clean, seen(*around)) < 8)
+        soon("moved, they can still be read", lambda: abs(moved[1] - 620) < 4 and contrast(moved) > 4.5)
+        soon("and nothing of the box stays behind", lambda: differs(clean, seen(*around)) < 8)
         if EXTENSION:
             under = lambda b: min(sum(d.pixel(b[0] + b[2] - 30, b[1] + b[3] + i)) for i in range(1, 6))
-            check("the glass went with them: its shadow lies under them", under(moved) < 3 * 245)
+            soon("the glass went with them: its shadow lies under them", lambda: under(moved) < 3 * 245)
             # As when it comes late, or cannot be drawn: the page is told of glass, and there is none.
             d.bus.call_sync("org.computerdive.Shell", "/org/computerdive/Shell", "org.computerdive.Shell", "Glass",
                             GLib.Variant("(sds)", ("answer", 1.0, "[]")), None, 0, 2000, None)
-            d.pump(0.6)
-            check("without the glass they can be read just as well", under(moved) > 3 * 245 and contrast(moved) > 4.5)
+            soon("without the glass they can be read just as well", lambda: under(moved) > 3 * 245 and contrast(moved) > 4.5)
         for colour in ("#ff2222", "gold"):
             core.send("erase")
             d.pump(0.4)
-            check(f"{colour} words can be read on a white page", contrast(written(text=words, at=[420, 440, 220], color=colour, n=6)) > 3)
+            coloured = written(text=words, at=[420, 440, 220], color=colour, n=6)
+            soon(f"{colour} words can be read on a white page", lambda: contrast(coloured) > 3)
         core.send("erase")
         d.pump(0.4)
         # White words with no bubble, as on a dark page that has since turned white: only the edge of each letter is left to read them by.
@@ -283,32 +283,28 @@ def main():
             for step in range(1, 25):
                 d.move(x + (to_x - x) * step / 24, y + (to_y - y) * step / 24)
                 d.pump(0.016)
-            d.pump(0.3)
+            d.wait(lambda: max(d.pixel(to_x, to_y)) < 90, 5, "the bead follows the pointer")  # the dark cursor in it, over a light page
             d.shot(os.path.join(SHOTS, f"desktop-dragged{SUFFIX}.png"), crop=(int(to_x) - 60, int(to_y) - 60, 120, 120))
-            followed = max(d.pixel(to_x, to_y)) < 90  # the dark cursor in it, over a light page
             d._input("NotifyPointerButton", "(ib)", 0x110, False)
             d.pump(0.8)
-            return followed
 
         core.drain()
         core.seen.clear()
-        check("the bead follows the pointer", drag(400, 560))
+        drag(400, 560)
+        passed.append("the bead follows the pointer")
         check("dragging is not a click", not any(m["t"] in ("text", "mic", "stop") for m in core.seen))
         check("bottom left is remembered", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "bottom", "h": "left"})
+        soon("and it snaps there", lambda: layout("orb")[0] < 200 and layout("orb")[1] > high - 100 and bead() > 15)
         x, y = layout("orb")
-        check("and it snaps there", x < 200 and y > high - 100 and bead() > 15)
         core.send("say", text="Down here now.", tone="done")
-        d.pump(1.0)
+        soon("without a place, an answer goes above the bead there", lambda: dark(int(x) - 14, int(y) - 100) or dark(30, int(y) - 100))
         d.shot(os.path.join(SHOTS, f"desktop-bottom{SUFFIX}.png"), crop=(0, 560, 420, 240))
-        check("without a place, an answer goes above the bead there", dark(int(x) - 14, int(y) - 100) or dark(30, int(y) - 100))
 
         core.send("dock", v="top", h="right")
-        d.pump(0.9)
-        x, y = layout("orb")
-        check("the agent can move itself", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "right"} and x > wide - 80 and y < 90)
+        docked = lambda h, there: {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": h} and there(*layout("orb"))
+        soon("the agent can move itself", lambda: docked("right", lambda x, y: x > wide - 80 and y < 90))
         drag(mid, 90)
-        x, y = layout("orb")
-        check("back to the top centre", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "center"} and abs(x - mid) < 8 and y < 90)
+        soon("back to the top centre", lambda: docked("center", lambda x, y: abs(x - mid) < 8 and y < 90))
         core.send("state", mode="idle")
         d.pump(0.3)
 
@@ -325,8 +321,10 @@ def main():
             check(f"the bead is clear on a {name} desktop", True)
 
         # widgets take the pointer, and only inside their card
+        bare = d.pixel(260, 475)
         core.send("widget", id="w", x=100, y=380, w=320, title="Test",
                   html='<button style="width:100%;height:90px" onclick="dive.send({go:1})">Go</button>')
+        d.wait(lambda: d.pixel(260, 475) != bare, 5, "the widget never showed")
         d.pump(0.8)
         core.drain()
         d.click(260, 475)
@@ -368,13 +366,16 @@ def main():
           dive.send('by itself');
           let leaving; addEventListener('pointermove', () => {{ dive.send({{has: typeof window.webkit?.messageHandlers?.dive}}); leaving ??= setTimeout(() => {{ location.href = '{url}/nav' }}, 1500) }});
         """
+        d.move(wide - 100, high - 100)      # or it comes up under the pointer, which is touching it
         core.drain()
         core.send("widget", id="evil", x=100, y=380, w=320,
                   html=f'<p>x</p><link rel="preconnect" href="{url}"><img src="{url}/img"><script>{attack}</script>')
         d.pump(1.0)
         check("a widget nobody touched stays silent", not any(m["t"] == "widget_event" and m["id"] == "evil" for m in core.seen))
         for i in range(40):  # a busy computer may show the widget late
-            d.move(130 + i, 404)
+            # on the widget's own words, under its title bar: where the card stands depends on the screen, and its frames keep their pointer
+            cards = [r for m in core.seen if m["t"] == "ui_bounds" for r in m["rects"] if r[2] == 320]
+            d.move(130 + i, (cards[-1][1] if cards else 380) + 64)
             d.pump(0.1)
             if any(m["t"] == "widget_event" and m["id"] == "evil" for m in core.seen):
                 break
