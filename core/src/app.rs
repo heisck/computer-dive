@@ -3980,11 +3980,9 @@ impl App {
     pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, tell: Option<f32>, quit: Arc<AtomicBool>) -> Result<String> {
         self.confirm("Let a program use the mouse and keyboard".into(), &format!("up to {seconds} s")).await?;
         let d = self.desk.clone().ok_or_else(|| anyhow!("reflexes need the desktop"))?;
-        let (done, told) = tokio::sync::oneshot::channel();
-        let order = reflex::Order { code: code.into(), seconds: seconds.clamp(1.0, 600.0), tell: tell.map(|t| t.max(0.5)), quit, done };
         let last = self.play.lock().unwrap().take();
         let mut before = None;
-        let kept = match last {
+        let mut kept = match last {
             Some(p) if p.over.borrow().is_none() && (area.is_none() || area == p.area) => Some(p),
             Some(p) => {
                 before = p.over.borrow().clone().flatten();
@@ -3993,37 +3991,53 @@ impl App {
             }
             None => None,
         };
-        let play = match kept {
-            Some(p) => p,
-            None => {
-                let area = match area {
-                    Some(a) => Some(a),
-                    None => self.play_area().await,
-                };
-                if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
-                    // Keys must reach the page, not the address bar.
-                    b.focus_page().await?;
-                }
-                let me = self.me.upgrade().ok_or_else(|| anyhow!("closed"))?;
-                let ((orders, get), (tell, over), quit) = (std::sync::mpsc::channel(), watch::channel(None), Arc::new(AtomicBool::new(false)));
-                let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
-                tokio::spawn(async move {
-                    let _h = me.hands.lock().await;
-                    let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
-                    tell.send_replace(Some(how));
-                });
-                Play { orders, quit, over, area }
+        let (r, strip) = loop {
+            let (play, old) = match kept.take() {
+                Some(p) => (p, true),
+                None => (self.new_play(d.clone(), area).await?, false),
+            };
+            let (done, told) = tokio::sync::oneshot::channel();
+            let order = reflex::Order { code: code.into(), seconds: seconds.clamp(1.0, 600.0), tell: tell.map(|t| t.max(0.5)), quit: quit.clone(), done };
+            let sent = play.orders.send(order).is_ok();
+            let mut over = play.over.clone();
+            *self.play.lock().unwrap() = Some(play);
+            if sent && let Ok(told) = told.await {
+                break told;
             }
+            // The one that played was ending as this came, and never took it: a new one does.
+            let ended = old && !quit.load(Ordering::Relaxed) && tokio::time::timeout(Duration::from_secs(2), over.wait_for(Option::is_some)).await.is_ok_and(|r| r.is_ok());
+            if !ended {
+                bail!("the program before it ended just now; run it again");
+            }
+            before = over.borrow().clone().flatten();
         };
-        let sent = play.orders.send(order).is_ok();
-        *self.play.lock().unwrap() = Some(play);
-        let Some((r, strip)) = (if sent { told.await.ok() } else { None }) else { bail!("the program before it ended just now; run it again") };
         *self.strip.lock().unwrap() = strip;
         let mut r = serde_json::to_value(r?)?;
         if let Some(b) = before {
             r["before"] = format!("the one before it had ended: {b}").into();
         }
         Ok(r.to_string())
+    }
+
+    /// Takes the frames, the keyboard and the mouse for the programs that will be sent to it.
+    async fn new_play(&self, d: Arc<Desk>, area: Option<[i32; 4]>) -> Result<Play> {
+        let area = match area {
+            Some(a) => Some(a),
+            None => self.play_area().await,
+        };
+        if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
+            // Keys must reach the page, not the address bar.
+            b.focus_page().await?;
+        }
+        let me = self.me.upgrade().ok_or_else(|| anyhow!("closed"))?;
+        let ((orders, get), (tell, over), quit) = (std::sync::mpsc::channel(), watch::channel(None), Arc::new(AtomicBool::new(false)));
+        let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
+        tokio::spawn(async move {
+            let _h = me.hands.lock().await;
+            let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
+            tell.send_replace(Some(how));
+        });
+        Ok(Play { orders, quit, over, area })
     }
 
     /// Ends the program that plays; gives back what to wait for until it has let go of the keyboard and mouse.

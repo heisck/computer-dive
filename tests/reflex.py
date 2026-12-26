@@ -16,4 +16,7 @@ r = c.ask({"t": "reflex", "code": "function frame(s,io){for(let i=0;i<40;i++)io.
 r = c.ask({"t": "reflex", "code": "function frame(s,io){io.click(30,9000)}", "seconds": 3}); print("a click outside:", r[0]); fails += r[0]["ok"] or "outside the play area" not in r[0]["r"]
 r = c.ask({"t": "reflex", "code": "function frame(s,io){while(true){}}", "seconds": 3}); print("runaway code:", r[0]); fails += r[0]["ok"]
 r = c.ask({"t": "reflex", "code": "let x = ;", "seconds": 3}); print("bad code:", r[0]); fails += r[0]["ok"]
+# One that comes as the one before it is ending is run all the same.
+lost = sum("ended just now" in c.ask({"t": "reflex", "code": "function frame(s,io){%s}" % ("throw 1" if i % 2 else "io.stop()"), "seconds": 3})[0]["r"] for i in range(40))
+print(f"back to back: {lost} of 40 refused"); fails += lost > 0
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))
