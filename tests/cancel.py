@@ -23,4 +23,18 @@ o = {}; a = threading.Thread(target=go, args=("drag(Array.from({length: 1500}, (
 before = c.act({"do": "script", "text": "return M"})[0]["r"]
 sent = time.time(); go('cancel()', o, "b"); a.join(); up = float(c.act({"do": "script", "text": "return U"})[0]["r"].split()[-1]) / 1000 - sent
 ok = before.split()[-1] != "0" and 0 < up < .2; bad += not ok; print("ok  " if ok else "FAIL", f"a long drag | the button came up {up*1000:.0f} ms after cancel was sent", "" if ok else before + o["a"][2][:200])
+# What a sound set off, in the middle of a waiting program or on its own.
+mic = c.connect("voice")
+def clap(): mic.write(json.dumps({"t": "voice", "speaking": False}) + "\n" + json.dumps({"t": "sound", "sound": "clap"}) + "\n"); mic.flush()
+go('when("clap", () => { for (;;) { wait(50); run("date +%s.%N >> ~/ticks") } })', {}, "set")
+def ticks(): return c.ask({"t": "go", "code": 'log(run("wc -l < ~/ticks 2>/dev/null || echo 0"))'}, limit=20)[0]["r"].split("<done>")[1].split()[0]
+for name, first in (("what a sound set off on its own", None), ("what a sound set off in a waiting program", "wait(20000)")):
+    o = {}
+    if first: a = threading.Thread(target=go, args=(first, o, "a")); a.start(); time.sleep(1)
+    clap(); time.sleep(1.5)
+    sent = time.time(); go('cancel();\nlog("at", run("date +%s.%N"))', o, "b")
+    started = float(o["b"][2].split("at ")[1].split()[0]) - sent; n = ticks(); time.sleep(.6); later = ticks()
+    ok = started < .2 and n == later and n != "0"; bad += not ok; print("ok  " if ok else "FAIL", name, f"| the next program began {started*1000:.0f} ms after cancel was sent; went on: {n} then {later}", flush=True)
+    if first: a.join()
+    c.ask({"t": "go", "code": 'run("rm -f ~/ticks")'}, limit=20)
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

@@ -447,7 +447,14 @@ impl Desk {
         let before = match owed.1.take() {
             Some(p) => {
                 // Its key is ahead of this one in the app, and has to get its own text.
-                let _ = tokio::time::timeout(PASTE_WAIT, c.taken.subscribe().wait_for(|n| *n > p.since)).await;
+                let mut taken = c.taken.subscribe();
+                let _ = tokio::time::timeout(PASTE_WAIT, taken.wait_for(|n| *n > p.since)).await;
+                // Not seen to have arrived: what took it may have been a clipboard history that was slow about it, as on a busy computer, with the
+                // app still to come.
+                if *c.arrived.borrow() < owed.0 {
+                    let end = tokio::time::Instant::now() + Duration::from_secs(3);
+                    while tokio::time::Instant::now() < end && tokio::time::timeout(Duration::from_millis(500), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
+                }
                 if still(&self.bus, &path, &c, &p.text).await { p.before } else { copied(&self.bus, &path, &c).await }
             }
             None => copied(&self.bus, &path, &c).await,
@@ -471,6 +478,26 @@ impl Desk {
         // Some apps ask twice.
         tokio::time::sleep(Duration::from_millis(60)).await;
         Ok(())
+    }
+
+    /// We are ending: what the user had copied goes back now. It is ours to serve only while we run, so GNOME, which keeps a copy of what is
+    /// on the clipboard, is given the time to take it.
+    pub async fn end_paste(&self) {
+        let Some(c) = self.clip.lock().await.clone() else { return };
+        let Ok(path) = self.session().await.map(|s| s.path.clone()) else { return };
+        let Some(o) = c.owed.lock().await.1.take() else { return };
+        let mut taken = c.taken.subscribe();
+        // An app that hasn't asked for the text yet is given a moment to.
+        let _ = tokio::time::timeout(Duration::from_secs(2), taken.wait_for(|n| *n > o.since)).await;
+        if !still(&self.bus, &path, &c, &o.text).await {
+            return;
+        }
+        *c.held.lock().unwrap() = if o.before.is_empty() { vec![(PLAIN[0].into(), vec![])] } else { o.before };
+        taken.borrow_and_update();
+        if offer(&self.bus, &path, &c).await.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(1), taken.changed()).await;
+            while tokio::time::timeout(Duration::from_millis(200), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
+        }
     }
 
     /// The last paste is seen to be where it was to go, so the old content can go back.

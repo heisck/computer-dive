@@ -199,6 +199,11 @@ fn stays(a: &Value) -> bool {
     }
 }
 
+/// How long the old content waits where it can't be seen that a paste has arrived. Tests wait less.
+fn unseen_keep() -> Duration {
+    Duration::from_secs(std::env::var("DIVE_PASTE_KEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
+}
+
 /// Whether `now` shows that `text` went into a field that held `was`: it is there once more than before, going by how it begins and ends.
 fn went_in(was: &str, now: &str, text: &str) -> bool {
     // A field may break lines and set spaces in its own way.
@@ -2745,7 +2750,7 @@ impl App {
                 _ => None,
             };
             // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
-            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 10 })).await?;
+            d.write(text, terminal, if was.is_some() { Duration::from_secs(20) } else { unseen_keep() }).await?;
             let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
             let end = Instant::now() + Duration::from_millis(1000);
             while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {

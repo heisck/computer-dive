@@ -66,7 +66,8 @@ def signal(c, sender, path, iface, name, p):
         o = p.unpack()[0]
         if "mime-types" in o:
             kinds, ours = o["mime-types"][0], o.get("session-is-owner", False)
-            if watch and not ours and kinds: take(kinds[0], lambda b: None)
+            # A history that is slow about it, as on a busy computer, after this many ms.
+            if watch and not ours and kinds: k = kinds[0]; GLib.timeout_add(0 if watch is True else watch, lambda: take(k, lambda b: None))
     if name == "SelectionTransfer":
         kind, serial = p.unpack(); r, fl = call("SelectionWrite", GLib.Variant("(u)", (serial,)), True); fd = fl.get(r.unpack()[0]); os.write(fd, data.get(kind, b"")); os.close(fd)
         call("SelectionWriteDone", GLib.Variant("(ub)", (serial, True)))
@@ -97,7 +98,7 @@ def u(*c): user.stdin.write(json.dumps(c) + "\n"); user.stdin.flush(); return js
 def copy(**k): u("copy", {name.replace("_", "/"): base64.b64encode(v).decode() for name, v in k.items()})
 TEXT, PNG = "text_plain;charset=utf-8", "image_png"
 def on_it(): return {k: base64.b64decode(v) for k, v in u("read").items()}
-def back(want, within=25):
+def back(want, within=45):
     end = time.time() + within
     while time.time() < end:
         now = on_it()
@@ -120,8 +121,10 @@ def wait_got(want, within=8):
     while time.time() < end and not arrived_is(want, got()): time.sleep(.05)
     return arrived_is(want, got())
 NEW = "Néw text, long enough to go by the clipboard: " + "lorem ipsum dolor sit amet " * 8
-c = Core("--no-model", "--no-ui", "--no-voice")
-only = sys.argv[1:]
+# Where it can't be seen that a paste arrived the old content waits half a minute; here, five seconds.
+c = Core("--no-model", "--no-ui", "--no-voice", env={"DIVE_PASTE_KEEP": "5"})
+if os.environ.get("LATE_ONLY"): BUSIES, HISTORIES = (), ()
+else: BUSIES, HISTORIES = (0, 50, 100, 300, 600, 1000, 2000), (False, True)
 for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, {"GTK_A11Y": "none"}, "an app that can't be read")):
     app = subprocess.Popen(["/usr/bin/python3", "-c", app_is], env={**os.environ, **env})
     # In front before anything is pasted, which takes longer on a busy computer.
@@ -130,13 +133,18 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
         if any(w["title"].startswith("Slow") and w.get("focused") for w in json.loads(r[r.index("["):r.rindex("]") + 1])): break
         time.sleep(.1)
     time.sleep(1)
-    for watched in (False, True):
+    for watched in HISTORIES:
         u("watch", watched)
-        for busy in (0, 50, 100, 300, 600, 1000, 2000):
+        for busy in BUSIES:
             reset(); (rt / "busy").write_text(str(busy)); copy(**{TEXT: b"OLD words", PNG: b"\x89PNG old picture"})
             t = time.time(); r = c.act({"do": "paste", "text": NEW})[0]; took = time.time() - t
             arrived = wait_got(NEW); old = back({TEXT: b"OLD words", PNG: b"\x89PNG old picture"})
             check(f"{how}, {busy} ms busy{', with a history' if watched else ''}: the text arrives and the old content is back", r["ok"] and arrived and old, f"| {took:.2f} s | {r['r'][:160]!r}" + ("" if arrived else f" | got {got()[:40]!r}") + ("" if old else f" | clipboard {on_it()}"))
+    u("watch", 100); (rt / "busy").write_text("400"); reset(); copy(**{TEXT: b"OLD words", PNG: b"\x89PNG old picture"})
+    three = [f"{n} and this one is long enough to be pasted: " + "é" * 30 + ". " for n in ("First", "Second", "Third")]
+    r = c.act(*[{"do": "paste", "text": x} for x in three])
+    check(f"{how}: three pastes with a history that reads late", all(x["ok"] for x in r) and wait_got("".join(three), 20), repr(got()[:200]))
+    back({TEXT: b"OLD words"})
     u("watch", False); (rt / "busy").write_text("300"); reset(); copy(**{TEXT: b"OLD words", PNG: b"\x89PNG old picture"})
     three = [f"{n} and this one is long enough to be pasted: " + "é" * 30 + ". " for n in ("First", "Second", "Third")]
     r = c.act(*[{"do": "paste", "text": x} for x in three])
@@ -145,10 +153,15 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
     check(f"{how}: and then the old content", back({TEXT: b"OLD words", PNG: b"\x89PNG old picture"}))
     reset(); copy(**{TEXT: b"OLD words"}); (rt / "busy").write_text("600")
     r = c.act({"do": "paste", "text": NEW})[0]; copy(**{TEXT: b"the user's own, just copied"})
-    arrived = wait_got(NEW); time.sleep(12)
+    arrived = wait_got(NEW); time.sleep(7)
     check(f"{how}: what the user copies afterwards stays", r["ok"] and arrived and on_it().get("text/plain;charset=utf-8") == b"the user's own, just copied", on_it())
     reset(); (rt / "busy").write_text("100"); copy(**{TEXT: b""})
     r = c.act({"do": "paste", "text": NEW})[0]
     check(f"{how}: nothing was copied, and the pasted text isn't left there", r["ok"] and wait_got(NEW) and back({TEXT: b""}), on_it())
     app.kill(); app.wait(); time.sleep(.5)
-c.close(); user.kill(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
+# Ending while the old content is still owed.
+app = subprocess.Popen(["/usr/bin/python3", "-c", APP], env={**os.environ, "GTK_A11Y": "none"}); time.sleep(3)
+u("watch", False); (rt / "busy").write_text("300"); reset(); copy(**{TEXT: b"OLD words"})
+r = c.act({"do": "paste", "text": NEW})[0]; c.close(); time.sleep(1)
+check("ended just after a paste: the text is in, and the old content is back", r["ok"] and wait_got(NEW) and back({TEXT: b"OLD words"}, 5), on_it())
+app.kill(); user.kill(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

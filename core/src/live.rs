@@ -314,7 +314,7 @@ pub struct Done {
     pub over: AtomicBool,
     /// A later program put an end to it.
     pub quit: Arc<AtomicBool>,
-    pub ending: Notify,
+    pub ending: Arc<Notify>,
     /// Done after a sound, not for the user's request: nothing of it belongs to that turn.
     pub aside: bool,
     /// What it did last, if that may take a moment to show.
@@ -421,7 +421,8 @@ fn work(rx: mpsc::Receiver<Job>, tokio: tokio::runtime::Handle) -> anyhow::Resul
                     }
                 });
                 while !done.aside && let Some(sound) = brain.next_sound() {
-                    let d = Arc::new(Done { aside: true, ..Default::default() });
+                    // What a sound sets off here goes with the program it is in the middle of, when that one is ended.
+                    let d = Arc::new(Done { aside: true, quit: done.quit.clone(), ending: done.ending.clone(), ..Default::default() });
                     *n2.borrow_mut() = Some((epoch, brain.clone(), d.clone()));
                     *l2.borrow_mut() = Instant::now() + THINK;
                     let r = ctx.globals().get::<_, Function>("__heard").and_then(|f| f.call::<_, ()>((sound.as_str(),))).catch(&ctx);

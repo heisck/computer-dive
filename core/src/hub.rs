@@ -297,6 +297,9 @@ pub async fn run(args: &[String]) -> Result<()> {
     tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
     app.stop();
     let _ = std::fs::remove_file(&sock);
+    if let Some(d) = &app.desk {
+        d.end_paste().await;
+    }
     Ok(())
 }
 
