@@ -56,7 +56,9 @@
       if (about && typeof about === "object") [about, o] = ["", about];
       let got;
       try { got = host("see", { window: o?.window, all: o?.all }); } catch (e) { if (o?.window || !words(e).includes("no desktop window is active")) throw e; all.log(words(e)); return []; }
-      const [, ...lines] = typeof got === "string" ? got.split("\n") : [];
+      // What a field holds may go over several lines.
+      const lines = [];
+      for (const l of typeof got === "string" ? got.split("\n").slice(1) : []) /^[dp]?\d+ \S+ ".*?" = "/.test(lines.at(-1)) && !item(lines.at(-1)) ? lines.push(`${lines.pop()}\n${l}`) : lines.push(l);
       const w = String(about ?? "").toLowerCase().split(/\s+/).filter(Boolean);
       return (typeof got === "string" ? lines.map(item) : got).filter((x) => x && w.every((q) => `${x.role} ${x.name} ${x.value}`.toLowerCase().includes(q)));
     },

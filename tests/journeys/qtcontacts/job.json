@@ -1,0 +1,9 @@
+{
+  "set": "tune",
+  "ask": "Daniela Okoro has a new phone number, 555 0182, and Daniel Okoro belongs in the Work group now. Also add Priya Nand with the number 555 0139 to the Friends group.",
+  "want": {"contacts": "Aisha Bello|5550111|aisha@example.org|Friends; Ben Carver|5550125|ben@example.org|Work; Carla Mendes|5550102|carla@example.org|Neighbours; Daniel Okoro|5550164|daniel@example.org|Work; Daniela Okoro|5550182|daniela@example.org|Family; Elif Kaya|5550133|elif@example.org|Work; Farid Haddad|5550190|farid@example.org|Other; Grace Lim|5550158|grace@example.org|Family; Hugo Brandt|5550146|hugo@example.org|Neighbours; Ines Duarte|5550119|ines@example.org|Friends; Jonas Weber|5550172|jonas@example.org|Work; Priya Nand|5550139||Friends"},
+  "fine": ["^row Daniela? Okoro$", "^Edit$", "^New contact$", "^(Name|Phone) field$", "^Group$", "^choose (Work|Friends)$", "^OK$"],
+  "open": ["/usr/bin/python3", "{here}/app.py"],
+  "title": "Address Book",
+  "secs": 180
+}

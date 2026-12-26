@@ -1,0 +1,24 @@
+{
+  "set": "tune",
+  "title": "Planboard",
+  "secs": 300,
+  "ask": "Add two cards to To do, 'Draft press release' and 'Book the launch venue', both labelled Marketing and due on the 15th of January 2027. Add 'Load test the signup page' to In progress, labelled Engineering and due on the 8th of January 2027, and move the 'Fix footer links' card to Done.",
+  "want": {
+    "fresh": "Book the launch venue | To do | Marketing | 2027-01-15; Draft press release | To do | Marketing | 2027-01-15; Load test the signup page | In progress | Engineering | 2027-01-08",
+    "moved": "Fix footer links > Done",
+    "removed": "none"
+  },
+  "fine": [
+    "^\\+ Add card$",
+    "^Title$",
+    "^(Label|Choose a label)$",
+    "^(Marketing|Engineering)$",
+    "^Due date$",
+    "^Create card$",
+    "^Cancel$",
+    "^Close$",
+    "^…$",
+    "^Move to Done$",
+    "^Search cards$"
+  ]
+}

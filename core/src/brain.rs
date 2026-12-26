@@ -40,6 +40,8 @@ struct Turn {
     first_act: Option<f64>,
     acts: Vec<Value>,
     text: String,
+    /// What a program told them last, `done("…")` say.
+    told_them: String,
     /// How much of `text` the user has been shown.
     shown: usize,
     ok: bool,
@@ -1272,7 +1274,8 @@ impl Brain {
         }
         self.busy.send_replace(false);
         let text = t.text.trim().trim_matches('`').to_string();
-        let answer: String = if text == "-" { String::new() } else { text.chars().take(200).collect() };
+        // What a program said counts as the answer: an ask without one would look in the next conversation as if nothing had been done for it.
+        let answer: String = if matches!(text.as_str(), "" | "-") { &t.told_them } else { &text }.chars().take(200).collect();
         if let Some(h) = self.history.lock().unwrap().last_mut() {
             h.1 = answer.clone();
         }
@@ -1622,6 +1625,10 @@ impl Brain {
                 _ => acted.take(),
             }
         };
+        // What a program reads right after doing something is to be what came of it.
+        if matches!(what, "see" | "read") && acted.is_some() {
+            self.app.calmed().await;
+        }
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());
@@ -1631,6 +1638,9 @@ impl Brain {
                     _ = d.ended() => bail!("ended"),
                     r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
                 };
+                if a["do"] == "say" && !d.aside {
+                    self.turn.lock().unwrap().told_them = a["text"].as_str().unwrap_or_default().trim().into();
+                }
                 d.add(r.clone());
                 r.into()
             }

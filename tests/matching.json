@@ -37,6 +37,8 @@
  "best": [
   ["Add", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
   ["Add", ["Add", "Add to list"], "Add"],
+  ["Large", ["Large (in store)", "Large (online)"], ["Large (in store)", "Large (online)"]],
+  ["Large", ["Large (in store)", "Large"], "Large"],
   ["Add to", ["Add to cart", "Add to cart"], "Add to cart"],
   ["Add button", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
   ["Add button", ["Add to cart", "Add"], "Add"],

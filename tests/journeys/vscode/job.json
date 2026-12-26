@@ -1,0 +1,31 @@
+{
+  "set": "tune",
+  "ask": "In the project that's open in VS Code, rename the constant MAX_TRIES in settings.py to MAX_ATTEMPTS, change the two places in the other files that use it, and save everything.",
+  "files": {
+    "project/settings.py": "\"\"\"Numbers the other files go by.\"\"\"\nMAX_TRIES = 4\nTIMEOUT_SECONDS = 30\n",
+    "project/fetcher.py": "import time\n\nimport settings\n\n\ndef fetch(ask):\n    for _ in range(settings.MAX_TRIES):\n        answer = ask(timeout=settings.TIMEOUT_SECONDS)\n        if answer:\n            return answer\n        time.sleep(1)\n    return None\n",
+    "project/report.py": "import settings\n\n\ndef summary(failed):\n    return f\"{failed} requests failed after {settings.MAX_TRIES} tries each\"\n"
+  },
+  "read": [
+    "project/settings.py",
+    "project/fetcher.py",
+    "project/report.py"
+  ],
+  "want": {
+    "project/settings.py": "re:\\A\"\"\"Numbers\\ the\\ other\\ files\\ go\\ by\\.\"\"\"\\\nMAX_ATTEMPTS\\ =\\ 4\\\nTIMEOUT_SECONDS\\ =\\ 30\\s*\\Z",
+    "project/fetcher.py": "re:\\Aimport\\ time\\\n\\\nimport\\ settings\\\n\\\n\\\ndef\\ fetch\\(ask\\):\\\n\\ \\ \\ \\ for\\ _\\ in\\ range\\(settings\\.MAX_ATTEMPTS\\):\\\n\\ \\ \\ \\ \\ \\ \\ \\ answer\\ =\\ ask\\(timeout=settings\\.TIMEOUT_SECONDS\\)\\\n\\ \\ \\ \\ \\ \\ \\ \\ if\\ answer:\\\n\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ return\\ answer\\\n\\ \\ \\ \\ \\ \\ \\ \\ time\\.sleep\\(1\\)\\\n\\ \\ \\ \\ return\\ None\\s*\\Z",
+    "project/report.py": "re:\\Aimport\\ settings\\\n\\\n\\\ndef\\ summary\\(failed\\):\\\n\\ \\ \\ \\ return\\ f\"\\{failed\\}\\ requests\\ failed\\ after\\ \\{settings\\.MAX_ATTEMPTS\\}\\ tries\\ each\"\\s*\\Z"
+  },
+  "fine": [
+    ".*"
+  ],
+  "open": [
+    "/bin/sh",
+    "{here}/open.sh",
+    "{run}",
+    "{docs}"
+  ],
+  "title": "project",
+  "settle": 6,
+  "secs": 180
+}

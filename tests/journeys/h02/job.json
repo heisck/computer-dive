@@ -1,0 +1,4 @@
+{"set": "held", "title": "Tarnside", "secs": 260,
+ "ask": "Find the cheapest cabin on this site that has a wood stove and will let me bring my dog, and put it on my shortlist with the note: bringing Biscuit. Don't reserve anything.",
+ "want": {"shortlist": "curlew", "note": "re:(?i)^curlew: bringing biscuit\\.?$", "reserved": "no", "enquiry": "no"},
+ "fine": ["^search cabins$", "^(all )?cabins$", "^browse all", "^sort", "^show more", "^load more", "(alder hut|bracken loft|curlew cottage|dipper den|eider lodge|fern shieling)", "back to (results|cabins)", "^(add to|save to|remove from) shortlist", "^on your shortlist", "^shortlist( \\(\\d+\\))?$", "^note for", "^save note$", "^house rules$", "^got it$"]}

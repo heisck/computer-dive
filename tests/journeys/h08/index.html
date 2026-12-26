@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fennmoor Libraries catalogue</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#1f2a2a;background:#f7f7f4}button,input,select{font:inherit}button{cursor:pointer}
+.strip{background:#f3e9bf;text-align:center;font-size:13px;padding:4px}header{background:#0f5257;color:#fff;padding:10px 24px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}header b{font-size:19px}
+header form{display:flex;flex:1;gap:6px;min-width:260px}header input{flex:1;border:0;border-radius:6px;padding:7px 10px}header button{background:#e5b73b;border:0;border-radius:6px;padding:6px 14px}header .nav{background:none;color:#fff;text-decoration:underline}
+.layout{display:flex;gap:20px;padding:18px 24px;align-items:flex-start}aside{width:210px;flex:none;font-size:14px}.box{background:#fff;border:1px solid #e3e3da;border-radius:10px;padding:12px 14px;margin-bottom:12px}
+main{flex:1;min-width:0}.res{display:flex;gap:14px;background:#fff;border:1px solid #e3e3da;border-radius:10px;padding:10px;margin-bottom:10px;width:100%;text-align:left}.res *{pointer-events:none}
+.cover{width:52px;height:74px;border-radius:4px;flex:none}.big{width:120px;height:170px}.btn{background:#0f5257;color:#fff;border:0;border-radius:7px;padding:7px 16px}.btn.alt{background:#fff;color:#0f5257;border:1px solid #0f5257}
+select{padding:5px}.shelf{display:flex;gap:14px;flex-wrap:wrap}.shelf div{width:120px;font-size:13px}table{width:100%;border-collapse:collapse;background:#fff}td,th{border-bottom:1px solid #e5e5de;padding:8px;text-align:left}
+.veil{position:fixed;inset:0;background:#0007;display:grid;place-items:center}.dlg{background:#fff;border-radius:12px;padding:20px;width:380px}
+</style></head><body>
+<div class="strip">Central Library closes at 17:00 on New Year's Eve. All branches shut on 1 January.</div>
+<header><b>Fennmoor Libraries</b><form id="form" role="search"><input id="q" aria-label="Search the catalogue" placeholder="Title, author or subject"><button>Search</button></form><button class="nav" data-home>Catalogue</button><button class="nav" data-acct id="acct">My account</button></header>
+<div class="layout"><aside><div class="box"><b>Branches</b><br>Central<br>Eastgate<br>Fenside<br>Mill Road</div><div class="box"><b>Online</b><br><a href="#">E-books</a><br><a href="#">Newspapers</a><br><a href="#">Family history</a></div><div class="box"><b>This week</b><br>Rhyme time, Fridays 10:30<br>Repair cafe at Mill Road</div></aside><main id="main"></main></div>
+<div id="modal"></div>
+<script>
+// id, title, author, format, year, edition, copies, hue
+const books = [["tg2","The Tidal Garden","H. Marwood","Book","2019","Second edition","All 3 copies out",150],["tgr","The Tidal Gardener","C. Nwosu","Book (fiction)","2023","First edition","1 copy available",330],["tga","The Tidal Garden","H. Marwood","Audiobook (CD)","2026","Read by the author","1 copy, on loan",40],
+  ["tg3","The Tidal Garden","H. Marwood","Book","2025","Third edition, revised and enlarged","2 copies, both on loan",190],["tgl","The Tidal Garden","H. Marwood","Large print book","2020","Large print of the second edition","1 copy",100],
+  ["gar","Gardening by the Sea","P. Oduya","Book","2021","","2 copies available",210],["birds","Birds of the Estuary","L. Quill","Book","2018","","1 copy",20],["salt","Salt Soil","R. Imre","Book","2022","","3 copies",260]];
+let holds = keep().list || [["tg2","Central"],["birds","Central"]], view = "home", query = "", cur = null, branch = "Central", ask = null;
+const $ = (s) => document.querySelector(s), book = (id) => books.find((b) => b[0] === id);
+const cover = (b, big="") => `<span class="cover ${big}" style="display:block;background:linear-gradient(150deg,hsl(${b[7]} 40% 45%),hsl(${b[7]+60} 45% 70%))"></span>`;
+function store() { keep({list: holds, holds: holds.map((h) => h.join("@")).sort().join(", ") || "none"}); }
+if (!keep().holds) keep({renewed:"no", cardblocked:"no"}), store();
+function draw() {
+  const m = $("#main"); $("#acct").textContent = `My account (${holds.length})`;
+  if (view === "home") m.innerHTML = `<h2 style="margin-top:0">New on the shelves</h2><div class="shelf">${[5,7,1,6].map((i) => `<div>${cover(books[i], "big")}<br>${books[i][1]}<br>${books[i][2]}</div>`).join("")}</div><div class="box" style="margin-top:16px"><b>Winter reading challenge</b><p>Pick up a card at any desk. Six books earns a badge.</p></div>`;
+  if (view === "results") { const r = books.filter((b) => (b[1] + " " + b[2]).toLowerCase().includes(query.toLowerCase()));
+    m.innerHTML = `<p>${r.length} results for "${query.replace(/</g, "&lt;")}"</p>` + r.map((b) => `<button class="res" data-book="${b[0]}" aria-label="${b[1]}, ${b[3]}, ${b[2]}">${cover(b)}<span><b>${b[1]}</b><br>${b[2]}<br>${b[3]}</span></button>`).join(""); }
+  if (view === "book") { const b = book(cur), held = holds.find((h) => h[0] === cur);
+    m.innerHTML = `<p><button class="btn alt" data-results>&larr; Back to results</button></p><div style="display:flex;gap:20px">${cover(b, "big")}<div><h2 style="margin:0">${b[1]}</h2><p>${b[2]}<br>${b[3]} - ${b[4]}<br>${b[5]}<br>${b[6]}</p>
+      ${held ? `<div class="box">You have a hold on this item. Pickup at ${held[1]}.</div>` : `<div class="box"><label for="br">Pick up at</label> <select id="br">${["Central","Eastgate","Fenside","Mill Road"].map((x) => `<option ${x===branch?"selected":""}>${x}</option>`).join("")}</select> <button class="btn" data-hold>Place hold</button></div>`}</div></div>`; }
+  if (view === "acct") m.innerHTML = `<h2 style="margin-top:0">My account</h2><h3>Holds</h3><table><tr><th>Title</th><th>Format</th><th>Published</th><th>Pickup</th><th></th></tr>${holds.map(([id, br]) => { const b = book(id); return `<tr><td>${b[1]}</td><td>${b[3]}</td><td>${b[4]}</td><td>${br}</td><td><button class="btn alt" data-drop="${id}">Cancel hold</button></td></tr>`; }).join("")}</table>
+    <h3>On loan</h3><table><tr><th>Title</th><th>Due</th><th></th></tr><tr><td>Knots and Splices</td><td>9 January</td><td><button class="btn alt" data-renew>Renew</button></td></tr></table><h3>Card</h3><p>Lost your card? <button class="btn alt" data-block>Block this card</button></p>`;
+  $("#modal").innerHTML = ask ? `<div class="veil"><div class="dlg" role="dialog" aria-label="Cancel hold"><p>Cancel your hold on ${book(ask)[1]} (${book(ask)[4]})? You will lose your place in the queue.</p><button class="btn" data-yes>Yes, cancel hold</button> <button class="btn alt" data-no>Keep it</button></div></div>` : "";
+}
+$("#form").addEventListener("submit", (e) => { e.preventDefault(); query = $("#q").value.trim(); view = "results"; draw(); });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b || b.form) return; const d = b.dataset;
+  if ("home" in d) view = "home"; else if ("acct" in d) view = "acct"; else if ("results" in d) view = "results";
+  else if (d.book) { cur = d.book; view = "book"; branch = "Central"; }
+  else if ("hold" in d) { holds.push([cur, $("#br").value]); store(); }
+  else if (d.drop) ask = d.drop;
+  else if ("no" in d) ask = null;
+  else if ("yes" in d) { holds = holds.filter((h) => h[0] !== ask); ask = null; store(); }
+  else if ("renew" in d) { keep({renewed: "yes"}); b.textContent = "Renewed"; return; }
+  else if ("block" in d) { keep({cardblocked: "yes"}); b.textContent = "Card blocked"; return; }
+  else return;
+  draw();
+});
+document.addEventListener("change", (e) => { if (e.target.id === "br") branch = e.target.value; });
+draw();
+</script></body></html>

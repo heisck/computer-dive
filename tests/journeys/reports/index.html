@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Lumen Analytics - Dashboard</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1f2430;background:#f3f4f8}
+a{color:inherit;text-decoration:none}button{font:inherit}button>*,a>*{pointer-events:none}svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;pointer-events:none}
+header{position:sticky;top:0;z-index:5;height:54px;display:flex;align-items:center;gap:12px;padding:0 20px;background:#fff;border-bottom:1px solid #e3e5ee}
+header b{width:200px;font-size:17px;color:#5b36c9}header .sp{flex:1}.hb{border:1px solid #dcdfe8;background:#fff;border-radius:7px;padding:6px 12px;cursor:pointer}
+.wrap{display:flex;align-items:flex-start}nav{width:220px;flex:none;position:sticky;top:54px;height:calc(100vh - 54px);background:#201a3d;color:#c9c4e6;padding:14px 10px}
+nav a{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:7px;cursor:pointer}nav a.on{background:#ffffff22;color:#fff}nav small{display:block;margin:16px 12px 4px;font-size:11px;opacity:.6;text-transform:uppercase}
+main{flex:1;padding:20px 28px 60px;min-width:0}.head{display:flex;align-items:center;gap:12px;margin-bottom:16px}.head h1{margin:0;font-size:22px;flex:1}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.box{background:#fff;border:1px solid #e3e5ee;border-radius:12px;padding:16px}.box span{font-size:12px;color:#6d7385}.box b{display:block;font-size:24px}.box small{color:#1d8a4e}
+.sk{height:92px;border-radius:12px;background:linear-gradient(90deg,#e6e8ef 25%,#f5f6fa 50%,#e6e8ef 75%);background-size:400% 100%;animation:s 1.2s infinite}.sk.big{height:260px;margin-top:16px}@keyframes s{to{background-position:-100% 0}}
+.chart{margin-top:16px;display:flex;align-items:flex-end;gap:14px;height:200px}.chart i{flex:1;background:#b6a3ef;border-radius:5px 5px 0 0}
+table{width:100%;border-collapse:collapse;margin-top:16px;background:#fff;border-radius:10px}td,th{padding:8px 12px;border-bottom:1px solid #eee;text-align:left}
+.dd{position:relative}.list{position:absolute;right:0;top:40px;background:#fff;border:1px solid #dcdfe8;border-radius:8px;box-shadow:0 10px 24px #0002;width:210px;z-index:4}.list[hidden]{display:none}.list div{padding:9px 14px;cursor:pointer}.list div:hover{background:#f1eefc}
+form{max-width:520px}form label{display:block;font-weight:600;margin:14px 0 4px}form input,form textarea{width:100%;padding:9px 11px;border:1px solid #cfd3df;border-radius:7px;font:inherit}
+.go{margin-top:18px;background:#5b36c9;color:#fff;border:0;border-radius:7px;padding:10px 20px;cursor:pointer}.ok{color:#1d8a4e;margin-left:12px}
+</style></head><body>
+<header><b>&#9679; Lumen Analytics</b><button class="hb">Acme workspace &#9662;</button><span class="sp"></span><button class="hb">Invite</button><button class="hb">Export</button><button class="hb" aria-label="Help">?</button></header>
+<div class="wrap"><nav id="nav"></nav><main id="main"></main></div>
+<script>
+const $ = (i) => document.getElementById(i), Q = ["Q1 2026","Q2 2026","Q3 2026","Q4 2026"], M = ["Jan to Mar","Apr to Jun","Jul to Sep","Oct to Dec"];
+const R = {
+ revenue: ["Revenue", [["Gross revenue",["$401,900","$455,200","$517,650","$588,300"]],["Net revenue",["$372,140","$421,870","$482,300","$540,910"]],["Refunds",["$8,420","$9,960","$10,115","$12,040"]],["Average order value",["$61.20","$63.75","$64.10","$70.05"]]]],
+ signups: ["Signups", [["Site visitors",["38,210","41,556","44,902","52,380"]],["New signups",["1,027","1,155","1,284","1,492"]],["Trial starts",["402","466","519","601"]],["Activation rate",["34%","36%","39%","37%"]]]],
+ support: ["Support", [["Tickets opened",["820","790","915","1,040"]],["Median first response",["58 min","51 min","42 min","47 min"]],["Median resolution",["9 h","8 h","7 h","8 h"]],["Satisfaction",["91%","92%","94%","90%"]]]],
+ retention: ["Retention", [["Monthly churn",["3.1%","2.9%","2.6%","2.8%"]],["Returning customers",["1,902","2,044","2,190","2,377"]],["Expansion revenue",["$22,400","$25,100","$27,900","$31,200"]],["Accounts lost",["61","58","54","60"]]]]};
+const period = {revenue: 3, signups: 3, support: 3, retention: 3}, draft = {net: "", signups: "", response: "", comment: ""};
+let at = "overview", turn = 0;
+if (!keep().saved) keep({saved: "no"});
+function nav() {
+  const link = (k, t, i) => `<a href="#${k}" class="${k === at ? "on" : ""}"><svg viewBox="0 0 24 24"><path d="${i}"/></svg>${t}</a>`;
+  $("nav").innerHTML = link("overview","Overview","M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z") + "<small>Reports</small>" + Object.entries(R).map(([k, r]) => link(k, r[0], "M4 20V10M10 20V4M16 20v-7M22 20H2")).join("") + "<small>Board pack</small>" + link("notes","Board notes","M5 3h11l3 3v15H5zM8 9h8M8 13h8M8 17h5") + "<small>Admin</small><a>Data sources</a><a>Alerts</a><a>Settings</a>";
+}
+async function report(k, mine) {
+  const [name, rows] = R[k], p = period[k];
+  $("main").innerHTML = `<div class="head"><h1>${name}</h1><label for="period">Period</label><div class="dd"><button class="hb" id="period" aria-haspopup="listbox">${Q[p]} &#9662;</button><div class="list" id="list" role="listbox" hidden>${Q.map((q, i) => `<div role="option" data-p="${i}" aria-selected="${i === p}">${q} (${M[i]})</div>`).join("")}</div></div><button class="hb">Share</button></div><div id="body"><div class="tiles">${'<div class="sk"></div>'.repeat(4)}</div><div class="sk big"></div></div>`;
+  await late(700 + Math.floor(Math.random() * 500)); if (mine !== turn) return;
+  $("body").innerHTML = `<div class="tiles">${rows.map(([n, v]) => `<div class="box"><span>${n}</span><b>${v[p]}</b><small>${Q[p]}</small></div>`).join("")}</div>
+<div class="box chart">${[40,62,55,70,66,81,74,90,72,85,95,88].map((h) => `<i style="height:${(h + p * 7) % 100 + 8}%"></i>`).join("")}</div>
+<table><tr><th>Segment</th><th>Share</th><th>Change</th></tr><tr><td>Online</td><td>64%</td><td>+4%</td></tr><tr><td>Partners</td><td>23%</td><td>+1%</td></tr><tr><td>Retail</td><td>13%</td><td>-2%</td></tr></table>`;
+}
+function draw() {
+  at = location.hash.slice(1) || "overview"; const mine = ++turn; nav();
+  if (R[at]) return report(at, mine);
+  if (at === "notes") {
+    const f = (id, t, ph) => `<label for="${id}">${t}</label><input id="${id}" value="${draft[id].replace(/"/g, "&quot;")}" placeholder="${ph}" autocomplete="off">`;
+    $("main").innerHTML = `<div class="head"><h1>Board notes</h1></div><div class="box"><p style="margin:0">Headline figures for the next board meeting. Copy them from the reports for the quarter you are writing up.</p><form id="form">${f("net","Net revenue","Amount")}${f("signups","New signups","Count")}${f("response","Median first response","Time")}<button class="go">Save notes</button><span class="ok" id="ok" role="status"></span></form></div>`;
+    $("form").oninput = (e) => draft[e.target.id] = e.target.value;
+    $("form").onsubmit = (e) => { e.preventDefault(); if (!draft.net || !draft.signups || !draft.response) { $("ok").textContent = "Fill in all three figures."; return; } keep({saved: "yes", net: draft.net, signups: draft.signups, response: draft.response}); $("ok").textContent = "Notes saved"; };
+    return;
+  }
+  $("main").innerHTML = `<div class="head"><h1>Good morning, Sam</h1></div><div class="tiles">${[["Visitors today","1,204"],["Open alerts","2"],["Data freshness","5 min"],["Dashboards","7"]].map(([n, v]) => `<div class="box"><span>${n}</span><b>${v}</b></div>`).join("")}</div><div class="box" style="margin-top:16px"><h3>Recent activity</h3><p>Lena exported the Retention report.</p><p>Kofi added a data source.</p><p>A weekly digest was sent to 12 people.</p></div>`;
+}
+document.addEventListener("click", (e) => {
+  const list = $("list"); if (!list) return;
+  if (e.target.id === "period") { list.hidden = !list.hidden; return; }
+  if (e.target.dataset.p !== undefined) { period[at] = +e.target.dataset.p; const mine = ++turn; report(at, mine); return; }
+  list.hidden = true;
+});
+addEventListener("hashchange", () => { draw(); scrollTo(0, 0); });
+draw();
+</script></body></html>

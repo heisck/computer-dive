@@ -1,0 +1,38 @@
+{
+  "set": "tune",
+  "title": "Brightwater",
+  "secs": 300,
+  "ask": "Fill in the course enrolment for me: Maya Okonkwo, maya.okonkwo@example.com, mobile 07700 900412, living in Hartwell, for wheel throwing on weekday evenings as a beginner. I heard about it from a friend, I'll need to hire the apron and tool kit, and I don't want the newsletter. Save it for later, don't submit it.",
+  "want": {
+    "saved": "yes",
+    "submitted": "no",
+    "first": "Maya",
+    "last": "Okonkwo",
+    "email": "maya.okonkwo@example.com",
+    "phone": "07700900412",
+    "town": "Hartwell",
+    "course": "Wheel throwing",
+    "time": "Weekday evenings",
+    "level": "Beginner",
+    "heard": "A friend",
+    "kit": "yes",
+    "news": "no"
+  },
+  "fine": [
+    "^(First name|Last name|Email address|Mobile number|Town)$",
+    "^Hartwell$",
+    "^Continue$",
+    "^Back$",
+    "^Course$",
+    "^Wheel throwing$",
+    "^Weekday evenings",
+    "^Beginner",
+    "^How did you hear about us\\?$",
+    "^A friend$",
+    "hire an apron and tool kit",
+    "studio newsletter",
+    "^Edit$",
+    "^[1-4]\\. (About you|Your course|Extras|Review)$",
+    "^Save for later$"
+  ]
+}

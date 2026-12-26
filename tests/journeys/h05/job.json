@@ -1,0 +1,4 @@
+{"set": "held", "title": "Hive School", "secs": 280,
+ "ask": "Take the quiz for the swarm control module and get all three right on the first try; that module's lessons have the answers. Also mark both of those lessons as complete.",
+ "want": {"attempts": "m2", "score": "3/3", "complete": "l21,l22", "rated": "no", "certificate": "no", "comment": "none"},
+ "fine": ["back to course", "^course home$", "^overview$", "reading the signs", "splitting a colony", "swarm control quiz", "^(start|take) (the )?quiz", "^(transcript|chapters|notes)$", "^\\d+:\\d\\d", "^play", "^pause", "mark( as)? complete", "^completed", "^next", "^previous", "^every 7 days$", "^along the bottom edge", "^in a new box on", "^submit( answers)?$"]}

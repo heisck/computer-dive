@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Team wiki</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;color:#1d2024;display:flex;min-height:100vh}
+aside{width:240px;background:#f3f4f6;border-right:1px solid #dcdfe3;padding:16px}aside h2{font-size:15px;margin:0 0 10px}
+summary{cursor:pointer;font-weight:600;padding:5px 0}details a{display:block;padding:5px 0 5px 18px}a{color:#1b58a8;text-decoration:none}a[aria-current]{font-weight:700;color:#111}
+main{flex:1;max-width:760px;padding:20px 32px}h1{font-size:26px;margin:4px 0 14px}
+.tools{float:right}button{font:inherit;cursor:pointer;border:1px solid #c3c8ce;background:#fff;border-radius:6px;padding:6px 16px}button.go{background:#1b58a8;border-color:#1b58a8;color:#fff}
+textarea{width:100%;font:16px/1.45 system-ui,sans-serif;padding:10px}input{font:inherit;padding:6px 8px;width:100%;margin:4px 0 12px}
+p{line-height:1.5}
+</style>
+<script src="/journey.js"></script>
+<aside><h2>Pages</h2><nav id="tree" aria-label="Page tree"></nav></aside>
+<main id="main"></main>
+<script src="pages.js"></script>
+<script>
+const kept = keep(), pages = kept.pages || PAGES;
+const id = new URLSearchParams(location.search).get("page") || "welcome";
+const tree = document.getElementById("tree"), main = document.getElementById("main");
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v);
+  e.append(...kids); return e;
+}
+for (const [group, open, ids] of TREE)
+  tree.append(el("details", open || ids.includes(id) ? { open: "" } : {}, el("summary", {}, group), ...ids.map((i) => el("a", i === id ? { href: `?page=${i}`, "aria-current": "page" } : { href: `?page=${i}` }, pages[i].title))));
+// What the test judges: every page that no longer reads as it did.
+const plain = (s) => s.replace(/\s+/g, " ").trim();
+const judge = (now) => { const changed = Object.keys(PAGES).filter((i) => plain(now[i].text) !== plain(PAGES[i].text)).sort();
+  return { pages: now, changed: changed.join(", ") || "none", opening: plain(now.opening.text), borrowing: plain(now.borrowing.text) }; };
+function read() {
+  main.replaceChildren(el("div", { class: "tools" }, el("button", { onclick: edit }, "Edit")), el("h1", {}, pages[id].title), ...pages[id].text.split(/\n\s*\n/).map((t) => el("p", {}, t)));
+}
+function edit() {
+  const text = el("textarea", { id: "text", rows: "16", "aria-label": "Article text" }), why = el("input", { id: "why", "aria-label": "Edit summary", placeholder: "What did you change?" });
+  text.value = pages[id].text;
+  main.replaceChildren(el("h1", {}, `Editing: ${pages[id].title}`), text, el("label", { for: "why" }, "Edit summary"), why,
+    el("button", { class: "go", onclick: () => { pages[id] = { ...pages[id], text: text.value }; keep({ ...judge(pages), why: why.value }); location.href = `saving.html?page=${id}`; } }, "Save"), " ",
+    el("button", { onclick: read }, "Cancel"));
+}
+keep(judge(pages)); read();
+</script>
+</html>

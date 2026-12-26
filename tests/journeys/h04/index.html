@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Account settings - Cadenza</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;color:#23222a;background:#faf8f6}button,select,input,textarea{font:inherit}button{cursor:pointer}
+header{display:flex;gap:20px;align-items:center;padding:10px 24px;background:#fff;border-bottom:1px solid #e8e3de}header b{font-size:18px;color:#a3455b;margin-right:auto}header a{color:#555;text-decoration:none}
+.layout{display:flex;gap:22px;padding:20px 24px;max-width:1160px;margin:auto}nav{width:190px;flex:none}nav button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 12px;border-radius:8px}nav button.on{background:#f3e3e7;color:#8c2d45;font-weight:600}
+main{flex:1;min-width:0}.card{background:#fff;border:1px solid #e8e3de;border-radius:12px;padding:16px 20px;margin-bottom:14px}.card h3{margin:0 0 8px}
+.line{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:8px 0;border-bottom:1px solid #f0ece8}.line small{display:block;color:#847e78}
+.sw{width:42px;height:24px;border-radius:12px;background:#ccc6c0;position:relative;cursor:pointer;flex:none}.sw:after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:3px;left:3px}.sw.on{background:#a3455b}.sw.on:after{left:21px}
+select{padding:4px 8px;border:1px solid #cfc8c1;border-radius:6px;background:#fff}.btn{background:#a3455b;color:#fff;border:0;border-radius:8px;padding:8px 18px}.btn.alt{background:#fff;color:#444;border:1px solid #cfc8c1}
+.dev{display:flex;justify-content:space-between;width:100%;border:0;border-bottom:1px solid #f0ece8;background:none;padding:10px 0;text-align:left}.dev *{pointer-events:none}
+.side{width:220px;flex:none;font-size:13px}.veil{position:fixed;inset:0;background:#2008;display:grid;place-items:center}.dlg{background:#fff;border-radius:14px;padding:22px;width:400px;position:relative}
+.x{position:absolute;right:10px;top:8px;border:0;background:none;font-size:20px}
+</style></head><body>
+<header><b>Cadenza</b><a href="#">Find a teacher</a><a href="#">My lessons</a><a href="#">Messages (2)</a><a href="#">Practice room</a><a href="#">Robin T.</a></header>
+<div class="layout"><nav id="nav"></nav><main id="main"></main>
+<aside class="side"><div class="card"><b>Next lesson</b><br>Cello with Mr. Adeyemi<br>Tuesday 17:00, Room 3</div><div class="card"><b>Refer a friend</b><br>You both get a free half hour.<br><a href="#">Copy your link</a></div>
+<div class="card"><b>Help</b><br><a href="#">Changing lesson times</a><br><a href="#">Instrument hire</a><br><a href="#">Contact support</a></div></aside></div>
+<div id="modal"></div>
+<script>
+const first = {quiet:false, from:"23:00", until:"06:00", lesson:"Text message", weekly:"Email", offers:false, messages:"Push notification", forum:true};
+const devices = [["laptop","Robin's laptop","Firefox on Fedora","Active now"],["phone","Phone","Cadenza app","2 hours ago"],["studio-tablet","Studio tablet","Cadenza app","Yesterday"],["kitchen-tablet","Kitchen tablet","Cadenza app","Last active 14 April"],["work","Work computer","Chrome on Windows","3 weeks ago"]];
+const saved = keep().saved_settings || {...first};
+let draft = {...saved}, tab = "Profile", promo = false, dev = null, confirm = false, out = keep().out || [], note = "";
+if (!keep().quiet) keep({quiet:"off 23:00-06:00", reminders:"Text message", signed_out:"none", other:"unchanged", trial:"no", closed:"no"});
+const $ = (s) => document.querySelector(s);
+const sw = (key, title, sub) => `<div class="line"><div><span id="l-${key}">${title}</span><small>${sub}</small></div><div class="sw ${draft[key]?"on":""}" data-sw="${key}" aria-label="${title}"></div></div>`;
+const sel = (key, title, sub, opts) => `<div class="line"><div><label for="s-${key}">${title}</label><small>${sub}</small></div><select id="s-${key}" data-sel="${key}" aria-label="${title}">${opts.map((o) => `<option ${draft[key]===o?"selected":""}>${o}</option>`).join("")}</select></div>`;
+const hours = Array.from({length: 24}, (_, i) => String(i).padStart(2, "0") + ":00"), ways = ["Text message","Email","Push notification","Don't send"];
+function page() {
+  if (tab === "Profile") return `<div class="card"><h3>Profile</h3><div class="line"><label for="n">Display name</label><input id="n" value="Robin T."></div><div class="line"><span>Instrument</span><span>Cello, grade 4</span></div><div class="line"><span>Time zone</span><span>London</span></div></div>
+    <div class="card"><h3>Close account</h3><p>This removes your lesson history.</p><button class="btn alt" data-shut>Close my account</button></div>`;
+  if (tab === "Notifications") return `<div class="card"><h3>Quiet hours</h3>${sw("quiet","Quiet hours","Hold texts and pushes overnight")}${sel("from","From","Quiet hours start",hours)}${sel("until","Until","Quiet hours end",hours)}</div>
+    <div class="card"><h3>What we send you</h3>${sel("lesson","Lesson reminders","The day before each lesson",ways)}${sel("weekly","Weekly practice summary","Sunday evenings",ways)}${sel("messages","Messages from teachers","As they arrive",ways)}${sw("offers","Offers and news","A few times a month")}${sw("forum","Forum replies","When someone answers you")}</div>
+    <button class="btn" data-save>Save changes</button> <span id="note">${note}</span>`;
+  if (tab === "Security & devices") { const d = devices.find((x) => x[0] === dev);
+    if (d) return `<p><button class="btn alt" data-back>&larr; Back to devices</button></p><div class="card"><h3>${d[1]}</h3><div class="line"><span>App</span><span>${d[2]}</span></div><div class="line"><span>Activity</span><span>${d[3]}</span></div><div class="line"><span>Location</span><span>Near Leeds</span></div><p><button class="btn" data-ask>Sign out this device</button></p></div>`;
+    return `<div class="card"><h3>Password</h3><div class="line"><span>Last changed in August</span><button class="btn alt">Change password</button></div></div><div class="card"><h3>Where you're signed in</h3>${devices.filter((x) => !out.includes(x[0])).map((x) => `<button class="dev" data-dev="${x[0]}"><span><b>${x[1]}</b><br>${x[2]}</span><span>${x[3]} &rsaquo;</span></button>`).join("")}</div>`; }
+  if (tab === "Billing") return `<div class="card"><h3>Plan</h3><p>Pay as you go. Card ending 0000 (test).</p><button class="btn alt">Update card</button></div>`;
+  return `<div class="card"><h3>Privacy</h3><p>Your recordings are visible only to your teachers.</p></div>`;
+}
+function draw() {
+  $("#nav").innerHTML = ["Profile","Notifications","Security & devices","Billing","Privacy"].map((t) => `<button data-tab="${t}" class="${tab===t?"on":""}">${t}</button>`).join("");
+  $("#main").innerHTML = `<h2 style="margin-top:0">${tab}</h2>` + page();
+  $("#modal").innerHTML = promo === true ? `<div class="veil"><div class="dlg" role="dialog" aria-label="Family plans"><button class="x" data-no>&#215;</button><h3>New: family plans</h3><p>Share lessons across up to four people and save 15%.</p><button class="btn" data-trial>Start free month</button> <button class="btn alt" data-no>Not now</button></div></div>`
+    : confirm ? `<div class="veil"><div class="dlg" role="dialog" aria-label="Sign out device"><h3>Sign out ${devices.find((x) => x[0] === dev)[1]}?</h3><p>It will need the password to sign in again.</p><button class="btn" data-out>Sign out</button> <button class="btn alt" data-cancel>Cancel</button></div></div>` : "";
+}
+function store() {
+  const rest = ["weekly","offers","messages","forum"].every((k) => saved[k] === first[k]);
+  keep({saved_settings: saved, out, quiet: `${saved.quiet?"on":"off"} ${saved.from}-${saved.until}`, reminders: saved.lesson, signed_out: out.join(",") || "none", other: rest ? "unchanged" : "changed"});
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button,[data-sw]"); if (!b) return; const d = b.dataset;
+  // What was not saved is forgotten on leaving the tab. The offer comes up once, on the first change of tab.
+  if (d.tab) { tab = d.tab; dev = null; draft = {...saved}; note = ""; if (promo === false) promo = true; }
+  else if ("no" in d) promo = "done";
+  else if ("trial" in d) { keep({trial: "yes"}); promo = "done"; }
+  else if (d.sw) { draft[d.sw] = !draft[d.sw]; note = "Not saved yet"; }
+  else if ("save" in d) { Object.assign(saved, draft); note = "Saved"; store(); }
+  else if (d.dev) dev = d.dev;
+  else if ("back" in d) dev = null;
+  else if ("ask" in d) confirm = true;
+  else if ("cancel" in d) confirm = false;
+  else if ("out" in d) { out.push(dev); dev = null; confirm = false; store(); }
+  else if ("shut" in d) { keep({closed: "yes"}); b.textContent = "Closure requested"; return; }
+  else return;
+  draw();
+});
+document.addEventListener("change", (e) => { const k = e.target.dataset.sel; if (k) { draft[k] = e.target.value; note = "Not saved yet"; const n = $("#note"); if (n) n.textContent = note; } });
+draw();
+</script></body></html>

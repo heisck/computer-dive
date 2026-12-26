@@ -1,0 +1,4 @@
+{"set": "held", "title": "Trellis", "secs": 220,
+ "ask": "Devi is off this week, so hand both of her blocked tasks to Ravi and bump each of them up to high priority. Leave everything else as it is.",
+ "want": {"changed": "t3:Ravi Shah/High/Blocked, t9:Ravi Shah/High/Blocked", "archived": "none", "created": "none"},
+ "fine": ["^(this sprint|next up|backlog)", "offline map tiles", "payment webhook retries", "^assignee", "^priority", "^ravi( shah)?$", "^high$", "^save changes$", "^(cancel|close)$", "^blocked( only)?$", "^my filters$", "^undo$"]}

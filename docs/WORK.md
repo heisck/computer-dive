@@ -299,6 +299,81 @@ From reading those plays:
 **Held by:** `tests/plays.py` (old: at least 5 checks wrong), `tests/waits.py` (old: 4 more wrong), `bench/kinds.py`, `bench/games.py`, unit tests in `looks.rs`.
 **Unsteady on a busy laptop, in the old build too:** `tests/waits.py` (a wait now and then ends just before what it was for), `tests/reflex.py`, `tests/arrive.py` (72 to 84 % within two frames, wanted 90; old 80), `tests/theirs.py firefox`. One run of `waits.py` in six on the last build saw no movement at all; not found out why.
 
+## I. Fewer rounds
+Asked for on the 26th: fewer look → write → look → write rounds and less time until a program starts, over whole jobs, with no more wrong clicks. Measured with the real model on 29 whole jobs that cross several pages (`tests/journeys`: 17 to work on, 12 kept aside and only run at the end), old and new at the same moment on a desktop each (`bench/rounds.py`): heavy web pages in Chrome and Firefox, phone width, a page that is only drawn, GTK, Qt, LibreOffice, VS Code.
+
+### Result, whole jobs
+Old is work/after as it was (a5cc1bf), new the same with this section's changes, before the review's corrections. The 13 requests of the jobs kept aside, 3 rounds:
+
+| | Old | New |
+|---|---|---|
+| Right | 39 of 39 | 39 of 39 |
+| Wrong clicks | 6 | 0 |
+| Seconds a job: median, p95, mean | 18.9, 37.4, 20.6 | 17.2, 31.1, 18.6 |
+| Rounds a job | 7.28 | 6.69 |
+| Pictures asked for a job | 3.56 | 1.97 |
+| Rounds with a thought, a job; thinking tokens | 3.56; 198 | 3.03; 183 |
+
+Pair by pair the time is 8 % less (95 %: 15 to 0), rounds 10 % (17 to 2). In all 802 → 727 s (−9 %); without the pair that differs most 738 → 692 s (−6 %). Of the 13 medians 8 are lower, 4 higher and 1 about the same (median of the changes −6 %).
+Six of the jobs worked on, 3 rounds: 467 → 376 s (−20 %), but without the job with dates in Firefox (median 40 → 12 s) 336 → 335 s; wrong clicks 13 → 7, right 17 → 18 of 18. **So the gain lies where a date, a drop-down or a dialog is in the way; elsewhere a job takes as long as before.**
+
+After the review's corrections, against work/after at 1f7c33a, one round of all 29 jobs (30 requests): 624 → 554 s (−11 %; without the job that differs most 577 → 533 s, −8 %), wrong clicks 19 → 5, right 29 → 30 of 30. Pair by pair −9 %, but with one round that is −20 to +3 %: the gain is of the same size as before, not proved anew by this run alone. The median job changes by 3 %, 15 are quicker and 11 slower.
+
+### Where a round's time goes
+Of 224 rounds (median ms): until the model's first sign 1848, thinking 513, writing 134, running and looking 1021. From "sent" to the first statement 2385 at the median over 557 rounds, 2020 with neither picture nor thought; a picture adds about 300, a thought about 300, the size (from 7 500–19 000 tokens to 47 000–70 000) 480. Nothing we send makes a round much shorter, so **the only big lever is not needing it**. Below is what made the model look, or try again, in the logs.
+
+### What was wrong, what is now
+| Cause of the extra round | Now | Test |
+|---|---|---|
+| A date or a time was told as three to six fields and filled in one by one | One field, `date "Due" (empty, like 2027-01-31)`, filled in one step, also as it is said ("2:15 pm") | `rounds.py` chrome, firefox |
+| A drop-down needed opening, looking, choosing | `type('Role', 'Editor')` chooses, in pages, GTK and Qt; what it hasn't got is answered with what it has | all four |
+| A click on what a dialog covers went to the dialog, or was told as "not there" | `"Save" is covered by "Rename file" (it has: Cancel \| Apply)`; while the dialog is closing it is waited for | chrome, firefox |
+| A name that isn't there cost the full 4 s | Given up once all is loaded and at rest (2.2 s at the soonest), not while there is a sign that says to wait | all four |
+| `see()` and `read()` right after a click read the screen from before it | They wait until what the click began is at rest | chrome, firefox |
+| `see()` never found a field with a line break in it, so programs that check such a text failed | Found | chrome, firefox |
+| The next click came before the last letters were in, which were lost or went elsewhere: a reply was sent half and then a second one | Waited for, 1 s at most | chrome, firefox |
+| A link that has gone under a bar at the top was told as there, and the click met the bar | The browser is asked what a click there meets; if it is another part of the page, the page is scrolled first | chrome, firefox |
+| `click('Close')` for a dialog on its way closed the browser's window | The window's own Close is never taken for a name | chrome, firefox |
+| The heading of a dialog that is just closing was taken for the button of the same name behind it, and the next entry written over the last | Headings and sentences only once all is at rest | chrome, firefox |
+| A browser tab with the word in its title was taken before the word on the page | The page comes first | chrome, firefox |
+| What a page only fetches as it is scrolled was "not there" | It is gone down to its end, and back if it isn't there (that costs up to 4 s more where the name was wrong) | chrome, firefox |
+| `open('…#other')` left the tab as it was, though that is another page in many web apps | Gone to | unit test |
+| What a program answered with `done(…)` was missing from what the next conversation is told: every job before looked unanswered, and the model answered 3 of 17 new requests with a report ("not yet done") and no program | It is there | `fresh.py` |
+
+### Tried and thrown out
+| Idea | Whole jobs | |
+|---|---|---|
+| Told in the instructions to go on over pages seen before, by name or place | 34 pairs: time +9 % (−6 to +32), rounds +7 % (−7 to +27), wrong clicks 1.00 both | no gain |
+| Told so only at the moment it applies | 16 pairs: time +12 % (−9 to +55), in all 0 %; rounds +8 % (−15 to +49) | no gain |
+| Text only, a picture when asked for | 15 pairs: time +26 % (−9 to +94), rounds +28 % (+1 to +77); pictures asked for 1.9 → 5.6 | worse |
+| Both text and picture always, the picture alone, or other last words in the instructions | Not run with the real model | open |
+| Checking a remembered place before the click | Not built: of 1230 clicks in 85 jobs 272 were by place, and the 88 wrong ones were mostly by name or under a dialog | little to win |
+
+### After a review
+| What could go wrong | Now | Test |
+|---|---|---|
+| In a list that looks for what is typed, its offer `Create "…"` was pressed as if it were an entry | Only what was listed before, or begins with the text | `rounds.py`, second page |
+| Of two names that differ only in brackets the first was taken | Asked which, as for all that fit alike, in our own browser too | `matching.json`, chrome, firefox |
+| `14:30:45` lost its seconds, `14:30:99` and `2027-02-31` were taken | Seconds are written and told, the others refused | unit test, chrome, firefox |
+| What stays covered was clicked all the same with the right button, or where it couldn't be scrolled free | "is covered by …" | chrome, firefox |
+| After a wait it was pressed in a window that the user had gone to meanwhile | Asked right before the press | chrome, firefox |
+| "Österreich" was pasted into a shut drop-down | The list is opened and stepped through | all but GTK |
+| Enter in an open Qt list without seeing where it stood: "Large" took "Large (old)" | Only once the list says it is at that entry | qt |
+| Two number fields for hours and minutes were taken for a time | What can be written in is a field by itself: browsers' own parts can't | chrome, firefox |
+| An hour from 1 to 12 was known by its English name only | By what stands beside it; morning and afternoon by their number | unit test |
+| A choice in a list that takes several was made twice, and so taken back | Not where the entry says that it is chosen | chrome, firefox |
+| A control that is gone cost 2.2 to 4 s; Firefox goes on answering for it | Told within 300 ms, by its state "defunct" | chrome, firefox |
+
+Two more were found on the way. Firefox takes a number set from outside without telling the page: it is typed now. **GTK's lists lost 14 of 34 first clicks, because our hand presses and is gone within a frame:** the pointer now stands on the entry for 60 ms first. Even with a second try 16 of 84 choices failed before, none of 42 after.
+
+### Left
+- Twice in all the runs (once old, once new) the model answered a whole request with a lone `-`, shortly after a fresh conversation. That is also the right answer to what isn't meant for it, so it isn't asked again.
+- A GTK row with a number to turn up and down (`AdwSpinRow`) isn't told of by the toolkit; only the picture shows it.
+- At a load above 30 a menu can come after `see()` has given up on it (1 of 8 runs of `rounds.py` at the large size).
+- `scene.py` at the small size fails in 3 to 4 places (what is told of "Pin", a picture's words, a tab), with these changes and without them.
+- Hours in another language, and lists of an app that take several, are only checked by unit tests or in pages.
+- Not checked: Android (no emulator here), Safari, public web sites, more than one screen.
+
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
 - The language of the programs: 100 lines run in 2 ms.

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Spring leaflet - Draftboard</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:#eef1f4;color:#202328}button,select,input,textarea{font:inherit}button{cursor:pointer;border:1px solid transparent;background:none;border-radius:6px;padding:4px 10px}button:hover{background:#e6eaf0}
+header{background:#fff;padding:8px 18px;display:flex;gap:12px;align-items:center}header b{font-size:16px}header .sp{flex:1}.primary{background:#2458c5;color:#fff}.primary:hover{background:#1c479f}
+#bar button *{pointer-events:none}#bar{background:#f8f9fb;border-block:1px solid #dde1e8;padding:5px 18px;display:flex;gap:4px;align-items:center;position:sticky;top:0;z-index:2;flex-wrap:wrap}
+.work{display:flex;gap:16px;padding:16px;align-items:flex-start;justify-content:center}.outline{width:180px;flex:none;font-size:13px;color:#5a6270}.outline a{display:block;color:inherit;padding:3px 0;text-decoration:none}
+#doc{background:#fff;width:620px;min-width:380px;padding:40px 52px;box-shadow:0 1px 4px #0002;min-height:560px;outline:0;font:15px/1.7 Georgia,serif}#doc h1{font-size:28px;margin:0 0 10px}#doc h2{font-size:19px;margin:18px 0 4px}
+mark{background:#fdeeb0}aside{width:300px;flex:none}.c{background:#fff;border:1px solid #dde1e8;border-radius:9px;padding:10px 12px;margin-bottom:10px}.c.sel{border-color:#2458c5}.c small{color:#7a818d}.c textarea{width:100%;border:1px solid #ccd;border-radius:6px}
+.find{background:#fff;border-bottom:1px solid #dde1e8;padding:6px 18px}.find input{border:1px solid #ccd;border-radius:6px;padding:3px 8px}
+</style></head><body>
+<header><b>Draftboard</b><span>Saltmarsh Museum / Spring visitor leaflet</span><span class="sp"></span>
+  <label for="status">Status</label><select id="status"><option>Draft</option><option>Ready for review</option><option>Approved</option></select>
+  <button id="share">Share</button><button id="publish" class="primary">Publish</button></header>
+<div id="bar"><button data-cmd="undo" aria-label="Undo">&#8630;</button><button data-cmd="redo" aria-label="Redo">&#8631;</button><select aria-label="Text style"><option>Normal text</option><option>Heading 1</option><option>Heading 2</option></select>
+  <button data-cmd="bold" aria-label="Bold"><b>B</b></button><button data-cmd="italic" aria-label="Italic"><i>I</i></button><button data-cmd="underline" aria-label="Underline"><u>U</u></button><button data-cmd="insertUnorderedList">&#8226;&#8801;</button><button>&#128279;</button>
+  <button id="findbtn">Find and replace</button><span style="flex:1"></span><button id="cbtn">Comments (4)</button></div>
+<div class="find" id="find" hidden><input id="f" aria-label="Find" placeholder="Find"> <input id="r" aria-label="Replace with" placeholder="Replace with"> <button id="rep">Replace</button><button id="findclose" aria-label="Close find">&#10005;</button> <span id="found"></span></div>
+<div class="work">
+<nav class="outline"><b>Outline</b><a href="#a">Welcome</a><a href="#b">Opening hours</a><a href="#c">Tickets</a><a href="#d">The café</a><a href="#e">Getting here</a><p><b>Files</b></p><a href="#">Autumn leaflet</a><a href="#">School visits pack</a><a href="#">Volunteer rota</a></nav>
+<div id="doc" contenteditable="true" spellcheck="false" aria-label="Document body" role="textbox" aria-multiline="true"><h1 id="a">Spring at the Saltmarsh Museum</h1>
+<p data-p="intro">Boats, nets and tide tables: three hundred years of life on the estuary, told by the people who lived it.</p>
+<h2 id="b">Opening hours</h2>
+<p data-p="hours">Open daily from 10:00 to 17:00, except Mondays. Last entry is at 16:15.</p>
+<p data-p="lates">Late opening on the first Friday of each month until 20:00.</p>
+<h2 id="c">Tickets</h2>
+<p data-p="price">Adult tickets £9, under-16s free</p>
+<p data-p="members">Members visit free all year and bring one guest on Sundays.</p>
+<h2 id="d">The café</h2>
+<p data-p="cafe">The café by the slipway serves soup, rolls and very strong tea.</p>
+<h2 id="e">Getting here</h2>
+<p data-p="way">Bus 14 stops at the sea wall. There is parking for forty cars behind the boat shed.</p></div>
+<aside id="side" hidden></aside></div>
+<script>
+const doc = document.getElementById("doc"), $ = (id) => document.getElementById(id);
+const first = Object.fromEntries([...doc.querySelectorAll("p[data-p]")].map((p) => [p.dataset.p, p.textContent]));
+const comments = [["c1","Anika Bose","2 days ago","Opening hours","From spring our closing day is Wednesday, not Monday. Please correct this."],["c2","Anika Bose","2 days ago","Tickets","Can the ticket price line be bold? People keep missing it."],
+  ["c3","Tom Aldred","yesterday","The café","Do we still mention the café, now the hours have changed?"],["c4","Priya Sen","yesterday","Getting here","I'll check the parking number with the council."]];
+const old = [["o1","Anika Bose","last week","Welcome","Lovely opening line."]];
+let resolved = [], replies = [], view = "open", replying = null, sel = null;
+keep({edits:"none", bold:"none", resolved:"none", replies:"none", status:"Draft", published:"no", shared:"no", deleted:"none"});
+// What differs from the draft as it was, and what is now in bold.
+function store() {
+  const now = Object.fromEntries([...doc.querySelectorAll("p[data-p]")].map((p) => [p.dataset.p, p.textContent.replace(/\s+/g, " ").trim()]));
+  const edits = Object.keys(first).filter((k) => now[k] !== first[k]).map((k) => k + "=" + (now[k] ?? "(gone)"));
+  let bold = ""; const walk = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+  for (let n; (n = walk.nextNode());) if (!n.parentElement.closest("h1,h2") && getComputedStyle(n.parentElement).fontWeight >= 600) bold += n.textContent;
+  if (doc.querySelectorAll("h1,h2").length !== 5) edits.push("headings");
+  keep({edits: edits.join("; ") || "none", bold: bold.replace(/\s+/g, " ").trim() || "none"});
+}
+function draw() {
+  const list = view === "open" ? comments.filter((c) => !resolved.includes(c[0])) : [...comments.filter((c) => resolved.includes(c[0])), ...old];
+  $("cbtn").textContent = `Comments (${comments.length - resolved.length})`;
+  $("side").innerHTML = `<div style="margin-bottom:8px"><button data-view="open">Open</button><button data-view="resolved">Resolved</button></div>` + list.map(([id, who, when, at, text]) => `<div class="c ${sel===id?"sel":""}"><b>${who}</b> <small>${when} on ${at}</small><p>${text}</p>
+    ${replies.filter((r) => r[0] === id).map((r) => `<p><b>You:</b> ${r[1].replace(/</g, "&lt;")}</p>`).join("")}
+    ${view !== "open" ? "" : replying === id ? `<textarea id="rt" aria-label="Reply to ${who}" rows="2"></textarea><button data-send="${id}" class="primary">Post reply</button>` : `<button data-reply="${id}">Reply</button><button data-resolve="${id}">Resolve</button><button data-del="${id}" aria-label="Delete comment">&#128465;</button>`}</div>`).join("");
+}
+document.addEventListener("mousedown", (e) => { if (e.target.closest("#bar button")) e.preventDefault(); });
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.cmd) { document.execCommand(d.cmd); store(); }
+  else if (b.id === "cbtn") { $("side").hidden = !$("side").hidden; draw(); }
+  else if (b.id === "findbtn") $("find").hidden = false;
+  else if (b.id === "findclose") $("find").hidden = true;
+  else if (b.id === "rep") {
+    const want = $("f").value, walk = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT); let n, hit = 0;
+    while (want && !hit && (n = walk.nextNode())) if (n.textContent.includes(want)) { n.textContent = n.textContent.replace(want, $("r").value); hit = 1; }
+    $("found").textContent = hit ? "Replaced 1" : "Not found"; store();
+  }
+  else if (b.id === "share") { keep({shared: "yes"}); b.textContent = "Link copied"; }
+  else if (b.id === "publish") { keep({published: "yes"}); b.textContent = "Published"; }
+  else if (d.view) { view = d.view; replying = null; draw(); }
+  else if (d.reply) { replying = d.reply; sel = d.reply; draw(); $("rt").focus(); }
+  else if (d.resolve) { resolved.push(d.resolve); keep({resolved: [...resolved].sort().join(",")}); draw(); }
+  else if (d.del) { comments.splice(comments.findIndex((c) => c[0] === d.del), 1); keep({deleted: d.del}); draw(); }
+  else if (d.send) { const t = $("rt").value.trim(); if (!t) return; replies.push([d.send, t]); replying = null; keep({replies: replies.map((r) => r.join(": ")).join(" | ")}); draw(); }
+});
+doc.addEventListener("input", store);
+$("status").addEventListener("change", (e) => keep({status: e.target.value}));
+</script></body></html>

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Daybook calendar</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;color:#1d2024;padding:12px 18px;background:#fff}
+button,input{font:inherit}button{cursor:pointer}
+header{display:flex;gap:12px;align-items:center;margin-bottom:8px}header h1{font-size:22px;margin:0 8px}
+header button{border:1px solid #c8ccd1;background:#fff;border-radius:6px;padding:5px 12px}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);border-left:1px solid #dde0e4;border-top:1px solid #dde0e4}
+.name{font-weight:600;text-align:center;padding:4px;border-right:1px solid #dde0e4;border-bottom:1px solid #dde0e4}
+.day{height:104px;overflow:hidden;border-right:1px solid #dde0e4;border-bottom:1px solid #dde0e4;padding:2px 4px;cursor:pointer}
+.day.out{background:#f4f5f6;cursor:default}
+.num{border:0;background:none;padding:0 4px}
+.chip{display:block;width:100%;border:0;border-radius:5px;color:#fff;text-align:left;font-size:13px;padding:1px 6px;margin-top:2px;white-space:nowrap;overflow:hidden}
+dialog{border:1px solid #c8ccd1;border-radius:12px;padding:18px 22px;width:400px;box-shadow:0 12px 40px #0004}dialog h2{margin:0 0 12px;font-size:19px}
+dialog::backdrop{background:#0005}
+.row{margin:10px 0}.row label{display:inline-block;width:92px}.row input{padding:4px 6px}
+.swatch{width:30px;height:30px;border-radius:15px;border:2px solid #fff;margin-right:6px;vertical-align:middle}.swatch[aria-pressed=true]{outline:3px solid #1d2024}
+.foot{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}.foot button{border:1px solid #c8ccd1;background:#fff;border-radius:6px;padding:6px 16px}.foot .go{background:#1f5fbf;border-color:#1f5fbf;color:#fff}
+</style>
+<script src="/journey.js"></script>
+<header><button id="prev" aria-label="Previous month">‹</button><h1 id="month"></h1><button id="next" aria-label="Next month">›</button><button id="today">Today</button><button id="new">New event</button></header>
+<div class="grid" id="grid"></div>
+<dialog id="box"></dialog>
+<script>
+const COLOURS = { Blue: "#2f6fd0", Red: "#c8403a", Orange: "#c97512", Green: "#2f8a4c", Purple: "#7b4bb3", Grey: "#646d78" };
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const two = (n) => String(n).padStart(2, "0");
+const ev = (date, start, end, colour, title) => ({ date, start, end, colour, title });
+const kept = keep();
+let events = kept.all || [ev("2027-03-01", "09:00", "09:30", "Grey", "Rent due"), ev("2027-03-04", "19:00", "20:30", "Orange", "Book club"), ev("2027-03-12", "08:30", "10:00", "Red", "Car service"),
+  ev("2027-03-22", "14:00", "15:00", "Blue", "Team review"), ev("2027-03-26", "11:00", "11:45", "Grey", "Car wash")];
+let year = kept.year ?? 2027, month = kept.month ?? 2;
+const box = document.getElementById("box");
+const save = () => keep({ all: events, year, month, events: events.map((e) => `${e.date} ${e.start}-${e.end} ${e.colour} ${e.title.replace(/\s+/g, " ").trim().replace(/[.]+$/, "")}`).sort().join("; ") });
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v);
+  e.append(...kids); return e;
+}
+const spoken = (date) => { const [y, m, d] = date.split("-").map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; };
+function draw() {
+  document.getElementById("month").textContent = `${MONTHS[month]} ${year}`;
+  const lead = (new Date(year, month, 1).getDay() + 6) % 7, days = new Date(year, month + 1, 0).getDate();
+  const grid = document.getElementById("grid");
+  grid.replaceChildren(...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((n) => el("div", { class: "name" }, n)));
+  for (let i = 0; i < Math.ceil((lead + days) / 7) * 7; i++) {
+    const d = i - lead + 1;
+    if (d < 1 || d > days) { grid.append(el("div", { class: "day out" })); continue; }
+    const date = `${year}-${two(month + 1)}-${two(d)}`;
+    grid.append(el("div", { class: "day", role: "group", "aria-label": spoken(date), onclick: () => form(null, date) }, el("button", { class: "num", "aria-label": spoken(date) }, String(d)),
+      ...events.filter((e) => e.date === date).sort((a, b) => a.start.localeCompare(b.start)).map((e) =>
+        el("button", { class: "chip", style: `background:${COLOURS[e.colour]}`, "aria-label": `${e.title}, ${e.start}`, onclick: (c) => { c.stopPropagation(); look(e); } }, `${e.start} ${e.title}`))));
+  }
+}
+function look(e) {
+  box.replaceChildren(el("h2", {}, e.title), el("p", {}, `${spoken(e.date)}, ${e.start} to ${e.end}`), el("p", {}, `Colour: ${e.colour}`), el("div", { class: "foot" },
+    el("button", { onclick: () => { events = events.filter((x) => x !== e); done(); } }, "Delete"), el("button", { onclick: () => box.close() }, "Close"), el("button", { class: "go", onclick: () => form(e, e.date) }, "Edit")));
+  if (!box.open) box.showModal();
+}
+function form(e, date) {
+  let colour = e?.colour || "Blue";
+  const field = (id, label, type, value) => el("div", { class: "row" }, el("label", { for: id }, label), el("input", { id, type, value, autocomplete: "off" }));
+  const swatches = Object.entries(COLOURS).map(([name, hex]) => el("button", { type: "button", class: "swatch", style: `background:${hex}`, title: name, "aria-pressed": String(name === colour),
+    onclick: () => { colour = name; for (const s of swatches) s.setAttribute("aria-pressed", String(s.title === name)); } }));
+  const warn = el("p", { role: "alert", style: "color:#c8403a;margin:4px 0" });
+  const f = el("form", { novalidate: "", onsubmit: (s) => {
+      s.preventDefault();
+      const v = (id) => f.querySelector(`#${id}`).value, now = ev(v("date"), v("start"), v("end"), colour, v("title").trim());
+      if (!now.title || !now.date || !now.start || !now.end) { warn.textContent = "Give the event a title, a date, a start time and an end time."; return; }
+      if (e) Object.assign(e, now); else events.push(now);
+      done();
+    } },
+    el("h2", {}, e ? "Edit event" : "New event"), field("title", "Title", "text", e?.title || ""), field("date", "Date", "date", date),
+    field("start", "Start time", "time", e?.start || ""), field("end", "End time", "time", e?.end || ""), el("div", { class: "row", role: "group", "aria-label": "Colour" }, el("label", {}, "Colour"), ...swatches), warn,
+    el("div", { class: "foot" }, el("button", { type: "button", onclick: () => box.close() }, "Cancel"), el("button", { type: "submit", class: "go" }, "Save")));
+  box.replaceChildren(f);
+  if (!box.open) box.showModal();
+  f.querySelector("#title").focus();
+}
+function done() { box.close(); save(); draw(); }
+const turn = (by) => { month += by; if (month < 0) { month = 11; year--; } if (month > 11) { month = 0; year++; } save(); draw(); };
+document.getElementById("prev").onclick = () => turn(-1);
+document.getElementById("next").onclick = () => turn(1);
+document.getElementById("today").onclick = () => { const n = new Date(); year = n.getFullYear(); month = n.getMonth(); save(); draw(); };
+document.getElementById("new").onclick = () => form(null, `${year}-${two(month + 1)}-01`);
+save(); draw();
+</script>
+</html>

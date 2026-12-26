@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tallyfield Admin - Member</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1d2433;background:#f4f6fa}
+button>*,a>*{pointer-events:none}
+header{position:sticky;top:0;z-index:5;height:56px;display:flex;align-items:center;gap:14px;padding:0 20px;background:#1f2a44;color:#fff}
+header b{font-size:17px;flex:1}
+.wrap{display:flex;align-items:flex-start}
+nav{width:216px;position:sticky;top:56px;height:calc(100vh - 56px);background:#fff;border-right:1px solid #e2e6ef;padding:14px 10px}
+nav a{display:block;padding:8px 12px;border-radius:7px;color:#3b4560;text-decoration:none}nav a.on{background:#e8edfb;color:#2b4acb;font-weight:600}
+main{flex:1;padding:18px 26px 60px;max-width:980px}
+.back{color:#2b4acb;text-decoration:none}h1{font-size:22px;margin:8px 0 2px}.sub{color:#6b748c;margin:0 0 12px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #e2e6ef;margin-bottom:16px}.tabs button{background:none;border:0;padding:9px 14px;cursor:pointer;border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{border-color:#2b4acb;font-weight:600}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:18px;align-items:start}
+.box{background:#fff;border:1px solid #e2e6ef;border-radius:10px;padding:18px}
+.f{display:grid;grid-template-columns:130px 1fr;align-items:center;margin-bottom:12px}
+input,select{padding:8px 10px;border:1px solid #cfd5e3;border-radius:7px;font:inherit;width:100%;max-width:320px;background:#fff}
+.sw{width:44px;height:24px;border-radius:20px;border:0;background:#c3c9d8;position:relative;cursor:pointer;padding:0}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
+.sw[aria-checked=true]{background:#2b4acb}.sw[aria-checked=true]::after{left:23px}
+.acts{display:flex;gap:9px;margin-top:18px}.btn{padding:8px 16px;border-radius:7px;border:1px solid #cfd5e3;background:#fff;cursor:pointer;font:inherit}
+.btn.primary{background:#2b4acb;border-color:#2b4acb;color:#fff}.btn.danger{margin-left:auto;color:#b3261e;border-color:#f1c2bd}
+.side h3{margin:0 0 8px;font-size:13px}.side p{margin:0 0 10px;color:#6b748c;font-size:12px}
+</style></head><body>
+<header><b>Tallyfield Admin</b><span>AK</span></header>
+<div class="wrap"><nav><a href="#">Overview</a><a class="on" href="index.html">Members</a><a href="#">Teams</a><a href="#">Roles &amp; permissions</a><a href="#">Billing</a><a href="#">Audit log</a><a href="#">Settings</a></nav>
+<main>
+<a class="back" href="index.html">&#8249; Back to members</a>
+<h1 id="who"></h1><p class="sub" id="mail"></p>
+<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Profile</button><button role="tab" aria-selected="false">Permissions</button><button role="tab" aria-selected="false">Activity</button></div>
+<div class="cols"><div>
+<div class="box" id="t0">
+ <div class="f"><label for="name">Full name</label><input id="name" readonly></div>
+ <div class="f"><label for="email">Email</label><input id="email" readonly></div>
+ <div class="f"><label for="role">Role</label><select id="role"><option>Viewer</option><option>Editor</option><option>Admin</option><option>Billing</option></select></div>
+ <div class="f"><label for="team">Team</label><select id="team"><option>Design</option><option>Engineering</option><option>Finance</option><option>Marketing</option><option>Sales</option><option>Support</option></select></div>
+ <div class="f"><span>Active</span><div><button class="sw" id="active" role="switch" aria-label="Active"></button></div></div>
+ <div class="acts"><button class="btn primary" id="save">Save</button><button class="btn" id="cancel">Cancel</button><button class="btn danger" id="remove">Remove member</button></div>
+</div>
+<div class="box" id="t1" hidden><p>Permissions follow the role. Viewers read, Editors read and change content, Admins manage people and settings, Billing manages invoices.</p></div>
+<div class="box" id="t2" hidden><p>Signed in from a laptop. Opened 6 documents this week. Last password change 3 months ago.</p></div>
+</div>
+<aside class="box side"><h3>Account</h3><p>Joined March 2025<br>Two-step sign-in: on</p><button class="btn">Resend invite</button><p style="margin-top:10px"><button class="btn">Reset password</button></p></aside></div>
+</main></div>
+<script>
+const id = new URLSearchParams(location.search).get("id"), s = keep(), members = s.members, m = members[id], $ = (i) => document.getElementById(i);
+$("who").textContent = $("name").value = m.name; $("mail").textContent = $("email").value = m.email; $("role").value = m.role; $("team").value = m.team; $("active").setAttribute("aria-checked", m.active);
+$("active").onclick = () => $("active").setAttribute("aria-checked", $("active").getAttribute("aria-checked") !== "true");
+document.querySelectorAll("[role=tab]").forEach((b, n, all) => b.onclick = () => all.forEach((x, i) => { x.setAttribute("aria-selected", i === n); $("t" + i).hidden = i !== n; }));
+/** What differs from the start, so a change to the wrong person shows. */
+function store() {
+  const show = (x) => `${x.role}, ${x.team}, ${x.active ? "active" : "inactive"}`, first = s.first;
+  const changed = Object.keys(first).filter((k) => !members[k] || show(members[k]) !== show(first[k])).sort().join(", ") || "none";
+  const removed = Object.keys(first).filter((k) => !members[k]).join(", ") || "none";
+  const each = {}; for (const k of ["daniel-reyes", "priya-raman", "tomas-lindqvist"]) each[k] = members[k] ? show(members[k]) : "gone";
+  keep({members, changed, removed, ...each});
+}
+$("save").onclick = async () => {
+  m.role = $("role").value; m.team = $("team").value; m.active = $("active").getAttribute("aria-checked") === "true"; store();
+  $("save").textContent = "Saving…"; await late(400); location.href = "index.html?saved=" + encodeURIComponent(m.name);
+};
+$("cancel").onclick = () => location.href = "index.html";
+$("remove").onclick = () => { if (confirm(`Remove ${m.name} from the workspace?`)) { delete members[id]; store(); location.href = "index.html?removed=" + encodeURIComponent(m.name); } };
+</script></body></html>

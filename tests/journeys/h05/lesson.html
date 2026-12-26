@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lesson - Hive School</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div>
+<div class="layout"><main><p><a href="index.html">&larr; Back to course</a></p><h2 id="t" style="margin:0 0 8px"></h2>
+  <div class="video"><button id="play">Play</button><div class="bar"></div><span id="at">0:00</span></div>
+  <div class="tabs" id="tabs"></div><div class="card" id="body"></div>
+  <p><button class="btn" id="mark"></button> <a class="btn alt" id="next"></a></p></main>
+<aside><div class="card"><h3>In this module</h3><div id="others"></div></div><div class="card"><h3>Downloads</h3><a href="#">Inspection sheet</a><br><a href="#">Equipment list</a></div><div class="card"><h3>Sponsor</h3>Cedar frames, cut to order.</div></aside></div>
+<script src="common.js"></script>
+<script>
+const i = Math.max(0, LESSONS.findIndex((l) => l[0] === new URLSearchParams(location.search).get("l"))), [id, mod, title, , chapters] = LESSONS[i];
+let tab = "Overview", ch = 0, playing = false;
+const $ = (s) => document.querySelector(s), title2 = MODULES[mod - 1][1];
+document.title = title + " - Hive School"; $("#t").textContent = title;
+function draw() {
+  $("#tabs").innerHTML = ["Overview","Transcript","Discussion"].map((t) => `<button data-tab="${t}" class="${t===tab?"on":""}">${t}</button>`).join("");
+  $("#body").innerHTML = tab === "Overview" ? `<p>Lesson ${mod}.${LESSONS.filter((l) => l[1] === mod).findIndex((l) => l[0] === id) + 1} of ${title2}. Watch the video or read along in the transcript, chapter by chapter.</p>`
+    : tab === "Transcript" ? `<div style="display:flex;gap:16px"><div style="width:200px;flex:none">${chapters.map((c, k) => `<button class="ch ${k===ch?"on":""}" data-ch="${k}">${c[0]} ${c[1]}</button>`).join("")}</div><p style="margin:0">${chapters[ch][2]}</p></div>`
+    : `<p><b>Pat:</b> My bees ignored all this and did it anyway.<br><b>Lou:</b> Lovely clear video.</p><textarea id="c" aria-label="Add a comment" rows="2" style="width:100%"></textarea><button class="btn alt" id="post">Post comment</button>`;
+  $("#at").textContent = chapters[ch][0]; $("#play").textContent = playing ? "Pause" : "Play";
+  $("#mark").textContent = done().includes(id) ? "Completed ✓" : "Mark as complete";
+  $("#others").innerHTML = LESSONS.filter((l) => l[1] === mod).map((l) => `<a class="les" href="lesson.html?l=${l[0]}" aria-label="${l[2]}"><span>${l[2]}</span><span>${done().includes(l[0]) ? "✓" : ""}</span></a>`).join("") + `<a class="les" href="quiz.html?m=${mod}" aria-label="${title2} quiz"><span>${title2} quiz</span></a>`;
+  const n = LESSONS[i + 1], same = n && n[1] === mod;
+  $("#next").href = same ? "lesson.html?l=" + n[0] : "quiz.html?m=" + mod; $("#next").textContent = same ? "Next lesson" : "Take the quiz";
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.tab) tab = d.tab; else if (d.ch) ch = +d.ch; else if (b.id === "play") playing = !playing;
+  else if (b.id === "mark") { const s = new Set(keep().done || []); if (!done().includes(id)) s.add(id); keep({done: [...s], complete: [...s].sort().join(",") || "none"}); }
+  else if (b.id === "post") { keep({comment: $("#c").value}); b.textContent = "Posted"; return; }
+  else return;
+  draw();
+});
+draw();
+</script></body></html>

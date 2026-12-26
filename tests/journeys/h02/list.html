@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>All cabins - Tarnside Cabins</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div>
+<div class="wrap">
+  <aside class="filters"><b>Filter</b>
+    <p>Shore</p><label><input type="checkbox" data-shore="North shore"> North shore</label><label><input type="checkbox" data-shore="East shore"> East shore</label><label><input type="checkbox" data-shore="South shore"> South shore</label><label><input type="checkbox" data-shore="West shore"> West shore</label>
+    <p>Extras</p><label><input type="checkbox" disabled> Hot tub</label><label><input type="checkbox" disabled> Private jetty</label><label><input type="checkbox" disabled> Sauna</label>
+    <p><a href="#">Map view</a></p><p style="background:#eef3ff;padding:8px;border-radius:8px">Hiring a rowing boat? Ask your host on arrival.</p></aside>
+  <main class="results">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b>14 cabins for 12 - 15 February</b>
+      <span>Sort by <select id="sort" aria-label="Sort by"><option value="">Our picks</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option><option value="name">Name</option></select></span></div>
+    <div id="list"></div><div class="spin" id="more">Loading cabins...</div>
+  </main>
+</div>
+<footer>Prices are per night and include cleaning.</footer>
+<script src="common.js"></script>
+<script>
+// "Our picks" is shuffled anew on every visit.
+const visit = (keep().visits || 0) + 1; keep({visits: visit});
+const picks = [...CABINS].sort((a, b) => ((CABINS.indexOf(a) + 3) * (visit * 2 + 3)) % 17 - ((CABINS.indexOf(b) + 3) * (visit * 2 + 3)) % 17);
+let shown = 0, rows = [], busy = false, turn = 0;
+const list = document.getElementById("list"), more = document.getElementById("more"), sort = document.getElementById("sort");
+function order() {
+  const shores = [...document.querySelectorAll("[data-shore]:checked")].map((x) => x.dataset.shore), by = sort.value;
+  rows = picks.filter((c) => !shores.length || shores.includes(c[4]));
+  if (by === "low") rows.sort((a, b) => a[2] - b[2]); if (by === "high") rows.sort((a, b) => b[2] - a[2]); if (by === "name") rows.sort((a, b) => a[1].localeCompare(b[1]));
+  list.innerHTML = ""; shown = 0; turn++; busy = false; load();
+}
+async function load() {
+  if (busy || shown >= rows.length) return; busy = true; const mine = turn; more.hidden = false; more.textContent = "Loading cabins..."; await late(900); if (mine !== turn) return;
+  for (const [id, name, price, sleeps, shore, heat, , hue] of rows.slice(shown, shown + 4))
+    list.insertAdjacentHTML("beforeend", `<a class="card" href="cabin.html?id=${id}" aria-label="${name}, £${price} a night">${picture(hue, "pic")}<div><h3 style="margin:2px 0">${name}</h3><div>${shore} - sleeps ${sleeps}</div><span class="tag">${heat}</span><span class="tag">Parking</span></div><div class="price"><b>£${price}</b><br>a night</div></a>`);
+  shown += 4; busy = false; more.hidden = shown >= rows.length; more.textContent = "Scroll for more";
+  requestAnimationFrame(() => { if (mine === turn && !more.hidden && more.getBoundingClientRect().top < innerHeight) load(); });
+}
+new IntersectionObserver((e) => e[0].isIntersecting && load()).observe(more);
+addEventListener("scroll", () => { if (!more.hidden && more.getBoundingClientRect().top < innerHeight + 40) load(); });
+sort.addEventListener("change", order); document.querySelectorAll("[data-shore]").forEach((x) => x.addEventListener("change", order));
+order();
+</script></body></html>

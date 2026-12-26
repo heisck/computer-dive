@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tallyfield Admin - Members</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1d2433;background:#f4f6fa}
+svg,button>*,a>*{pointer-events:none}
+header{position:sticky;top:0;z-index:5;height:56px;display:flex;align-items:center;gap:14px;padding:0 20px;background:#1f2a44;color:#fff}
+header b{font-size:17px;width:196px}header input{width:320px;padding:7px 12px;border-radius:8px;border:0}
+header .sp{flex:1}header button{background:none;border:0;color:#cdd5ea;cursor:pointer;font-size:17px;padding:6px}
+.wrap{display:flex;align-items:flex-start}
+nav{width:216px;position:sticky;top:56px;height:calc(100vh - 56px);background:#fff;border-right:1px solid #e2e6ef;padding:14px 10px}
+nav a{display:block;padding:8px 12px;border-radius:7px;color:#3b4560;text-decoration:none}nav a.on{background:#e8edfb;color:#2b4acb;font-weight:600}
+nav small{display:block;margin:16px 12px 6px;color:#8a93a8;text-transform:uppercase;font-size:11px}
+.plan{margin:22px 6px;padding:12px;border-radius:10px;background:#f4f6fa;font-size:12px}
+main{flex:1;padding:22px 26px 60px;min-width:0}
+h1{margin:0 0 4px;font-size:22px}.sub{color:#6b748c;margin:0 0 16px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.card{background:#fff;border:1px solid #e2e6ef;border-radius:10px;padding:12px 14px}.card b{font-size:22px;display:block}.card span{color:#6b748c;font-size:12px}
+.tools{display:flex;gap:8px;margin-bottom:10px}.tools button{padding:7px 12px;border:1px solid #d4d9e6;background:#fff;border-radius:7px;cursor:pointer}
+.tools .primary{margin-left:auto;background:#2b4acb;color:#fff;border-color:#2b4acb}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e6ef;border-radius:10px}
+th{text-align:left;font-size:12px;color:#6b748c;padding:9px 10px;border-bottom:1px solid #e2e6ef}
+td{padding:9px 10px;border-bottom:1px solid #eef0f6;white-space:nowrap}
+tbody tr{cursor:pointer}tbody tr:hover{background:#f7f9fe}td a{color:#1d2433;font-weight:600;text-decoration:none}
+.av{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#dbe3fb;color:#2b4acb;font-size:11px;font-weight:700}
+.pill{padding:2px 9px;border-radius:20px;background:#e6f6ec;color:#1c7a41;font-size:12px}.pill.off{background:#f0f1f4;color:#6b748c}
+td button{border:0;background:none;cursor:pointer;font-size:17px;color:#6b748c}
+#toast{position:fixed;right:22px;bottom:22px;background:#1f2a44;color:#fff;padding:12px 16px;border-radius:9px;display:none;box-shadow:0 8px 24px #0004}
+#toast button{margin-left:14px;background:none;border:0;color:#9fb4ff;cursor:pointer}
+</style></head><body>
+<header><b>Tallyfield Admin</b><input id="q" placeholder="Search members" aria-label="Search members"><span class="sp"></span>
+<button aria-label="Help">?</button><button aria-label="Notifications">&#9873;</button><span class="av">AK</span></header>
+<div class="wrap"><nav>
+<a href="#">Overview</a><a class="on" href="index.html">Members</a><a href="#">Teams</a><a href="#">Roles &amp; permissions</a>
+<small>Workspace</small><a href="#">Billing</a><a href="#">Audit log</a><a href="#">Integrations</a><a href="#">Settings</a>
+<div class="plan"><b>Business plan</b><br>14 of 25 seats used.<br>Renews 1 April.</div></nav>
+<main>
+<h1>Members</h1><p class="sub">People who can sign in to this workspace. Open a member to change what they can do.</p>
+<div class="cards"><div class="card"><span>Total members</span><b>14</b></div><div class="card"><span>Active this week</span><b>11</b></div><div class="card"><span>Pending invites</span><b>2</b></div><div class="card"><span>Seats left</span><b>11</b></div></div>
+<div class="tools"><button>All roles &#9662;</button><button>All teams &#9662;</button><button>Export CSV</button><button class="primary">Invite people</button></div>
+<table><thead><tr><th></th><th>Name</th><th>Email</th><th>Team</th><th>Role</th><th>Status</th><th>Last seen</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+</main></div>
+<div id="toast" role="status"><span></span><button aria-label="Dismiss">Dismiss</button></div>
+<script>
+const seed = [["daniel-okafor","Daniel Okafor","Sales","Viewer","2 hours ago"],["amara-diallo","Amara Diallo","Design","Editor","Yesterday"],["priya-raman","Priya Raman","Design","Viewer","5 minutes ago"],
+["jonas-weber","Jonas Weber","Engineering","Admin","1 hour ago"],["mei-tanaka","Mei Tanaka","Support","Editor","3 days ago"],["carlos-ibarra","Carlos Ibarra","Sales","Viewer","Today"],
+["hannah-cole","Hannah Cole","Marketing","Billing","Last week"],["daniel-reyes","Daniel Reyes","Engineering","Viewer","Today"],["sofia-marino","Sofia Marino","Marketing","Editor","2 days ago"],
+["ibrahim-sesay","Ibrahim Sesay","Support","Viewer","Yesterday"],["elena-petrova","Elena Petrova","Finance","Admin","Today"],["tomas-lindqvist","Tomas Lindqvist","Support","Viewer","4 hours ago"],
+["grace-owusu","Grace Owusu","Finance","Billing","Last week"],["noah-bennett","Noah Bennett","Engineering","Editor","Today"]];
+if (!keep().members) {
+  const m = {}; for (const [id,name,team,role,seen] of seed) m[id] = {name, email: name.toLowerCase().replace(" ",".")+"@tallyfield.example", team, role, seen, active: id !== "grace-owusu"};
+  keep({members: m, first: JSON.parse(JSON.stringify(m)), changed: "none", removed: "none"});
+}
+const members = keep().members, rows = document.getElementById("rows"), q = document.getElementById("q");
+function draw() {
+  const f = q.value.toLowerCase();
+  rows.innerHTML = Object.entries(members).filter(([, m]) => (m.name + m.email + m.team).toLowerCase().includes(f)).map(([id, m]) =>
+    `<tr data-id="${id}"><td><span class="av">${m.name.split(" ").map(w => w[0]).join("")}</span></td><td><a href="member.html?id=${id}">${m.name}</a></td><td>${m.email}</td><td>${m.team}</td><td>${m.role}</td>
+     <td><span class="pill ${m.active ? "" : "off"}">${m.active ? "Active" : "Inactive"}</span></td><td>${m.seen}</td><td><button>&#8943;</button></td></tr>`).join("");
+}
+rows.onclick = (e) => { const tr = e.target.closest("tr"); if (tr && !e.target.closest("a,button")) location.href = "member.html?id=" + tr.dataset.id; };
+q.oninput = draw; draw();
+const p = new URLSearchParams(location.search), toast = document.getElementById("toast"), said = p.get("saved") || p.get("removed");
+if (said) { toast.firstChild.textContent = (p.get("saved") ? "Saved changes to " : "Removed ") + said; toast.style.display = "block"; setTimeout(() => toast.style.display = "none", 5000); history.replaceState(null, "", "index.html"); }
+toast.querySelector("button").onclick = () => toast.style.display = "none";
+</script></body></html>

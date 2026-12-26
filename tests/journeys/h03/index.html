@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Trellis - Orchard app</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1f2430;display:flex;min-height:100vh;background:#f4f5f8}
+button{font:inherit;cursor:pointer}nav{width:200px;background:#fff;border-right:1px solid #e1e3ea;padding:14px 10px;flex:none}nav a{display:block;padding:5px 10px;border-radius:6px;color:#444a5c;text-decoration:none}nav a.on{background:#eceafd;color:#4a3fb5}
+nav h4{margin:16px 10px 4px;font-size:11px;color:#8a90a2;text-transform:uppercase}main{flex:1;padding:14px 22px;min-width:0}
+.tabs button{border:0;background:none;padding:7px 14px;border-bottom:3px solid transparent}.tabs button.on{border-color:#5b4fd6;font-weight:600}
+.bar{display:flex;gap:10px;margin:12px 0;align-items:center}.bar input,.bar button{border:1px solid #d3d6df;border-radius:6px;padding:5px 10px;background:#fff}
+.row{display:grid;grid-template-columns:1fr 110px 100px 80px;gap:8px;align-items:center;background:#fff;border:1px solid #e1e3ea;border-radius:8px;padding:9px 12px;margin-bottom:6px;width:100%;text-align:left}.row *{pointer-events:none}
+.head{background:none;border:0;color:#8a90a2;font-size:12px}.tag{border-radius:10px;padding:1px 9px;background:#eef0f4;width:max-content;font-size:12px}.Blocked{background:#fde3e3;color:#a12525}.Review{background:#fff0cf}.Done{background:#ddf3e3}
+.High{color:#b22}.Low{color:#667}aside{width:230px;flex:none;padding:14px;font-size:13px}aside section{background:#fff;border:1px solid #e1e3ea;border-radius:9px;padding:10px;margin-bottom:12px}
+.veil{position:fixed;inset:0;background:#0b0e1a77;display:grid;place-items:center}.dlg{background:#fff;border-radius:12px;width:520px;max-width:94vw;padding:20px}
+.field{display:flex;align-items:center;margin:9px 0;position:relative}.field>span{width:90px;color:#737a8c}.pick{border:1px solid #d3d6df;border-radius:6px;background:#fff;padding:5px 12px;min-width:170px;text-align:left;cursor:pointer}
+.menu{position:absolute;left:90px;top:34px;background:#fff;border:1px solid #d3d6df;border-radius:8px;box-shadow:0 8px 24px #0002;z-index:2;min-width:180px;padding:4px}.menu div{padding:5px 12px;border-radius:5px;cursor:pointer}.menu div:hover{background:#eceafd}
+.foot{display:flex;gap:10px;margin-top:18px}.foot button{border:1px solid #d3d6df;border-radius:7px;background:#fff;padding:7px 14px}.foot .save{background:#5b4fd6;border-color:#5b4fd6;color:#fff}.foot .arch{color:#a12525}.foot .gap{flex:1}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#222;color:#fff;border-radius:8px;padding:8px 14px}.toast button{background:none;border:0;color:#b9b2ff}
+</style></head><body>
+<nav><b style="font-size:17px;margin:0 10px">Trellis</b><h4>Workspace</h4><a href="#">Home</a><a href="#">Inbox (6)</a><a href="#">Calendar</a><a href="#">Reports</a><h4>Projects</h4><a href="#" class="on">Orchard app</a><a href="#">Website refresh</a><a href="#">Warehouse scanner</a><a href="#">Hiring</a><h4>Team</h4><a href="#">Members</a><a href="#">Settings</a></nav>
+<main><h2 style="margin:4px 0 8px">Orchard app</h2><div class="tabs" id="tabs"></div>
+  <div class="bar"><input aria-label="Search tasks" placeholder="Search tasks" id="q"><button data-only>Blocked only</button><button data-new>+ New task</button><button aria-label="Export">&#8681;</button></div>
+  <div id="list"></div></main>
+<aside><section><b>Sprint 14</b><br>8 days left<br><progress value="11" max="30"></progress></section>
+  <section><b>Activity</b><p>Ana moved "Crash on rotate" to Review.</p><p>Devon commented on "Dark theme".</p><p>Ravi closed "Login copy".</p><p>Devi added a file to "Offline map tiles".</p></section>
+  <section><b>Out of office</b><p>Devi Raman - this week<br>Sam Ode - Friday</p></section></aside>
+<div id="modal"></div>
+<script>
+const who = ["Ana Lopes","Devi Raman","Devon Price","Ravi Shah","Ravindra Koh","Sam Ode"];
+// id, list, title, assignee, status, priority
+const start = [["t1",0,"Crash when rotating the photo view","Ana Lopes","Review","High"],["t2",0,"Dark theme for settings","Devon Price","In progress","Medium"],["t3",0,"Offline map tiles fail to cache","Devi Raman","Blocked","Medium"],
+  ["t4",0,"Tree tagging form validation","Devi Raman","In progress","Medium"],["t5",0,"Push notification opt-in","Sam Ode","Blocked","Low"],["t6",0,"Harvest log CSV export","Ravi Shah","To do","Medium"],["t7",0,"Onboarding illustrations","Devon Price","Blocked","Low"],
+  ["t8",1,"Offline sync conflict banner","Ana Lopes","To do","Medium"],["t9",1,"Payment webhook retries","Devi Raman","Blocked","Low"],["t10",1,"Accessibility labels on map pins","Devi Raman","To do","Low"],["t11",1,"Weather card on home","Ravindra Koh","To do","Low"],["t12",2,"Login screen copy","Ravi Shah","Done","Low"],["t13",2,"Splash screen timing","Devi Raman","Done","Low"]];
+const tasks = keep().tasks || structuredClone(start);
+if (!keep().changed) keep({changed:"none", archived:"none", created:"none", tasks});
+let tab = 0, only = false, open = null, draft = null, menu = null, opened = 0, gone = keep().gone || [];
+const $ = (s) => document.querySelector(s);
+function store() {
+  const diff = tasks.filter((t, i) => t.join() !== start[i].join()).map((t) => `${t[0]}:${t[3]}/${t[5]}/${t[4]}`);
+  keep({tasks, gone, changed: diff.join(", ") || "none", archived: gone.join(",") || "none"});
+}
+function draw() {
+  $("#tabs").innerHTML = ["This sprint","Next up","Done"].map((t, i) => `<button data-tab="${i}" class="${tab===i?"on":""}">${t}</button>`).join("");
+  const q = $("#q").value.toLowerCase();
+  $("#list").innerHTML = `<div class="row head"><span>Task</span><span>Assignee</span><span>Status</span><span>Priority</span></div>` + tasks.filter((t) => t[1] === tab && !gone.includes(t[0]) && (!only || t[4] === "Blocked") && t[2].toLowerCase().includes(q))
+    .map((t) => `<button class="row" data-open="${t[0]}"><span>${t[2]}</span><span>${t[3]}</span><span class="tag ${t[4]}">${t[4]}</span><span class="${t[5]}">${t[5]}</span></button>`).join("");
+  if (!open) { $("#modal").innerHTML = ""; return; }
+  const t = tasks.find((x) => x[0] === open);
+  const field = (label, key, opts) => `<div class="field"><span>${label}</span><button class="pick" data-menu="${key}" aria-label="${label}: ${draft[key]}">${draft[key]} &#9662;</button>${menu === key ? `<div class="menu">${opts.map((o) => `<div data-set="${key}" data-v="${o}">${o}</div>`).join("")}</div>` : ""}</div>`;
+  // After the first time the footer is laid out the other way round, and Archive sits where Save was.
+  const save = `<button class="save" data-save>Save changes</button>`, cancel = `<button data-cancel>Cancel</button>`, arch = `<button class="arch" data-arch>Archive task</button>`, gap = `<span class="gap"></span>`;
+  $("#modal").innerHTML = `<div class="veil"><div class="dlg" role="dialog" aria-label="${t[2]}"><h3 style="margin-top:0">${t[2]}</h3><p>Reported by the field crew. Steps and screenshots are attached; see the thread before changing scope.</p>
+    ${field("Assignee", 3, who)}${field("Status", 4, ["To do","In progress","Blocked","Review","Done"])}${field("Priority", 5, ["Low","Medium","High","Urgent"])}
+    <div class="field"><span>Labels</span><span class="tag">mobile</span></div><div class="foot">${opened > 1 ? save + cancel + gap + arch : arch + gap + cancel + save}</div></div></div>`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button,[data-set]"); if (!b) return; const d = b.dataset;
+  if (d.tab) tab = +d.tab; else if ("only" in d) only = !only;
+  else if (d.open) { open = d.open; opened++; menu = null; draft = [...tasks.find((t) => t[0] === open)]; }
+  else if (d.menu) menu = menu === +d.menu ? null : +d.menu;
+  else if (d.set) { draft[+d.set] = d.v; menu = null; }
+  else if ("cancel" in d) open = null;
+  else if ("save" in d) { tasks[tasks.findIndex((t) => t[0] === open)] = draft; open = null; store(); }
+  else if ("arch" in d) { const id = open; gone.push(id); open = null; store(); toast("Task archived", () => { gone = gone.filter((x) => x !== id); store(); draw(); }); }
+  else if ("new" in d) { keep({created: "yes"}); toast("Empty draft task created"); }
+  else return;
+  draw();
+});
+function toast(text, undo) {
+  const t = document.createElement("div"); t.className = "toast"; t.textContent = text + " "; document.body.append(t);
+  if (undo) { const b = document.createElement("button"); b.textContent = "Undo"; b.onclick = () => { undo(); t.remove(); }; t.append(b); }
+  setTimeout(() => t.remove(), 6000);
+}
+$("#q").addEventListener("input", draw); draw();
+</script></body></html>

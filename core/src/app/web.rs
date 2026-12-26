@@ -112,8 +112,11 @@ fn front_page(url: &str) -> bool {
     bare(url).split_once("://").is_some_and(|u| !u.1.contains(['/', '?']))
 }
 
-/// Whether a tab that shows `there` is what opening `url` is after.
+/// Whether a tab that shows `there` is what opening `url` is after. What comes behind a `#`, if given, is a page of its own in many web apps.
 fn again(url: &str, there: &str) -> bool {
+    if url.split_once('#').is_some_and(|u| !u.1.is_empty()) {
+        return url == there;
+    }
     bare(url) == bare(there) || front_page(url) && home(url).is_none() && site(url) == site(there)
 }
 
@@ -591,6 +594,7 @@ mod tests {
         let there = "https://jspaint.app/#local:3f2a";
         assert!(again("https://jspaint.app", there) && again("https://www.jspaint.app/", there), "the site alone");
         assert!(again("https://shop.example/cart?a=1", "https://shop.example/cart?a=1#top"), "the very page");
+        assert!(!again("https://shop.example/#/cart", "https://shop.example/#/help") && again("https://shop.example/#/cart", "https://shop.example/#/cart"), "a page behind a #");
         assert!(!again("https://shop.example/cart", "https://shop.example/help"), "another page of the site");
         assert!(!again("https://www.youtube.com/", "https://www.youtube.com/watch?v=x"), "one whose front page is known by its name");
         assert!(!again("https://other.example/", there));

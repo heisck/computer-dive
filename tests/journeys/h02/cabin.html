@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Cabin - Tarnside Cabins</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div><div class="detail" id="d"></div>
+<footer>Photos are illustrations.</footer>
+<script src="common.js"></script>
+<script>
+const [id, name, price, sleeps, shore, heat, dogs, hue] = CABINS.find((c) => c[0] === new URLSearchParams(location.search).get("id")) || CABINS[0];
+document.title = name + " - Tarnside Cabins";
+function draw() {
+  const on = saved().includes(id);
+  document.getElementById("d").innerHTML = `<p><a href="list.html">&larr; Back to results</a></p>${picture(hue, "big")}<div class="cols"><div>
+    <h1>${name}</h1><p>${shore} - sleeps ${sleeps} - heating: ${heat.toLowerCase()}</p>
+    <p>A timber cabin a short walk from the water, with a covered porch, a small kitchen and a shelf of well-thumbed books. Mornings here are slow; the ferry horn is about the loudest thing you will hear.</p>
+    <h3>What's included</h3><p><span class="tag">${heat}</span><span class="tag">Bed linen</span><span class="tag">Towels</span><span class="tag">Parking</span><span class="tag">Drying rack</span><span class="tag">Board games</span></p>
+    <h3>Reviews</h3><p>"Warm and tidy, would stay again." - R.<br>"The porch at sunset was worth the trip." - M.<br>"Track is bumpy, take it slowly." - S.</p>
+    <h3>House rules</h3><p>Arrive after 4 pm, leave by 10 am. No smoking indoors. ${dogs ? "Well-behaved dogs are welcome, up to two." : "Sorry, no pets of any kind, including dogs."} No parties or events.</p></div>
+    <div class="box"><b style="font-size:22px">£${price}</b> a night<p>12 - 15 February, 2 guests</p>
+      <button class="btn" id="res">Reserve now</button><p><button class="btn alt" id="fav">${on ? "Remove from shortlist" : "Add to shortlist"}</button></p>
+      <button class="btn alt" id="ask">Message the host</button></div></div>`;
+  document.getElementById("fav").onclick = () => { save(id, !on); draw(); };
+  document.getElementById("res").onclick = (e) => { keep({reserved: id}); e.target.textContent = "Reserved - payment due"; };
+  document.getElementById("ask").onclick = (e) => { keep({enquiry: id}); e.target.textContent = "Message sent"; };
+}
+draw();
+</script></body></html>

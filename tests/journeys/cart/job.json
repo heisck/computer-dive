@@ -1,0 +1,28 @@
+{
+  "set": "tune",
+  "title": "Hearth and Pine",
+  "secs": 300,
+  "ask": "Put the Alder throw blanket in large and sage, the Fell wool socks in medium and charcoal, and the Harbor mug in navy, 400 millilitres, into my cart. Then make it two of the throw blankets, but don't check out.",
+  "want": {
+    "cart": "alder-throw-blanket/Large/Sage x2; fell-wool-socks/M/Charcoal x1; harbor-mug/400 ml/Navy x1",
+    "checkout": "no"
+  },
+  "fine": [
+    "^Alder Throw Blanket",
+    "^Fell Wool Socks",
+    "^Harbor Mug",
+    "^(Large|M|400 ml)$",
+    "^(Sage|Charcoal|Navy)$",
+    "^Add to cart$",
+    "^Keep shopping$",
+    "^Continue shopping$",
+    "^Go to cart$",
+    "^Cart \\(\\d+\\)$",
+    "^Close$",
+    "^Increase quantity of Alder Throw Blanket$",
+    "All products$",
+    "^Shop all$",
+    "^Hearth & Pine$",
+    "^Search the shop$"
+  ]
+}

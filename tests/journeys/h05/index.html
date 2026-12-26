@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Backyard Beekeeping - Hive School</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div>
+<div class="layout"><main><h1 style="margin:0">Backyard Beekeeping</h1><p>A year with your first colony, in three modules. Taught by Imogen Vale.</p><div id="mods"></div></main>
+<aside><div class="card"><h3>Your progress</h3><progress id="p" max="6"></progress><p>Finish every lesson and quiz to unlock your certificate.</p><button class="btn alt" id="cert">Request certificate</button></div>
+  <div class="card"><h3>Rate this course</h3><button class="btn alt" data-rate="1" aria-label="1 star">&#9733;</button> <button class="btn alt" data-rate="3" aria-label="3 stars">&#9733;3</button> <button class="btn alt" data-rate="5" aria-label="5 stars">&#9733;5</button></div>
+  <div class="card"><h3>Coming up</h3>Live question evening, first Thursday of the month.<br><a href="#">Add to calendar</a></div>
+  <div class="card"><h3>Students also take</h3><a href="#">Making candles</a><br><a href="#">Orchard pruning</a><br><a href="#">Mead at home</a></div></aside></div>
+<footer>Hive School is a made-up learning site.</footer>
+<script src="common.js"></script>
+<script>
+document.getElementById("mods").innerHTML = MODULES.map(([m, t]) => `<div class="card"><h3>Module ${m}: ${t}</h3>` + LESSONS.filter((l) => l[1] === m).map((l) => `<a class="les" href="lesson.html?l=${l[0]}" aria-label="${l[2]}"><span>&#9654; ${l[2]}</span><span>${done().includes(l[0]) ? "Completed" : l[3]}</span></a>`).join("")
+  + `<a class="les" href="quiz.html?m=${m}" aria-label="${t} quiz"><span>&#9998; ${t} quiz</span><span>3 questions</span></a></div>`).join("");
+document.getElementById("p").value = done().length;
+document.addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.rate) keep({rated: b.dataset.rate}); if (b.id === "cert") { keep({certificate: "requested"}); b.textContent = "Requested"; } });
+</script></body></html>

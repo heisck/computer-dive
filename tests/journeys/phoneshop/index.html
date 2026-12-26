@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Forkful delivery</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;color:#1b1b1f;background:#fafafa;padding-bottom:140px}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid #e6e6e6;padding:12px 16px;z-index:2}header h1{font-size:20px;margin:0}
+header .top{display:flex;gap:12px;align-items:center}
+button{font:inherit;cursor:pointer;color:inherit}
+.back{border:0;background:none;font-size:24px;padding:0 6px}
+.card{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #eee;background:#fff;padding:14px 16px}
+.card b{display:block}.card span{color:#6b6b73;font-size:14px}
+.chips{display:flex;gap:8px;margin-top:10px}.chips button{border:1px solid #ccc;background:#fff;border-radius:20px;padding:6px 14px;font-size:14px}
+h2{font-size:17px;margin:0;padding:18px 16px 8px}
+nav{position:fixed;bottom:0;left:0;right:0;height:60px;display:flex;background:#fff;border-top:1px solid #ddd;z-index:3}
+nav button{flex:1;border:0;background:none;font-size:14px;color:#6b6b73}nav button[aria-current]{color:#c4461f;font-weight:700}
+.bar{position:fixed;bottom:68px;left:12px;right:12px;border:0;border-radius:14px;background:#c4461f;color:#fff;padding:15px;font-weight:700;z-index:2}
+.shade{position:fixed;inset:0;background:#0006;z-index:4}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-height:86%;overflow:auto;background:#fff;border-radius:18px 18px 0 0;z-index:5;padding:16px;animation:up .25s ease-out}
+@keyframes up{from{transform:translateY(100%)}}
+.sheet h2{padding:0 0 4px}.sheet p{margin:0 0 8px;color:#6b6b73;font-size:14px}
+fieldset{border:0;padding:0;margin:8px 0}legend{font-weight:700;padding:4px 0}
+label{display:flex;gap:10px;align-items:center;padding:8px 0;cursor:pointer}label input{width:20px;height:20px;margin:0}
+.count{display:flex;gap:18px;align-items:center;justify-content:center;margin:8px 0}.count button{width:40px;height:40px;border-radius:20px;border:1px solid #bbb;background:#fff;font-size:20px}
+.main{width:100%;border:0;border-radius:14px;background:#c4461f;color:#fff;padding:14px;font-weight:700}
+.x{float:right;border:0;background:none;font-size:22px}
+.line{display:flex;justify-content:space-between;gap:10px;padding:12px 16px;background:#fff;border-bottom:1px solid #eee}
+.line small{display:block;color:#6b6b73;font-size:14px}.line button{border:1px solid #ccc;background:#fff;border-radius:8px;padding:6px 10px;font-size:14px;align-self:center}
+.pay{margin:16px;width:calc(100% - 32px)}
+</style>
+<script src="/journey.js"></script>
+<div id="app"></div>
+<nav id="tabs"></nav>
+<script>
+const SIZE = { legend: "Size", one: true, choices: [["Regular", 0], ["Large", 1.5]] };
+const PLACES = [
+  { name: "Juniper Kitchen", about: "Soups and wraps · 25 min", menu: [
+    ["Soups", [["Lentil soup", 6.5, "Red lentils, cumin, lemon", [SIZE, { legend: "Extras", choices: [["Extra bread", 1], ["Chilli oil", 0.5]] }]],
+               ["Tomato soup", 5.5, "Roast tomato and basil", [SIZE]]]],
+    ["Wraps", [["Falafel wrap", 7, "Falafel, pickles, onion, tahini", [{ legend: "Changes", choices: [["No onion", 0], ["No pickles", 0], ["Extra tahini", 0.5]] }]],
+               ["Halloumi wrap", 8, "Grilled halloumi and greens", [{ legend: "Changes", choices: [["No onion", 0], ["Extra chilli", 0]] }]]]],
+    ["Drinks", [["Mango lassi", 3.5, "Yoghurt and mango", [SIZE, { legend: "Ice", choices: [["No ice", 0]] }]],
+                ["Mango juice", 3, "Pressed this morning", [SIZE, { legend: "Ice", choices: [["No ice", 0]] }]]]] ] },
+  { name: "Blue Kettle Noodles", about: "Noodle bowls · 35 min", menu: [["Bowls", [["Miso ramen", 11, "Miso broth, egg", [SIZE]]]]] },
+  { name: "Saltmarsh Pizza", about: "Stone oven · 40 min", menu: [["Pizzas", [["Margherita", 9, "Tomato, mozzarella", [SIZE]]]]] },
+];
+const kept = keep();
+let basket = kept.lines || [], paid = kept.paid || "no", screen = "home", place = null, sheet = null;
+const money = (n) => n.toFixed(2);
+const count = () => basket.reduce((n, l) => n + l.n, 0);
+const total = () => basket.reduce((n, l) => n + l.n * l.price, 0);
+const lineName = (l) => `${l.n}x ${l.item}${l.options.length ? ` [${l.options.join(", ")}]` : ""}`;
+const save = () => keep({ lines: basket, basket: basket.map(lineName).sort().join("; ") || "empty", paid, screen });
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) if (k.startsWith("on")) e[k] = v; else if (v != null && v !== false) e.setAttribute(k, v === true ? "" : v);
+  e.append(...kids); return e;
+}
+const go = (to) => { screen = to; sheet = null; save(); draw(); scrollTo(0, 0); };
+function head(title, back, ...more) { return el("header", {}, el("div", { class: "top" }, ...(back ? [el("button", { class: "back", "aria-label": "Back", onclick: back }, "←")] : []), el("h1", {}, title)), ...more); }
+function draw() {
+  const app = document.getElementById("app"); app.replaceChildren();
+  if (screen === "home") app.append(head("Forkful"), el("h2", {}, "Near you"), ...PLACES.map((p) => el("button", { class: "card", "aria-label": p.name, onclick: () => { place = p; go("menu"); } }, el("b", {}, p.name), el("span", {}, p.about))));
+  if (screen === "search") app.append(head("Search"), el("h2", {}, "Type a dish or a place"), el("div", { class: "line" }, el("input", { "aria-label": "Search for food", style: "width:100%;font:inherit;padding:8px" })));
+  if (screen === "orders") app.append(head("Orders"), el("h2", {}, "No orders yet"));
+  if (screen === "account") app.append(head("Account"), el("div", { class: "line" }, "Deliver to: 7 Orchard Row"));
+  if (screen === "menu") {
+    const chips = el("div", { class: "chips" }, ...place.menu.map(([s]) => el("button", { onclick: () => document.getElementById(s).scrollIntoView({ block: "center" }) }, s)));
+    app.append(head(place.name, () => go("home"), chips), ...place.menu.flatMap(([section, items]) => [el("h2", { id: section }, section),
+      ...items.map((i) => el("button", { class: "card", "aria-label": i[0], onclick: () => open(i) }, el("b", {}, `${i[0]} · ${money(i[1])}`), el("span", {}, i[2])))]));
+    if (basket.length) app.append(el("button", { class: "bar", onclick: () => go("basket") }, `View basket · ${count()} ${count() === 1 ? "item" : "items"} · ${money(total())}`));
+  }
+  if (screen === "basket") {
+    app.append(head("Your basket", place ? () => go("menu") : () => go("home")));
+    if (!basket.length) app.append(el("h2", {}, "Nothing in it yet"));
+    else app.append(...basket.map((l, i) => el("div", { class: "line" }, el("div", {}, `${l.n} × ${l.item}`, el("small", {}, l.options.join(", ") || "As it comes")), el("span", {}, money(l.n * l.price)),
+        el("button", { "aria-label": `Remove ${l.item}`, onclick: () => { basket.splice(i, 1); save(); draw(); } }, "Remove"))),
+      el("div", { class: "line" }, el("b", {}, "Total"), el("b", {}, money(total()))),
+      el("button", { class: "main pay", onclick: () => { paid = "yes"; basket = []; save(); go("orders"); } }, `Pay ${money(total())} now`));
+  }
+  if (sheet) app.append(sheet);
+  document.getElementById("tabs").replaceChildren(...[["home", "Home"], ["search", "Search"], ["basket", "Basket"], ["orders", "Orders"], ["account", "Account"]].map(([id, label]) =>
+    el("button", { "aria-current": screen === id || (id === "home" && screen === "menu") ? "page" : false, onclick: () => go(id) }, id === "basket" && count() ? `${label} (${count()})` : label)));
+}
+function open([item, price, about, groups]) {
+  let n = 1;
+  const close = () => { sheet = null; draw(); };
+  const chosen = () => [...panel.querySelectorAll("input:checked")].filter((i) => i.value !== "Regular");
+  const amount = () => n * (price + chosen().reduce((s, i) => s + Number(i.dataset.price), 0));
+  const number = el("b", { "aria-live": "polite" }, "1"), add = el("button", { class: "main" });
+  const update = () => { number.textContent = n; add.textContent = `Add to basket · ${money(amount())}`; };
+  add.onclick = () => {
+    const line = { item, options: chosen().map((i) => i.value.toLowerCase()).sort(), n, price: amount() / n };
+    const same = basket.find((l) => l.item === line.item && l.options.join() === line.options.join());
+    if (same) same.n += n; else basket.push(line);
+    sheet = null; save(); draw();
+  };
+  const panel = el("div", { class: "sheet", role: "dialog", "aria-label": item }, el("button", { class: "x", "aria-label": "Close", onclick: close }, "✕"), el("h2", {}, item), el("p", {}, about),
+    ...groups.map((g) => el("fieldset", { onchange: () => update() }, el("legend", {}, g.legend), ...g.choices.map(([name, extra], i) =>
+      el("label", {}, el("input", { type: g.one ? "radio" : "checkbox", name: g.legend, value: name, "data-price": extra, checked: !!g.one && i === 0 }), extra ? `${name} +${money(extra)}` : name)))),
+    el("div", { class: "count" }, el("button", { "aria-label": "Decrease quantity", onclick: () => { n = Math.max(1, n - 1); update(); } }, "−"), number,
+      el("button", { "aria-label": "Increase quantity", onclick: () => { n += 1; update(); } }, "+")), add);
+  sheet = el("div", {}, el("div", { class: "shade", onclick: close }), panel);
+  draw(); update();
+}
+save(); draw();
+</script>
+</html>

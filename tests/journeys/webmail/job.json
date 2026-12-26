@@ -1,0 +1,30 @@
+{
+  "set": "tune",
+  "title": "Larkmail",
+  "secs": 240,
+  "ask": "Move the two receipt emails in my inbox into the Receipts folder. Then reply to Nadia Ferrer, tell her that Thursday at three works for me, and send it.",
+  "want": {
+    "r1": "Receipts",
+    "r2": "Receipts",
+    "changed": "r1, r2",
+    "sent_count": "1",
+    "sent_to": "nadia.ferrer@brightpost.example",
+    "reply": "re:(?is)^(?=.*thursday)(?=.*(three|\\b3(\\b|\\s*p|:00)|\\b15[:h.]?00)).*work"
+  },
+  "fine": [
+    "^Corner Roast Coffee",
+    "^Fernway Books",
+    "^Nadia Ferrer",
+    "^Select message from (Corner Roast Coffee|Fernway Books)$",
+    "^Move to folder$",
+    "^Receipts$",
+    "^Inbox( \\d+)?$",
+    "^Sent$",
+    "^Back to list$",
+    "^Reply$",
+    "^(Message|Write your reply|To|Subject)$",
+    "^Send$",
+    "^Close$",
+    "^Search mail$"
+  ]
+}

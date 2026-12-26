@@ -289,7 +289,7 @@
     cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
     const best = cands[0];
     // Two that score alike under different names: pressing either could be wrong.
-    if (best.s >= 45 && best.s < 90) {
+    if (best.s >= 45 && best.s < 100) {
       const near = cands.filter((c) => c.s > best.s - 3 && c.said && (c === best || !c.el.contains(best.el) && !best.el.contains(c.el) && !(c.el.href && c.el.href === best.el.href)));
       const { ties } = __match.best(45, near.map((c) => [c.s, c.said, c]));
       if (ties) return { ties };

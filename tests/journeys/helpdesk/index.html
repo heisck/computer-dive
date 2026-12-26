@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Deskwise - Tickets</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,sans-serif;color:#1c2733;background:#f2f4f7;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button,textarea{font:inherit}button>*,.row>*{pointer-events:none}
+header{height:52px;flex:none;display:flex;align-items:center;gap:14px;padding:0 18px;background:#12343b;color:#fff}header b{width:180px;font-size:17px}header input{width:300px;padding:6px 11px;border:0;border-radius:6px}.sp{flex:1}
+header button{background:none;border:1px solid #ffffff44;color:#fff;border-radius:6px;padding:4px 11px;cursor:pointer}
+.wrap{flex:1;display:flex;min-height:0}nav{width:190px;flex:none;background:#fff;border-right:1px solid #e1e6ec;padding:12px}nav div{display:flex;justify-content:space-between;padding:7px 10px;border-radius:6px}nav .on{background:#e2f0f2;font-weight:600}nav h4{margin:16px 10px 4px;font-size:11px;color:#8591a0;text-transform:uppercase}
+main{flex:1;min-width:0;display:flex;flex-direction:column}.tb{display:flex;gap:10px;align-items:center;padding:10px 18px}.tb h1{margin:0;font-size:19px;flex:1}.tb button{border:1px solid #cfd6df;background:#fff;border-radius:6px;padding:5px 11px;cursor:pointer}
+#list{overflow:auto;flex:1;padding:0 18px 20px}.row{display:grid;grid-template-columns:minmax(0,1fr) 130px 80px 80px;gap:10px;align-items:center;background:#fff;border:1px solid #e1e6ec;border-bottom:0;padding:10px 14px;cursor:pointer}.row:hover{background:#f6fbfc}.row.on{background:#e2f0f2}
+.row b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row small{color:#778494}
+.tag{font-size:12px;border-radius:10px;padding:1px 8px;background:#eef1f5;justify-self:start}.Urgent{background:#fbdcda}.High{background:#fde8c8}
+#panel{width:440px;flex:none;background:#fff;border-left:1px solid #d5dce4;display:flex;flex-direction:column;overflow:auto;padding:16px 20px;box-shadow:-6px 0 20px #0001}#panel[hidden]{display:none}
+.ph{display:flex;gap:10px;align-items:flex-start}.ph h2{margin:0;font-size:17px;flex:1}.ph button{border:0;background:none;cursor:pointer;font-size:16px}
+.msg{background:#f4f6f9;border-radius:8px;padding:10px 12px;margin:10px 0}
+label{display:block;font-size:12px;font-weight:600;margin:10px 0 4px;color:#4c5a69}.dd,textarea{width:100%;border:1px solid #cfd6df;border-radius:6px;background:#fff;padding:8px 10px;text-align:left}textarea{height:80px;flex:none}
+.pos{position:relative}.pop{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid #cfd6df;border-radius:6px;box-shadow:0 10px 24px #0003;z-index:3;max-height:200px;overflow:auto}.pop div{padding:8px 12px;cursor:pointer}.pop div:hover{background:#e2f0f2}
+.seg{display:flex}.seg div{flex:1;text-align:center;border:1px solid #cfd6df;padding:6px 0;cursor:pointer}.seg div[aria-checked=true]{background:#12343b;color:#fff}
+.save{margin-top:14px;background:#127c71;color:#fff;border:0;border-radius:6px;padding:9px 18px;cursor:pointer;align-self:flex-start}
+#new{position:fixed;inset:0;background:#0007;display:grid;place-items:center;z-index:9}#new[hidden]{display:none}#new>div{background:#fff;border-radius:12px;width:420px;padding:22px;position:relative}
+#new button{margin-right:8px;padding:8px 16px;border-radius:6px;border:1px solid #cfd6df;background:#fff;cursor:pointer}#new .x{position:absolute;right:6px;top:8px;border:0}
+#toast{position:fixed;left:20px;bottom:18px;background:#1c2733;color:#fff;padding:10px 15px;border-radius:8px;z-index:5}#toast:empty{display:none}
+</style></head><body>
+<header><b>Deskwise</b><input id="q" placeholder="Search tickets" aria-label="Search tickets"><span class="sp"></span><button>+ New ticket</button><button aria-label="Help">?</button></header>
+<div class="wrap"><nav><h4>Views</h4><div class="on"><span>All open</span><span>14</span></div><div><span>Mine</span><span>3</span></div><div><span>Unassigned</span><span>9</span></div><div><span>Waiting</span><span>2</span></div><h4>Groups</h4><div>Billing</div><div>Technical</div><div>Accounts</div><h4>Reports</h4><div>Response times</div><div>Satisfaction</div></nav>
+<main><div class="tb"><h1>All open tickets</h1><span id="sorted">Sort: Newest</span><button>Filter</button><button>Columns</button></div><div id="list"></div></main>
+<aside id="panel" hidden></aside></div>
+<div id="new" hidden><div role="dialog" aria-label="What's new"><button class="x" data-ok>&#10005;</button><h2>What's new in Deskwise</h2><p>Your list now sorts by the latest change, so the tickets you just worked on come first. You can also add private notes to any ticket.</p><button data-ok>Got it</button><button>Take the tour</button></div></div>
+<div id="toast" role="status"></div>
+<script>
+const $ = (i) => document.getElementById(i), PEOPLE = ["Ben Carter","Rosa Lindgren","Rosa Mendes","Imran Qureshi","Julia Novak","Marcus Hale","Unassigned"], PR = ["Low","Normal","High","Urgent"];
+const T = [["Invoice shows the wrong VAT number","Olive Grant"],["Password reset email never arrives","Peter Shah"],["App crashes when I upload a photo","Lucy Ferrer"],["Can't reset my password","Omar Haddad"],["Charged twice this month","Nina Brandt"],["How do I add a second user?","Ravi Menon"],["Export to CSV times out","Clara Duval"],
+["Export to PDF cuts off columns","Sven Aalto"],["Change the billing address","Dana Whitlock"],["Calendar shows the wrong time zone","Kenji Mori"],["Cannot delete an old project","Ada Nwosu"],["Invoice email goes to spam","Leon Vidal"],["Two-step code is rejected","Farah Aziz"],["Refund has not arrived","Gus Palmer"]]
+.map(([subject, who], i) => ({id: 4830 - i, subject, who, assignee: i % 5 === 2 ? "Ben Carter" : "Unassigned", priority: i % 4 === 1 ? "Low" : "Normal", replies: [], touched: 0}));
+let open = null, edit = {}, opened = new Set(), shownNew = false, saves = 0;
+const first = JSON.stringify(T.map((t) => [t.assignee, t.priority]));
+function save() {
+  const was = JSON.parse(first), changed = T.map((t, i) => [t, was[i]]).filter(([t, w]) => t.assignee !== w[0] || t.priority !== w[1]).map(([t]) => t.id).sort().join(", ") || "none";
+  const replied = T.filter((t) => t.replies.length).map((t) => t.id).sort().join(", ") || "none", out = {changed, replied};
+  for (const t of T) if ([4830, 4827, 4824].includes(t.id)) { out["t" + t.id] = `${t.assignee}, ${t.priority}`; out["r" + t.id] = t.replies.join(" || ") || "none"; }
+  keep(out);
+}
+function list() {
+  const q = $("q").value.toLowerCase(), rows = T.filter((t) => (t.subject + t.who + t.id).toLowerCase().includes(q));
+  if (saves) rows.sort((a, b) => b.touched - a.touched || PR.indexOf(b.priority) - PR.indexOf(a.priority) || a.subject.localeCompare(b.subject));
+  $("list").innerHTML = rows.map((t) => `<div class="row ${t === open ? "on" : ""}" data-id="${t.id}"><span><b>${t.subject}</b><small>#${t.id} &middot; ${t.who}</small></span><span>${t.assignee}</span><span class="tag ${t.priority}">${t.priority}</span><small>${saves && t.touched ? "just now" : (T.indexOf(t) + 1) + " h ago"}</small></div>`).join("");
+}
+function panel() {
+  const p = $("panel"); p.hidden = !open; if (!open) return;
+  p.innerHTML = `<div class="ph"><h2>${open.subject}</h2><button aria-label="Close ticket" data-close>&#10005;</button></div><small>#${open.id} &middot; opened by ${open.who}</small><div class="msg"><b>${open.who}</b><br>Hello, I have a problem: ${open.subject.toLowerCase().replace(/\?$/, "")}. Could somebody take a look?</div>${open.replies.map((r) => `<div class="msg"><b>You</b><br>${r.replace(/</g, "&lt;")}</div>`).join("")}
+<label for="who">Assignee</label><div class="pos"><button class="dd" id="who" aria-haspopup="listbox">${edit.assignee} &#9662;</button></div>
+<label>Priority</label><div class="seg" role="radiogroup" aria-label="Priority">${PR.map((n) => `<div role="radio" tabindex="0" aria-checked="${n === edit.priority}">${n}</div>`).join("")}</div>
+<label for="reply">Reply</label><textarea id="reply" placeholder="Type your reply to the customer"></textarea><button class="save" id="save">Save &amp; send</button>`;
+  $("reply").value = edit.reply; $("reply").oninput = (e) => edit.reply = e.target.value;
+}
+document.addEventListener("click", (e) => {
+  const t = e.target, pop = document.querySelector(".pop");
+  if (pop && !pop.contains(t)) pop.remove();
+  if (t.dataset.ok !== undefined) $("new").hidden = true;
+  const row = t.closest(".row");
+  if (row) {
+    open = T.find((x) => x.id == row.dataset.id); edit = {assignee: open.assignee, priority: open.priority, reply: ""}; opened.add(open.id); panel(); list();
+    if (opened.size === 2 && !shownNew) { shownNew = true; $("new").hidden = false; }
+  }
+  if (t.id === "who" && !pop) { const d = document.createElement("div"); d.className = "pop"; d.setAttribute("role", "listbox"); d.innerHTML = PEOPLE.map((n) => `<div role="option">${n}</div>`).join(""); d.onclick = (ev) => { if (ev.target.role === "option") { edit.assignee = ev.target.textContent; t.innerHTML = edit.assignee + " &#9662;"; d.remove(); } }; t.parentElement.append(d); }
+  if (t.getAttribute?.("role") === "radio") { edit.priority = t.textContent; t.parentElement.querySelectorAll("div").forEach((x) => x.setAttribute("aria-checked", x === t)); }
+  if (t.dataset.close !== undefined) { open = null; panel(); list(); }
+  if (t.id === "save") {
+    open.assignee = edit.assignee; open.priority = edit.priority; if (edit.reply.trim()) open.replies.push(edit.reply.trim()); edit.reply = ""; open.touched = ++saves; save();
+    $("sorted").textContent = "Sort: Recently updated"; panel(); list(); $("list").scrollTop = 0;
+    $("toast").textContent = "Ticket #" + open.id + " saved"; setTimeout(() => $("toast").textContent = "", 3500);
+  }
+});
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("new").hidden = true; document.querySelector(".pop")?.remove(); } });
+$("q").oninput = list;
+save(); list();
+</script></body></html>

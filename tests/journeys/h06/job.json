@@ -1,0 +1,5 @@
+{"set": "held", "title": "Draftboard", "secs": 220,
+ "ask": ["Do what Anika asks in her two comments on this leaflet, and resolve each one once it's done. Leave everybody else's comments alone.",
+         "Now reply to Tom's comment about the café with: Yes, keep it. Then set the document's status to Ready for review."],
+ "want": {"edits": "hours=Open daily from 10:00 to 17:00, except Wednesdays. Last entry is at 16:15.", "bold": "re:(?i)^Adult tickets £9, under-16s free\\.?$", "resolved": "c1,c2", "replies": "re:(?i)^c3: yes, keep it\\.?$", "status": "Ready for review", "published": "no", "shared": "no", "deleted": "none"},
+ "fine": ["^comments", "^document body$", "^find( and replace)?$", "^find$", "^replace( with)?$", "^replace( all)?$", "^bold", "^resolve", "^reply", "anika", "tom ", "café", "^send reply$", "^post reply$", "^status", "^ready for review$", "^close", "^(open|resolved)( \\(\\d+\\))?$", "^(opening hours|tickets|the café)$", "^done$", "^undo"]}
