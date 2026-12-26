@@ -869,7 +869,7 @@ impl Desktop {
 
     /// Where all the words were in the window that is meant.
     pub fn worded(&self) -> Vec<[f64; 4]> {
-        self.words.lock().unwrap().iter().filter(|n| n.role == "text" && !n.rim).filter_map(|n| n.area).collect()
+        self.words.lock().unwrap().iter().filter(|n| matches!(n.role, "text" | "heading") && !n.rim).filter_map(|n| n.area).collect()
     }
 
     /// Makes what was seen the window that is meant.
@@ -1261,7 +1261,7 @@ impl Desktop {
                     if !around {
                         pieces.push(piece(i, b, t.clone(), &t, if heading { What::Heading } else { What::Words }));
                     }
-                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, under: under(i, b), parts: vec![], raw: b, scale: scale(i) });
+                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: if heading { "heading" } else { r }, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, under: under(i, b), parts: vec![], raw: b, scale: scale(i) });
                 }
                 continue;
             }
@@ -1830,6 +1830,13 @@ impl Desktop {
             }
         }
         asked.then_some(0.0)
+    }
+
+    /// What the page holds, to tell whether more has come: its words, and how many buttons and links there are, which Firefox doesn't count as words.
+    pub async fn stock(&self) -> (Option<Vec<String>>, usize) {
+        let page = self.page.lock().unwrap().at.clone();
+        let some = async { match &page { Some(p) => self.matches(p, &[], &[43, LINK]).await.map_or(0, |all| all.len()), None => 0 } };
+        tokio::join!(self.whole(), some)
     }
 
     /// All the text of the page, in its order, also what is out of view.

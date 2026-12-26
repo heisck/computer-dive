@@ -2567,7 +2567,11 @@ impl App {
                 // A name written out beats a tick box that only has it in its own, as rows of a list do.
                 // Nor are plain words as long as what was just pressed is still opening: the entry of that name in its menu is on the way.
                 let words = if late || still > Duration::from_millis(300) { a.find_words(on, !late) } else { None };
+                // A heading least of all: the dialog that is just closing may be called like the button behind it, which comes back only then.
+                let words = words.filter(|w| w.role != "heading" || still > Duration::from_millis(1000) || began.elapsed() > Duration::from_millis(1000));
                 match (named(false)?, words) {
+                    // A tab of the browser with this name somewhere in its own.
+                    (Some(n), Some(w)) if n.rim && !w.rim => Some(w),
                     (Some(n), Some(w)) if matches!(n.role, "checkbox" | "radio" | "switch" | "toggle") && matching::norm(&w.name) == matching::norm(on) && matching::norm(&n.name) != matching::norm(on) && !w.under => Some(w),
                     (n, w) => n.or(w),
                 }
@@ -2625,19 +2629,19 @@ impl App {
 
     /// Goes down a page that only fetches or shows the rest of itself on the way there, until something of this name comes into view. Back to where it was if nothing does.
     async fn hunt(a: &a11y::Desktop, on: &str) -> bool {
-        let (mut was, mut far) = (a.whole().await, 0.0);
+        let (mut was, mut far) = (a.stock().await, 0.0);
         for step in [0.8, 50.0, 50.0, 50.0] {
             let Some(by) = a.turn(step).await.filter(|by| by.abs() > 0.01) else { break };
             far += by;
             let end = Instant::now() + Duration::from_millis(700);
             // What is fetched for it comes a moment later.
-            while was == a.whole().await && Instant::now() < end && step > 1.0 {
+            while was == a.stock().await && Instant::now() < end && step > 1.0 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if a.reach(on).await {
                 return true;
             }
-            let now = a.whole().await;
+            let now = a.stock().await;
             if now == was && step > 1.0 {
                 break;
             }
@@ -2751,7 +2755,7 @@ impl App {
         self.bring(n).await;
         self.arrive().await;
         // Nor does the row of a table do by itself what a click on it does.
-        let own = button == "left" && count == 1 && n.role != "text" && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
+        let own = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
         // Right after such an action the next button goes by its own too: a click would come before what that one does.
         let lit = self.lit.lock().unwrap().is_some_and(|t| t.elapsed() < LIT);

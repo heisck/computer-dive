@@ -70,6 +70,8 @@ else:
     check("all that was typed is in before the next click", "type('Label', 'signup page'); click('Keep')", "kept signup page")
     check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=6000)
     check("a dialog's button, not the browser's own that closes the window", "click('About'); click('Close')", "shut")
+    check("a button behind the dialog that is closing, not the dialog's heading of that name", "click('New entry'); click('Keep entry'); click('New entry')", "entry 2")
+    check("words on the page, not the browser's tab with them in its title", "click('Keep entry'); click('Pictures'); wait('Album of May'); click('Album')", "in it")
     check("what a page only fetches on the way down", "click('Copper kettle')", "took Copper kettle", most=7000)
     check("back up", "scroll('top'); wait(300)")
     check("but not while there is a sign that says to wait", "click('Work'); click('Finished')", "finished")
