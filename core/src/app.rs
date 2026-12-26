@@ -3277,6 +3277,10 @@ impl App {
         }
         // Without an action since, the screen is only followed while it is being read.
         let view = self.view.lock().unwrap().clone().filter(|v| v.lives()).or_else(|| self.watch());
+        if std::env::var_os("DIVE_DEBUG").is_some() {
+            // For bench/kinds.py: what still moves after the look.
+            tokio::spawn({ let v = view.clone(); async move { tokio::time::sleep(Duration::from_secs(5)).await; drop(v) } });
+        }
         let (Some(v), Some(a), true) = (view, &self.a11y, ahead || self.here().await == Place::Desk) else {
             self.settle().await;
             let seen = self.look(who, false, max).await;

@@ -308,6 +308,9 @@ impl Watch {
                     }
                     // A letter more at the end of a line is less than a glance sees.
                     m.faint = m.faint.max(m.since).max(small.unwrap_or(m.since));
+                    if m.since.max(m.faint) > tx.borrow().since.max(tx.borrow().faint) {
+                        crate::mark(&format!("moved {:.4}", now.stirred(8, &before, &ours, &already)));
+                    }
                     m.far = now.stirred(8, &before, &ours, &already);
                     m.waits = (0.0001..0.015).contains(&(busy.share() - already.share()));
                     tx.send_replace(m);
