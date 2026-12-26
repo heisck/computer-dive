@@ -456,6 +456,8 @@ mod tests {
         }
         assert!(title("Terminal", "Text Editor") < 50.0 && title("t3code", "Code") < 50.0);
         assert!(title("SMTP - Brevo - Google Chrome", "SMTP - Brevo") >= 98.0 && title("SMTP - Brevo - Firefox", "SMTP - Brevo") >= 98.0 && title("Google Chrome", "Inbox - Google Chrome") < 50.0);
+        // The browser by the name it is told by, which isn't how it signs its windows.
+        assert!(title("Inbox - Firefox", "Inbox") == 100.0 && title("Inbox — Mozilla Firefox", "Inbox") == 100.0);
         let w = serde_json::json!({"app": "Terminal", "title": "~/code", "pid": 7});
         assert!(window(&w, "Terminal", &[]) >= 98.0 && window(&w, "ptyxis", &[]) == 0.0 && window(&w, "ptyxis", &[(7, "ptyxis".into())]) >= 98.0);
         assert_eq!((uncounted("(12+) Inbox"), uncounted("(x) Inbox")), ("Inbox", "(x) Inbox"));

@@ -2634,7 +2634,8 @@ impl App {
         self.bring(n).await;
         self.arrive().await;
         let own = button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some());
-        let met = own && self.desk.is_some() && a.meets(n).await && self.is_front(n.area).await;
+        // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
+        let met = own && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         if own && !met && a.press(n).await? {
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
