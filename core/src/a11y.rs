@@ -446,9 +446,9 @@ impl Desktop {
         self.last.lock().unwrap().iter().find(|w| w.parts.iter().any(|p| p.0 == n.at)).cloned()
     }
 
-    /// Whether a part of a date or time gets to `v` within half a second. Whether it is morning can also stand there as a word.
+    /// Whether a part of a date or time gets to `v` in time: a busy browser takes more than half a second to show it. Whether it is morning can also stand there as a word.
     pub async fn part_is(&self, at: &Ref, part: Part, v: u32) -> bool {
-        let end = Instant::now() + Duration::from_millis(500);
+        let end = Instant::now() + Duration::from_millis(1200);
         loop {
             let (now, text) = tokio::join!(self.number(at, "CurrentValue"), self.held(at));
             // 0 is also what an empty one says.
