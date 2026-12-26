@@ -304,7 +304,7 @@ pub struct Report {
     pub mem: Option<serde_json::Value>,
 }
 
-const PRELUDE: &str = "globalThis.console={log:(...a)=>io.log(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))};";
+const PRELUDE: &str = "{const f=io.log;io.log=(...a)=>f(a.map(x=>typeof x==='string'?x:JSON.stringify(x)??String(x)).join(' '));globalThis.console={log:io.log}}";
 
 /// The longest the program may go without giving the screen another look.
 const THINK: Duration = Duration::from_secs(3);
