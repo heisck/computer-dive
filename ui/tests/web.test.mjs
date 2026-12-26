@@ -479,6 +479,23 @@ await test('cursor: a fast flight leaves a streak along its way that fades, a sh
   await page.close();
 });
 
+await test('cursor: however many clicks, each frame is sent to the host once', async () => {
+  const page = await browser.newPage();
+  await page.addInitScript(() => { const w = /** @type {any} */ (window); w.out = []; w.__DIVE_HOST__ = (m) => w.out.push(JSON.parse(m)); });
+  await page.goto(`${base}/answer.html`);
+  await send(page, { t: 'state', mode: 'acting' });
+  for (let i = 0; i < 6; i++) { await send(page, { t: 'cursor', x: 200 + 90 * i, y: 300, act: 'click' }); await page.waitForTimeout(250); }
+  const [rings, frames] = await page.evaluate(() => new Promise((done) => {
+    const w = /** @type {any} */ (window);
+    w.out = [];
+    let n = 0;
+    const count = () => { if (++n < 12) return requestAnimationFrame(count); done([w.out.filter((m) => m.name === 'ring').length, n]); };
+    requestAnimationFrame(count);
+  }));
+  assert.ok(rings > 0 && rings <= frames + 1, `${rings} pictures of the rings in ${frames} frames`);
+  await page.close();
+});
+
 // ---- answers that race each other, and what must stop by itself
 const fresh = async () => {
   const page = await open('answer.html', 1280, 800);
