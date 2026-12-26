@@ -133,7 +133,7 @@ class NeuTTS:
 def cleaner():
     """What takes the noise out of a recording, if it is there."""
     at = folder() / CLEANER
-    return (lambda audio, rate: dive_clean.denoise(audio, rate, at)) if at.exists() else None
+    return dive_clean.Cleaner(at) if at.exists() else None
 
 
 def load():

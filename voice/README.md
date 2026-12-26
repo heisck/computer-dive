@@ -59,7 +59,8 @@ stt/.venv/bin/python voice/dive_speak.py --wav out.wav "Some words."    # into a
 
 The user's own voice is `voices/mine.wav` (what they read) and `voices/mine.mtv` (what the model made of it) in `~/.local/share/computer-dive`, readable by
 them only. Before it is learnt, the noise behind them is taken out of the recording (`dive_clean.py`: DPDFNet-2 at 48 kHz by Ceva, Apache 2.0, 10 MB,
-fetched with the voice; [measured](../docs/MEASUREMENTS.md)). Where the noise is about as loud as the voice, they are asked to read again somewhere quiet.
+fetched with the voice; [measured](../docs/MEASUREMENTS.md)). It is recorded at
+48 kHz for that and cleaned while it is read, so only the last steps are left at the end. Where the noise is about as loud as the voice, they are asked to read again somewhere quiet.
 Only the recording for a voice is cleaned, never what is heard while Dive is used. A voice learnt before this is cleaned once, at the next start, and the
 recording it was made from stays as `mine.before.wav`. "Delete my voice" in the panel removes all of it.
 
@@ -86,6 +87,7 @@ recording it was made from stays as `mine.before.wav`. "Delete my voice" in the 
 
 ```sh
 stt/.venv/bin/python -m pytest -q voice/tests                 # no model needed
+scripts/headless.sh python3 tests/clone_panel.py              # one's own voice, from Record to the learnt voice (from the root)
 uv venv /tmp/tts && uv pip install --python /tmp/tts/bin/python piper-tts
 /tmp/tts/bin/python voice/tests/make_clips.py                  # voice: en_US-libritts_r-medium (CC BY 4.0)
 stt/.venv/bin/python voice/bench.py -v                         # real time, about 3 minutes

@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pytest
 
+import dive_clean
 import dive_speak
 import speak_models
 from dive_speak import MINE, Player, Recorder, Speaker, usable
@@ -161,6 +162,7 @@ def read_aloud(s, audio):
     s.command({"t": "clone", "do": "record"})
     s.recorder.sound = bytearray((audio * 32767).astype("<i2").tobytes())
     s.command({"t": "clone", "do": "stop"})
+    until(lambda: s.cloning != "recording")
 
 
 def test_their_voice_is_theirs_alone_on_disk_and_is_gone_when_deleted(it):
@@ -228,9 +230,56 @@ def test_what_is_learnt_is_cleaned_and_noise_that_can_not_be_taken_out_says_so()
 def test_a_cleaner_that_fails_changes_nothing_and_a_panel_closed_meanwhile_stays_closed(it):
     s, link = it
     assert not usable(talk(6), RATE, lambda a, r: 1 / 0)[1]
-    s.clean = lambda a, r: (s.command({"t": "clone", "do": "close"}), a)[1]
-    read_aloud(s, talk(6))
-    assert s.cloning == "" and s.sound is None and link.of("clone")[-1]["state"] == ""
+    go = threading.Event()
+    s.clean = lambda a, r: (go.wait(3), a)[1]
+    s.command({"t": "clone", "do": "open"})
+    s.recorder.start = lambda: None
+    s.command({"t": "clone", "do": "record"})
+    s.recorder.sound = bytearray((talk(6) * 32767).astype("<i2").tobytes())
+    s.command({"t": "clone", "do": "stop"})
+    s.command({"t": "clone", "do": "close"})            # while it is still being cleaned
+    go.set()
+    with s._reading:                                     # and when that is over
+        assert s.cloning == "" and s.sound is None and link.of("clone")[-1]["state"] == ""
+
+
+class Net:
+    """In place of the model: gives every step back as it was, two windows late."""
+    class In:
+        def __init__(self, name, shape):
+            self.name, self.shape = name, shape
+
+    def __init__(self):
+        self.steps = 0
+
+    def get_modelmeta(self):
+        meta = {"state_size": "3848", "erb_norm_state_size": "1", "spec_norm_state_size": "1", "erb_norm_init": "0", "spec_norm_init": "0"}
+        return type("", (), {"custom_metadata_map": meta})
+
+    def get_inputs(self):
+        return [self.In("spec", [1, 1, 481, 2]), self.In("state", [3848])]
+
+    def run(self, _, feed):
+        state = feed["state"]
+        late = state[-4 * 962:].reshape(4, 481, 2)
+        out = late[0].copy()
+        state = state.copy()
+        state[-4 * 962:] = np.concatenate([late[1:], feed["spec"][0]]).ravel()
+        self.steps += 1
+        return out[None, None], state
+
+
+def test_cleaned_while_it_is_read_it_is_the_same_as_at_once_and_little_is_left_for_the_end():
+    cleaner = dive_clean.Cleaner(None)
+    cleaner.net = Net()
+    x = np.random.default_rng(3).normal(0, 0.1, 3 * dive_clean.SR).astype(np.float32)
+    whole = dive_clean.Run(cleaner).end(x)
+    assert len(whole) == len(x) and np.abs(whole - x)[:-2000].max() < 1e-4
+    run = dive_clean.Run(cleaner)
+    for end in range(100, len(x), 2400):
+        run.feed(x[:end])
+    before = cleaner.net.steps
+    assert np.array_equal(run.end(x), whole) and cleaner.net.steps - before < 15
 
 
 def test_a_voice_learnt_before_is_cleaned_once_and_the_old_recording_stays(it, monkeypatch):
