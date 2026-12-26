@@ -407,7 +407,8 @@ async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
         let done = match (op, all.iter().find(|w| w["id"] == was["id"])) {
             ("close", now) => now.is_none(),
             (_, None) => bail!("{which} is gone"),
-            ("minimize", Some(w)) => w["minimized"] == true,
+            // And gone from view: the focus leaves it a moment later.
+            ("minimize", Some(w)) => w["minimized"] == true && w["focused"] != true,
             ("raise", Some(w)) => w["focused"] == true,
             (_, Some(w)) => shape(w) != shape(was),
         };
