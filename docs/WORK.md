@@ -211,6 +211,23 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 - **GTK by number:** the last figure is one quiet run after the 100 ms of watching fell away; not measured busy.
 - **Asking what lies at a place costs a click nothing measurable** (alone, before → after asking while the cursor flies): own browser 103.9/124.8 → 107.1/114.3, GTK 104.5/122.0 → 107.6/115.9; with 12 loops 132.4/187.2 → 135.9/238.9 and 127.9/186.5 → 130.8/175.6. The answer takes 1.7 to 2.7 ms, with load 7.0, p95 33.
 
+**Against v0.1.0 as it was let out** (the same measurement, 12 rounds, quiet, load 6 to 10, each with the extension of the joined state; the old build with only the marks added; at c6a7c0f, what was corrected after it doesn't touch these). ms at the median, "ours" and "app has it"; plain Chrome's scroll and typing measured again after the page of the test was corrected.
+
+| | Own browser: ours | app has it | GTK app: app has it | The user's Chrome: app has it |
+|---|--:|--:|--:|--:|
+| Click by name | 14.4 → 5.4 | 19.5 → 87.5 | 288 → 136 | 79 → 163 |
+| Click by number | 15.8 → 3.7 | 18.5 → 84.0 | 387 → 121 | 174 → 137 |
+| Click by place | 41.5 → 0.2 | 62.1 → 98.8 | 81 → 108 | 100 → 113 |
+| Typing into a field | 36.4 → 15.8 | 43.4 → 98.3 | 75 → 148 | 42 → 127 |
+| Paste | 31.1 → 11.2 | 55.7 → 140 | 96 → 174 | 233 → 253 |
+| Key | | 31.0 → 3.1 | 76 → 33 | 55 → 16 |
+| Scroll | | 20.5 → 5.1 | 93 → 35 | 37 → 37 |
+| Drag | 30.9 → 5.4 | 120 → 99 | 129 → 94 | 129 → 88 |
+| Window to the front | | 20.9 → 22.0 | 43 → 22 | 38 → 21 |
+| `see()` until the next statement | | 23.7 → 9.9 | 86 → 62 | 54 → 37 |
+
+A single click or word comes about 40 to 85 ms later than in v0.1.0 in many cells: that is A5, it now waits until the cursor is seen there (70 ms of flight); the old one clicked while the cursor was still on its way. In whole jobs this is more than made up for. Words on the screen are left out: there one message came right after another, and v0.1.0 held the next back until the one before had been read.
+
 **Is it the JSON, the script, the screen or the cursor?** Not JSON: 1 to 5 µs; taking a program of 651 letters apart as it comes 14 to 22 µs. Not the script: 100 statements in 2 ms. A program's first piece comes about 52 ms after its block opens and already holds 16 to 33 letters, so another format would not start sooner. What did cost was the end: the closing `"}` comes 86 ms (p95 139) after the last real letters; a call now starts at its bracket. The largest part of a click is the cursor.
 
 | What was wrong | Before → after | Held by |

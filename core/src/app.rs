@@ -2970,6 +2970,8 @@ impl App {
                             // Whatever has the keyboard isn't told apart here.
                             [] => break None,
                             [one] => break Some(one.clone()),
+                            // LibreOffice, while it is busy, doesn't say for a while that a cell or a box has it that was just clicked in.
+                            _ if d.clicked().is_some_and(|(x, y)| fields.iter().any(|f| f.holds(x, y))) => break None,
                             _ => bail!("nothing has the keyboard and there are {} fields, so nothing was typed; say which: {}", fields.len(), fields.iter().map(|f| format!("\"{}\"", f.name)).collect::<Vec<_>>().join(", ")),
                         }
                     }
