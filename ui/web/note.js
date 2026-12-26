@@ -420,7 +420,8 @@
 
     tick(now) {
       this.raf = 0;
-      const dt = Math.min(60, Math.max(0, now - this.last)) / 1000;
+      // By the clock, so that the words are on time on a busy computer too, which shows few frames.
+      const dt = Math.min(250, Math.max(0, now - this.last)) / 1000;
       this.last = now;
       // With no word yet there is nothing to do until more comes, which wakes it.
       const waits = !this.shown && now - this.began < (calm.matches ? 0 : FLIGHT) + (this.final ? 0 : WHOLE);

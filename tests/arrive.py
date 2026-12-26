@@ -1,4 +1,5 @@
-"""The cursor is where a click lands when it lands, seen on the pixels of the real windows:
+"""The cursor is where a click lands when it lands, seen on the pixels of the real windows. What the click does (a mark that
+changes) and the cursor come through the same eyes, so it is what somebody watching sees:
 
   scripts/headless.sh python3 tests/arrive.py [clicks]        no AI needed; DIVE_BIN= another build, to compare
 """
@@ -13,15 +14,14 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 def go(app):
     w = Gtk.ApplicationWindow(application=app, title="Under"); a = Gtk.DrawingArea(); w.set_child(a)
-    a.set_draw_func(lambda _a, c, *_: (c.set_source_rgb(1, 1, 1), c.paint()))
-    q = Gtk.GestureClick(button=0); a.add_controller(q); q.connect("pressed", lambda *_: print("press", time.monotonic(), flush=True))
+    n = [0]
+    a.set_draw_func(lambda _a, c, w, h: (c.set_source_rgb(1, 1, 1), c.paint(), c.set_source_rgb(*[(1, 0, 0), (0, 0, 1)][n[0] % 2]), c.rectangle(w - 60, h - 60, 60, 60), c.fill()))
+    q = Gtk.GestureClick(button=0); a.add_controller(q); q.connect("pressed", lambda *_: (n.__setitem__(0, n[0] + 1), a.queue_draw()))
     w.maximize(); w.present()
 a = Gtk.Application(); a.connect("activate", go); a.run()
 '''
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 110
-pressed = []
-p = subprocess.Popen(["/usr/bin/python3", "-u", "-c", APP], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-threading.Thread(target=lambda: [pressed.append(float(l.split()[1])) for l in p.stdout if l.startswith("press")], daemon=True).start()
+p = subprocess.Popen(["/usr/bin/python3", "-u", "-c", APP], stderr=subprocess.DEVNULL, text=True)
 c = Core("--no-model", "--no-voice"); time.sleep(3); c.act({"do": "window", "op": "raise", "on": "Under"})
 d = desktop.Desktop(); d.hide_overview(); d.pump(2.5)
 W = d.frame[1]; k = W / (1536 if os.environ.get("SCALE") else 1280)
@@ -36,20 +36,27 @@ def tip(frame, x, y):
             return abs(j - y) <= 5 * k and min(abs(i - r) for i in dark) <= 6 * k
     return False
 
+def mark(frame):
+    """Red or blue, in the corner: it changes when a click has landed."""
+    _, w, h, data = frame
+    i = ((h - 20) * w + w - 20) * 4
+    return data[i] > data[i + 2]
+
 random.seed(3); at, late, took = (600, 400), [], []
 for n in range(N):
     at = next(q for q in iter(lambda: (random.randrange(120, 1150), random.randrange(150, 700)), None) if abs(q[0] - at[0]) + abs(q[1] - at[1]) > 160)
-    frames, before = [], len(pressed)
+    frames, before = [], mark(d.frame)
     d.watchers.append(frames.append)
     t = threading.Thread(target=lambda: took.append(c.act({"do": "click", "on": f"{at[0]},{at[1]}"})[0]["ms"])); t.start()
     while t.is_alive():
         d.pump(.004)
     d.pump(.5); d.watchers.clear(); t.join()
     there = next((f[0] for f in frames if tip(f, *at)), None)
-    if len(pressed) > before and there is not None:
-        late.append((there - pressed[before]) * 1000)
+    landed = next((f[0] for f in frames if mark(f) != before), None)
+    if landed is not None and there is not None:
+        late.append((there - landed) * 1000)
     elif n < 3:
-        d.shot(str(REPO / f"tests/logs/arrive-{n}.png"))
+        (REPO / "tests/logs").mkdir(exist_ok=True); d.shot(str(REPO / f"tests/logs/arrive-{n}.png"))
 c.close(); p.terminate()
 q = lambda v, f: sorted(v)[min(len(v) - 1, int(len(v) * f))] if v else float("nan")
 good = sum(v <= 34 for v in late) / N
