@@ -868,7 +868,7 @@ impl App {
             let fresh = if left.is_some_and(|t| t < FRESH) { FRESH } else { Duration::MAX };
             if at(ms(80), now(&self.ready.drawn) || have.is_some_and(|s| self.same(&s.then, fresh))) {
                 let (me, f) = (self.clone(), f.clone());
-                tokio::spawn(async move { me.draw(f).await.map(drop) });
+                tokio::spawn(async move { me.draw(f).await });
             }
             next.set(left.map_or(next.get(), |t| next.get().min(t.saturating_sub(FRESH / 2))));
         }
@@ -916,15 +916,16 @@ impl App {
     }
 
     /// Makes the large picture of the screen as it is.
-    async fn draw(&self, f: Arc<Frames>) -> Result<Arc<Shot>> {
-        let _one = self.ready.drawing.lock().await;
+    async fn draw(&self, f: Arc<Frames>) {
+        // Never in a queue: who wants a picture would wait for all of them.
+        let Ok(_one) = self.ready.drawing.try_lock() else { return };
         let now = self.stir.lock().unwrap().now();
         *self.ready.drawn.lock().unwrap() = Some(self.then(now));
         let s = self.shoot(f, self.wide(), self.kind()).await;
         *self.ready.drawn.lock().unwrap() = None;
-        let s = s?;
-        *self.ready.large.lock().unwrap() = Some(s.clone());
-        Ok(s)
+        if let Ok(s) = s {
+            *self.ready.large.lock().unwrap() = Some(s);
+        }
     }
 
     async fn shoot(&self, f: Arc<Frames>, widest: f64, kind: Kind) -> Result<Arc<Shot>> {
@@ -1280,7 +1281,9 @@ impl App {
         tokio::select! {
             r = work => {
                 if !["say", "wait", "read"].contains(&s(a, "do")) {
-                    *self.ended.lock().unwrap() = Some(Instant::now());
+                    // GTK lights a button up first and does what it is for only a quarter of a second later.
+                    let late = if matches!(s(a, "do"), "click" | "press") && r.as_ref().is_ok_and(|t| t.starts_with("pressed ")) { 260 } else { 0 };
+                    *self.ended.lock().unwrap() = Some(Instant::now() + Duration::from_millis(late));
                 }
                 r
             }
