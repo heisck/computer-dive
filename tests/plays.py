@@ -5,7 +5,7 @@ import re, threading
 run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); fake = run / "fake"; fake.mkdir(); (fake / "claude").symlink_to(REPO / "bench/fake-claude.py"); G = (REPO / "tests/game.html").as_uri(); fails = 0
 def check(ok, *what): global fails; fails += not ok; print("ok  " if ok else "FAIL", *what, flush=True)
 BAT = "(s, io) => { const b = s.find('#ffffff', {tol: 40, min: 100}); if (b) io.move(b.cx, s.y + 565) }"
-asks = {"lose the ball": "reflex((s, io) => { io.move(s.x + 5, s.y + 565); if (s.t > 7000) io.stop('three gone') }, {seconds: 14}); picture()",
+asks = {"lose the ball": "reflex((s, io, mem) => { const b = s.find('#ffffff', {tol: 40, min: 100}); if (b && b.cx !== mem.x) { mem.x = b.cx; mem.at = s.t } io.move(s.x + 5, s.y + 565); if (s.t - (mem.at || 0) > 3000) io.stop('three gone') }, {seconds: 40}); picture()",
         "leave it to it": f"reflex({BAT}, {{seconds: 7, tell: 1}})", "watch the figure": "picture()"}
 (fake / "asks.json").write_text(json.dumps(asks))
 c = Core("--no-ui", "--no-voice", env={"DIVE_LEARN": "off", "FAKE_CLAUDE": str(fake), "PATH": f"{fake}:{os.environ['PATH']}"})
@@ -17,7 +17,7 @@ from PIL import Image
 # How it went, with the report: pictures from before the end, though the end was seconds ago, and what it did.
 page("bat"); c.say("lose the ball", limit=60); last = (fake / "last").read_text(); im = Image.open(fake / "picture"); m = re.search(r"at ([\d., ]+) s of it", last)
 check(m and "What the program did last: " in last and "move" in last, "how it went is told:", (last.split("below it, ")[-1])[:330]); at = [float(x) for x in m[1].split(",")] if m else [99]
-check(len(at) >= 5 and at == sorted(at) and at[-1] < 6, "its last pictures are of the last movement, not of the still screen after it", at); check(im.height > im.width * .75, "below the picture that was asked for", im.size)
+check(len(at) >= 5 and at == sorted(at) and at[-1] < float(re.search(r"did last: ([\d.]+)", last)[1]) - 2, "its last pictures are of the last movement, not of the still screen after it", at); check(im.height > im.width * .75, "below the picture that was asked for", im.size)
 if os.environ.get("KEEP"): im.convert("RGB").save(os.environ["KEEP"] + "/strip.png")
 # A picture of what moves: at once, and it says so.
 page("figure"); time.sleep(6); c.say("watch the figure", limit=30); last = (fake / "last").read_text(); check("moving as it was taken" in last and re.search(r"px/s (left|right|up|down)", last), "a picture says what moves and where to:", repr(last[-260:]))
