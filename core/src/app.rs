@@ -40,6 +40,7 @@ impl Cursor {
     fn send(&mut self, x: f64, y: f64, now: Instant) {
         // Where it is, or is on its way to, there is nothing more to see.
         if self.to.is_some_and(|t| (t.0 - x).hypot(t.1 - y) < 24.0) {
+            self.to = Some((x, y));
             return;
         }
         self.run = if self.left.is_some_and(|t| now - t < RUN) { self.run + 1 } else { 0 };
@@ -4066,6 +4067,8 @@ mod tests {
         // The same place again, or nearly: it is there.
         c.send(105.0, 98.0, t + ms(2000));
         assert_eq!(c.lands, Some(t + super::ARRIVE));
+        // And that is where it is now: the next act there does not take it to have been elsewhere.
+        assert_eq!(c.to, Some((105.0, 98.0)));
         let run: Vec<bool> = (1..7).map(|i| {
             c.send(100.0 * f64::from(i) + 200.0, 100.0, t + ms(3000 + 110 * i as u64));
             c.lands.is_some()
