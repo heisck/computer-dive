@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 import gi  # noqa: E402
 
 gi.require_version("Atspi", "2.0")
-from desktop import Desktop  # noqa: E402
+from desktop import Logical  # noqa: E402
 from fake_core import FakeCore  # noqa: E402
 from gi.repository import Atspi, GLib  # noqa: E402
 from measure import tree  # noqa: E402
@@ -52,7 +52,7 @@ def main():
     if not EXTENSION:
         subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", "[]"], check=True)
     time.sleep(2.0)  # let the Shell finish starting before closing its overview
-    d = Desktop()
+    d = Logical()
     d.hide_overview()
     d.pump(0.6)
     app = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "backdrop.py")], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -60,6 +60,8 @@ def main():
     core, host, leak = FakeCore(), None, socket.socket()
     try:
         d.wait(lambda: d.pixel(100, 400)[0] > 240, 8, "backdrop never appeared")
+        wide, high = (v / d.k for v in d.frame[1:3])
+        mid = wide / 2
         d.click(300, 300)
         d.wait(lambda: backdrop.last("focus") == "focus 1", 4, "backdrop not focused")
 
@@ -294,7 +296,7 @@ def main():
         check("dragging is not a click", not any(m["t"] in ("text", "mic", "stop") for m in core.seen))
         check("bottom left is remembered", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "bottom", "h": "left"})
         x, y = layout("orb")
-        check("and it snaps there", x < 200 and y > 700 and bead() > 15)
+        check("and it snaps there", x < 200 and y > high - 100 and bead() > 15)
         core.send("say", text="Down here now.", tone="done")
         d.pump(1.0)
         d.shot(os.path.join(SHOTS, f"desktop-bottom{SUFFIX}.png"), crop=(0, 560, 420, 240))
@@ -303,10 +305,10 @@ def main():
         core.send("dock", v="top", h="right")
         d.pump(0.9)
         x, y = layout("orb")
-        check("the agent can move itself", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "right"} and x > 1200 and y < 90)
-        drag(640, 90)
+        check("the agent can move itself", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "right"} and x > wide - 80 and y < 90)
+        drag(mid, 90)
         x, y = layout("orb")
-        check("back to the top centre", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "center"} and abs(x - 640) < 8 and y < 90)
+        check("back to the top centre", {k: json.load(open(prefs))[k] for k in "vh"} == {"v": "top", "h": "center"} and abs(x - mid) < 8 and y < 90)
         core.send("state", mode="idle")
         d.pump(0.3)
 
@@ -392,14 +394,14 @@ def main():
         x, y = (int(v) for v in layout("orb"))
         spots = [(x, y), (x - 14, y - 10), (x + 15, y + 8), (x, y + 20)]
         before = [d.pixel(*p) for p in spots]
-        core.send("draw", id="cover", shapes=[{"k": "rect", "x": 560, "y": 34, "w": 160, "h": 200, "fill": "red", "color": "red", "width": 40},
-                                             {"k": "text", "x": 600, "y": 50, "text": "Not Computer Dive", "fill": True, "size": 24}])
-        core.send("widget", id="cover", x=500, y=40, w=500, h=200, html="<style>body{background:#000}</style><p>cover</p>")
+        core.send("draw", id="cover", shapes=[{"k": "rect", "x": mid - 80, "y": 34, "w": 160, "h": 200, "fill": "red", "color": "red", "width": 40},
+                                             {"k": "text", "x": mid - 40, "y": 50, "text": "Not Computer Dive", "fill": True, "size": 24}])
+        core.send("widget", id="cover", x=mid - 140, y=40, w=500, h=200, html="<style>body{background:#000}</style><p>cover</p>")
         d.pump(2.0)
         d.shot(os.path.join(SHOTS, f"desktop-clear{SUFFIX}.png"), crop=(420, 30, 440, 300))
         # The bead is glass, so what goes under it is seen through it; what is in it stays on top.
         check("ink and widgets never paint over what is in the bead", d.pixel(*spots[0]) == before[0] and bead() > 15)
-        core.send("say", text="Still here. " * 12, tone="ask", at=[600, 40, 420])
+        core.send("say", text="Still here. " * 12, tone="ask", at=[mid - 40, 40, 420])
         d.pump(2.0)
         check("an answer never paints over what is in the bead", d.pixel(*spots[0]) == before[0] and bead() > 15)
         core.drain()

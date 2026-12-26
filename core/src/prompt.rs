@@ -67,10 +67,11 @@ pub fn system(own: bool) -> String {
     p
 }
 
-/// The font families here that can write English, without the many made for one other script.
+/// The font families here that can write English, without the many made for one other script and the old Type 1 ones, which
+/// our windows can't draw.
 fn fonts() -> Vec<String> {
-    let out = std::process::Command::new("fc-list").args([":lang=en", "family"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let mut all: Vec<String> = out.lines().filter_map(|l| l.split(',').next()).map(|f| f.trim().to_string()).collect();
+    let out = std::process::Command::new("fc-list").args(["-f", "%{family[0]}\t%{fontformat}\n", ":lang=en"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut all: Vec<String> = out.lines().filter_map(|l| l.split_once('\t')).filter(|(_, kind)| *kind != "Type 1").map(|(f, _)| f.trim().to_string()).collect();
     all.retain(|f| !f.is_empty() && !f.starts_with('.') && !["Noto Sans ", "Noto Serif "].iter().any(|n| f.starts_with(n)));
     all.sort();
     all.dedup();

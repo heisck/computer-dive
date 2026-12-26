@@ -66,6 +66,6 @@ b, box, m, r = tell("across", f"say({RED!r}, {{color: '#ff2222', size: 'large', 
 b, box, m, r = tell("fill", f"say({{color: 'gold', size: 'fill', font: 'serif', box: false, at: [60, 420, 1160, 200]}}, {RED!r})"); check("letters as large as the box takes", bool(m) and m[-1]["size"] > 40 and box and box[3] - box[1] > 100 and box[3] < 630, box, m)
 b, box, m, r = tell("lines", "say('Testing how my words appear\\non your screen while I type them.', {color: '#ff5555'})"); check("its own lines stay whole", bool(m) and m[-1]["at"][2] > 300 and box and box[3] - box[1] < 80, box, m)
 wipe(); clean = settled("clean"); r = go("draw({k: 'text', text: 'Written in the corner', at: 'bottom right', size: 'large', font: 'serif'})"); box = changed(clean, settled("drawn-at", but=clean))
-check("drawn text goes where `at` says, and stays on the screen", box and box[0] > 800 and box[1] > 600 and box[2] < 1280, box, r[:200]); go("erase()")
+check("drawn text goes where `at` says, and stays on the screen", box and box[0] > 0.62 * clean.width and box[1] > 0.7 * clean.height and box[2] < clean.width, box, r[:200]); go("erase()")
 r = go("draw([{k: 'text', text: 'Drawn in serif', x: 80, y: 560, size: 44, font: 'serif'}, {k: 'text', text: 'and in mono', x: 80, y: 630, size: 'large', font: 'mono', color: 'red'}, {k: 'text', text: 'and by hand', x: 520, y: 560, size: 44}])"); settled("fonts")
 c.close(); print(f"{time.time() - t0:.0f} s", "FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))

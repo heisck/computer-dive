@@ -132,6 +132,7 @@
     toString() { return this.all.map((p) => p.map((x) => encodeURIComponent(x).replace(/%20/g, "+")).join("=")).join("&"); }
   }
   class URL {
+    protocol = ""; host = ""; hostname = ""; port = ""; pathname = ""; hash = "";
     constructor(url, base) {
       let s = String(url).trim();
       if (!/^[a-z][\w+.-]*:/i.test(s)) {
@@ -139,7 +140,7 @@
         const b = new URL(base), dir = b.pathname.slice(0, b.pathname.lastIndexOf("/") + 1);
         s = s.startsWith("//") ? b.protocol + s : s.startsWith("/") ? b.origin + s : s.startsWith("?") ? b.origin + b.pathname + s : s.startsWith("#") ? b.origin + b.pathname + b.search + s : b.origin + dir + s;
       }
-      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^\/?#@]*)@)?([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
+      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^/?#@]*)@)?([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
       if (!m) throw new TypeError(`"${s.slice(0, 80)}" is not an address`);
       const [, protocol, user = "", host = "", path, search = "", hash = ""] = m, port = /:(\d*)$/.exec(host)?.[1] ?? "";
       const out = [];

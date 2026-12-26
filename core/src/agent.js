@@ -205,6 +205,7 @@
   const deep = (x, y) => {
     let t = document.elementFromPoint(x, y);
     for (let i = 0; t && i < 20; i++) {
+      /** @type {Element | null} */
       let u = null;
       if (t.shadowRoot) u = t.shadowRoot.elementFromPoint(x, y);
       else if (t.localName === "iframe") { try { const r = t.getBoundingClientRect(); u = /** @type {any} */ (t).contentDocument?.elementFromPoint(x - r.x, y - r.y); if (u) { x -= r.x; y -= r.y; } } catch { /* from another site */ } }
@@ -241,7 +242,7 @@
     const beneath = document.elementsFromPoint(px, py).map(control).find((e) => e && !e.contains(t) && !t.contains(e));
     if (beneath) return is("covered", { name: name(beneath), by: cover([px, py, 0, 0]) });
     if (t.localName === "img" || t.closest?.("svg")) return null;
-    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return is("words", { name: clean(t.textContent, 60) });
+    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())) return is("words", { name: clean(t.textContent, 60) });
     for (const d of [3, 6]) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const near = control(deep(px + a * d, py + b * d)), r = near?.getBoundingClientRect();
       if (r && r.width * r.height < 2500) return told(near, { x: r.x + r.width / 2 + dx, y: r.y + r.height / 2 + dy });
