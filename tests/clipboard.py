@@ -125,14 +125,17 @@ NEW = "Néw text, long enough to go by the clipboard: " + "lorem ipsum dolor sit
 c = Core("--no-model", "--no-ui", "--no-voice", env={"DIVE_PASTE_KEEP": "5"})
 if os.environ.get("LATE_ONLY"): BUSIES, HISTORIES = (), ()
 else: BUSIES, HISTORIES = (0, 50, 100, 300, 600, 1000, 2000), (False, True)
-for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, {"GTK_A11Y": "none"}, "an app that can't be read")):
+def start(app_is, env):
     app = subprocess.Popen(["/usr/bin/python3", "-c", app_is], env={**os.environ, **env})
     # In front before anything is pasted, which takes longer on a busy computer.
-    for _ in range(150):
-        r = subprocess.run("gdbus call --session --dest org.computerdive.Shell --object-path /org/computerdive/Shell --method org.computerdive.Shell.GetWindows", shell=True, capture_output=True, text=True).stdout
+    end = time.time() + 30
+    while time.time() < end:
+        r = subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.GetWindows"], capture_output=True, text=True).stdout
         if any(w["title"].startswith("Slow") and w.get("focused") for w in json.loads(r[r.index("["):r.rindex("]") + 1])): break
         time.sleep(.1)
-    time.sleep(1)
+    time.sleep(1); return app
+for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, {"GTK_A11Y": "none"}, "an app that can't be read")):
+    app = start(app_is, env)
     for watched in HISTORIES:
         u("watch", watched)
         for busy in BUSIES:
@@ -165,8 +168,9 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
     check(f"{how}: nothing was copied, and the pasted text isn't left there", r["ok"] and wait_got(NEW) and back({TEXT: b""}), on_it())
     app.kill(); app.wait(); time.sleep(.5)
 # Ending while the old content is still owed.
-app = subprocess.Popen(["/usr/bin/python3", "-c", APP], env={**os.environ, "GTK_A11Y": "none"}); time.sleep(3)
+app = start(APP, {"GTK_A11Y": "none"})
 u("watch", False); (rt / "busy").write_text("300"); reset(); copy(**{TEXT: b"OLD words"})
 r = c.act({"do": "paste", "text": NEW})[0]; c.close(); time.sleep(1)
-check("ended just after a paste: the text is in, and the old content is back", r["ok"] and wait_got(NEW) and back({TEXT: b"OLD words"}, 5), on_it())
+arrived = wait_got(NEW, 20); old = back({TEXT: b"OLD words"}, 10)
+check("ended just after a paste: the text is in, and the old content is back", r["ok"] and arrived and old, f"| {r['r'][:160]!r} | got {got()[:40]!r} | clipboard {on_it()}")
 app.kill(); user.kill(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

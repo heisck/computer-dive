@@ -687,6 +687,14 @@ await test('bead: what it is after stands under it while it works, and moves not
   assert.ok(await goal.isHidden());
   await send(panel, { t: 'state', mode: 'idle' });
 });
+await test('your own voice: its buttons are reported where they end up, not where they are while the panel unfolds', async () => {
+  await send(panel, { t: 'clone', state: 'ready', text: 'Read me.', have: false });
+  const told = (await sent(panel)).filter((m) => m.t === 'bounds').at(-1).controls.find((c) => c.id === 'clone-rec').rect;
+  await panel.waitForTimeout(500);
+  const box = await panel.locator('#clone-rec').boundingBox();
+  assert.ok(box && Math.hypot(told[0] - box.x, told[1] - box.y) < 2 && Math.abs(told[2] - box.width) < 2, JSON.stringify({ told, box }));
+  await send(panel, { t: 'clone', state: '' });
+});
 await test('bead: idle does nothing at all', async () => {
   await panel.mouse.move(0, 131);
   await panel.waitForTimeout(900);
