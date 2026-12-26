@@ -567,6 +567,27 @@ mod tests {
         assert_eq!((out.last().unwrap()["last"] == true, c.rest()), (true, None));
         out.iter().filter(|v| v["early"] != true).map(|v| v["code"].as_str().unwrap().trim().to_string()).filter(|s| !s.is_empty()).collect()
     }
+    /// What taking a program apart costs, by the piece as it comes: cargo test --release carrier -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn carrier() {
+        for lines in [3, 10, 40] {
+            let code = "click('Go \"on\"');\nconst p = see('price').map((x) => x.name)\n".repeat(lines);
+            let raw = json!({ "code": code }).to_string();
+            let pieces: Vec<String> = raw.chars().collect::<Vec<_>>().chunks(12).map(|c| c.iter().collect()).collect();
+            let time = |f: &dyn Fn()| {
+                let t = std::time::Instant::now();
+                (0..200).for_each(|_| f());
+                t.elapsed().as_secs_f64() * 1e6 / 200.0
+            };
+            let all = time(&|| {
+                let mut c = Code::default();
+                pieces.iter().for_each(|p| drop(std::hint::black_box(c.feed(p))));
+            });
+            let json = time(&|| drop(std::hint::black_box(serde_json::from_str::<Value>(&raw))));
+            println!("{} letters in {} pieces: taken apart {all:.1} us in all, {:.2} a piece; JSON alone, at once {json:.1} us", raw.len(), pieces.len(), all / pieces.len() as f64);
+        }
+    }
     #[test]
     fn statements_at_any_split() {
         let code = "open(\"youtube.com\"); click('a; b')\nconst p = see(\"price\") // the first; one\n  .map(x => x.name);\nfor (const x of p) {\n  if (/;\\/[/;]/.test(x)) click(x);\n  else say(`it's ${p.map(q => { return `${q};` })} \\` ok`)\n}\nif (a) b();\nelse c()\ntry { d() }\ncatch (e) { log(e) }\n/* a; b */ say(\"é \\\"😀\\\"\")\nlet y = 4 / 2; do { z() } while (y--)\nreturn y";

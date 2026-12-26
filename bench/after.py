@@ -30,7 +30,7 @@ def build(app):
             x = kind(); put(x); x.update_property([Gtk.AccessibleProperty.LABEL], [n]) if kind is Gtk.Entry else x.set_label(n)
             if kind is Gtk.Entry: x.connect("changed", lambda *_: tell("input"))
             else: x.connect("clicked", lambda *_: tell("clicked")); g = on(x, Gtk.GestureClick(button=0), pressed="pointerdown"); g.connect("pressed", lambda _g, n, *_: n == 2 and tell("dblclick"))
-    pad = Gtk.DrawingArea(content_height=200, hexpand=True); b.append(pad); on(pad, Gtk.GestureClick(), pressed="pointerdown", released="pointerup")
+    pad = Gtk.DrawingArea(content_height=200, hexpand=True); b.append(pad); on(pad, Gtk.GestureClick(), pressed="pointerdown"); on(pad, Gtk.GestureDrag(), drag_end="pointerup")
     s = Gtk.ScrolledWindow(vexpand=True); s.set_child(Gtk.Label(label="Words that are there\\n" + "\\n".join(f"line {i}" for i in range(400)))); b.append(s); s.get_vadjustment().connect("value-changed", lambda *_: tell("scroll"))
     w.maximize() if sys.argv[1] == "acts page" else None; w.present()
 a = Gtk.Application(application_id=sys.argv[2]); a.connect("activate", build); a.run([])

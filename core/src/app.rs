@@ -2501,6 +2501,13 @@ impl App {
     }
 
     /// Brings the window a control is in to the front: what is worked on is to be seen.
+    /// Whether the window in use is what shows at the middle of this box.
+    async fn is_front(&self, area: Option<[f64; 4]>) -> bool {
+        let Some(b) = area else { return false };
+        let front = front(&self.windows().await).and_then(|w| w["id"].as_u64());
+        front.is_some() && front == Some(self.window_at((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).await)
+    }
+
     async fn bring(&self, n: &a11y::Node) {
         if let Some(id) = n.behind {
             let _ = self.raise(id).await;
@@ -2532,7 +2539,9 @@ impl App {
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
         self.arrive().await;
-        if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(n).await? {
+        let own = button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some());
+        let met = own && self.desk.is_some() && a.meets(n).await && self.is_front(n.area).await;
+        if own && !met && a.press(n).await? {
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }

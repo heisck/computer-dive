@@ -1596,6 +1596,17 @@ impl Desktop {
         Ok(self.call::<_, bool>(&n.at, "org.a11y.atspi.Action", "DoAction", &(i as i32,)).await.unwrap_or(false))
     }
 
+    /// Whether the app itself says that this button is what a click on its middle meets. GTK 4 answers a button's own action a quarter of a second later, a
+    /// click at once; and it knows better than its boxes what lies over what.
+    pub async fn meets(&self, n: &Node) -> bool {
+        let known = self.kits.lock().unwrap().get(&n.at.0).is_some_and(|k| k == "GTK");
+        let frame = self.page.lock().unwrap().frame.clone().filter(|f| f.0 == n.at.0);
+        let Some(frame) = frame.filter(|_| known && n.behind.is_none() && n.role == "button") else { return false };
+        let middle = (n.raw.0 + n.raw.2 / 2, n.raw.1 + n.raw.3 / 2, 1u32);
+        let Ok(hit) = self.call::<_, Ref>(&frame, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await else { return false };
+        hit == n.at || self.property::<Ref>(&hit, ACC, "Parent").await.is_some_and(|p| p == n.at)
+    }
+
     pub async fn focus(&self, n: &Node) -> bool {
         self.call::<_, bool>(&n.at, "org.a11y.atspi.Component", "GrabFocus", &()).await.unwrap_or(false)
     }
