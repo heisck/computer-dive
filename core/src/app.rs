@@ -24,8 +24,10 @@ pub enum Place {
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
 const ARRIVE: Duration = Duration::from_millis(70 + 5);
-/// How long a click by place waits to hear what is there when it doesn't wait for the cursor either.
-const ASKING: Duration = Duration::from_millis(15);
+/// How long a click by place still waits, once it could be made, to hear what is there. On a busy computer that took up to 60 ms, else 2.
+const ASKING: Duration = Duration::from_millis(80);
+/// The same where it is just beside a small control: the answer then says where to click, not only what to tell.
+const BESIDE: Duration = Duration::from_millis(400);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -786,6 +788,18 @@ impl App {
         all
     }
 
+    /// The browser's own bars above the page in front, where things come and go by themselves.
+    async fn above_page(&self) -> Option<[f64; 4]> {
+        if *self.place.lock().unwrap() == Place::Desk {
+            return self.a11y.as_ref()?.above_page().await;
+        }
+        let b = self.browser_ready()?;
+        let [x, y, w, h] = self.windows().await.iter().filter(|w| b.owns(w)).max_by_key(|w| w["z"].as_i64()).map(|w| ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0)))?;
+        let page = b.eval("innerHeight").await.ok()?.as_f64()?;
+        // More than that is no bar, but something docked beside the page.
+        (page < h && page > h - 200.0).then_some([x, y, w, h - page])
+    }
+
     /// The free areas of the screen, for the model to choose from.
     pub async fn rooms(&self) -> Result<Value> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
@@ -1141,21 +1155,21 @@ impl App {
     }
 
     /// The same, the screen being looked at from now if it wasn't.
-    async fn watching(&self, before: Option<Glance>) -> Option<Arc<Watch>> {
+    async fn watching(&self, before: Option<Glance>, besides: Option<[f64; 4]>) -> Option<Arc<Watch>> {
         let f = self.desk.as_ref()?.frames().await.ok()?;
-        Some(self.follow(f, before))
+        Some(self.follow(f, before, besides))
     }
 
     /// Follows the screen from here on, if anything looks at it.
     fn watch(&self) -> Option<Arc<Watch>> {
-        Some(self.follow(self.desk.as_ref()?.frames_now()?, None))
+        Some(self.follow(self.desk.as_ref()?.frames_now()?, None, None))
     }
 
-    /// Follows these frames, told apart from how the screen looked `before`; None: from now.
-    fn follow(&self, f: Arc<Frames>, before: Option<Glance>) -> Arc<Watch> {
+    /// Follows these frames, told apart from how the screen looked `before`; None: from now. What is `besides` the point doesn't count.
+    fn follow(&self, f: Arc<Frames>, before: Option<Glance>, besides: Option<[f64; 4]>) -> Arc<Watch> {
         let (dense, me) = (self.desk.as_ref().map_or(1.0, |d| d.dense()), self.me.clone());
         let before = before.unwrap_or_else(|| Glance::take(&f, dense, &mut vec![]));
-        Arc::new(Watch::start(&f, dense, before, self.stir.clone(), move || me.upgrade().map(|a| a.avoid()).unwrap_or_default()))
+        Arc::new(Watch::start(&f, dense, before, self.stir.clone(), move || me.upgrade().map(|a| a.avoid()).unwrap_or_default().into_iter().chain(besides).collect()))
     }
 
     /// Presses places one after the other, as fast as an app can take them.
@@ -1514,7 +1528,7 @@ impl App {
             };
             let id = w["id"].as_u64().unwrap_or(0);
             let from = b.as_ref().map_or(0, |b| if b.id == id { b.from } else { b.id });
-            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
+            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter(|w| w["coming"] != true).filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
     }
 
@@ -2316,7 +2330,7 @@ impl App {
     /// misses is what was meant. The click isn't held up for it: nothing is said by an app that is slow to answer, nor where nothing is known, as of a canvas.
     async fn at_place(&self, at: (f64, f64)) -> (String, (f64, f64)) {
         let lands = self.pointer.lock().unwrap().lands;
-        let until = lands.unwrap_or_else(Instant::now).max(Instant::now() + ASKING);
+        let until = lands.unwrap_or_else(Instant::now).max(Instant::now()) + if self.a11y.as_ref().is_some_and(|a| a.beside(at)) { BESIDE } else { ASKING };
         tokio::time::timeout_at(until.into(), self.on_what(at)).await.unwrap_or_else(|_| {
             crate::mark("untold");
             (String::new(), at)
@@ -3499,18 +3513,21 @@ impl App {
 
     /// Until the screen is at rest; with `new`, only once it also differs from how it looked `before` (None: now) by more than a clock or a mark.
     async fn comes(&self, before: Option<Glance>, new: bool) {
-        let Some(mut v) = self.watching(before.clone()).await else { return std::future::pending().await };
+        let Some(f) = (match &self.desk { Some(d) => d.frames().await.ok(), None => None }) else { return std::future::pending().await };
+        let before = Some(before.unwrap_or_else(|| Glance::take(&f, self.desk.as_ref().map_or(1.0, |d| d.dense()), &mut vec![])));
+        // A page that is busy doesn't answer; then all of the window counts.
+        let bars = tokio::time::timeout(Duration::from_millis(300), self.above_page()).await.ok().flatten();
+        let Some(mut v) = self.watching(before.clone(), bars).await else { return std::future::pending().await };
         loop {
             tokio::time::sleep(Duration::from_millis(12)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             let m = v.now();
-            let quiet = if m.far > crate::change::NEW { 180 } else { 600 };
-            if (!new || m.far > crate::change::NEW / 10.0) && m.any.elapsed() >= Duration::from_millis(quiet) {
+            if (!new || m.far > crate::change::NEW / 10.0) && m.any.elapsed() >= m.quiet() {
                 return;
             }
             // The capture may be begun anew, as it is just after its first start.
             if !v.lives() {
-                let Some(again) = self.watching(before.clone()).await else { return std::future::pending().await };
+                let Some(again) = self.watching(before.clone(), bars).await else { return std::future::pending().await };
                 v = again;
             }
         }
@@ -3519,14 +3536,14 @@ impl App {
     /// Until something that went on for a while on the screen, such as a page coming in or an answer being written, has stopped and stayed so.
     /// What never moves says nothing of how far a job is, and what never stops isn't over.
     async fn worked(&self) {
-        let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
+        let Some(mut v) = self.watching(None, None).await else { return std::future::pending().await };
         let (mut at, mut run) = (v.now().any, None::<(Instant, Instant)>);
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             if !v.lives() {
                 // It only follows for a while.
-                let Some(again) = self.watching(None).await else { return std::future::pending().await };
+                let Some(again) = self.watching(None, None).await else { return std::future::pending().await };
                 at = again.now().any;
                 v = again;
             }
@@ -4007,12 +4024,13 @@ impl App {
         Ok(format!("exit {}\n{t}", status.code().unwrap_or(-1)))
     }
 
-    /// The play area for a reflex: the page's own area in the browser, else the whole screen.
+    /// The play area for a reflex: the page's own area in the browser, else the whole screen. Without the page's first row: a bar of the browser's
+    /// above it can draw its edge there, a line as wide as the window that is found before anything of the game.
     pub async fn play_area(&self) -> Option<[i32; 4]> {
         if self.here().await != Place::Web {
             return None;
         }
-        let v = self.browser_ready()?.eval("(()=>{const c=[...document.querySelectorAll('canvas')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];const o=__dive.origin();const r=c&&c.clientWidth>200?c.getBoundingClientRect():{x:0,y:0,width:innerWidth,height:innerHeight};return [r.x+o[0],r.y+o[1],r.width,r.height]})()").await.ok()?;
+        let v = self.browser_ready()?.eval("(()=>{const c=[...document.querySelectorAll('canvas')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];const o=__dive.origin();const r=c&&c.clientWidth>200?c.getBoundingClientRect():{x:0,y:0,width:innerWidth,height:innerHeight};const t=r.y<1?1:0;return [r.x+o[0],r.y+o[1]+t,r.width,r.height-t]})()").await.ok()?;
         let g = |i: usize| v[i].as_f64().map(|f| f.round() as i32);
         Some([g(0)?, g(1)?, g(2)?, g(3)?])
     }

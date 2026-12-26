@@ -40,6 +40,11 @@ if "slow" not in sys.argv:
     r({"do": "type", "on": "", "text": "first"}); time.sleep(1.3); by_hand("Other Things"); ok = until("Other Things"); out["Other Things"].clear(); t = time.time(); x = r({"do": "type", "on": "", "text": " and on"})
     check(f"the work goes on in its own window, which comes back to the front ({(time.time() - t) * 1000:.0f} ms)", ok and x[0][0] and "Zebra" in front() and not typed("Other Things", "and on", .5), (x, front(), out["Other Things"]))
     time.sleep(1.3); n = window("New One"); until("New One"); x = r({"do": "type", "on": "", "text": "for the new"}); check("one that has just been opened is gone on with", typed("New One", "for the new"), (x, out)); n.terminate(); time.sleep(.5); r({"do": "window", "op": "raise", "on": "Other Things"})
+    # It is in the list before it is drawn and in front: coming up a moment later, it isn't the user who went there.
+    n = window("Slow Painter", "blank=2.5"); end = time.time() + 8
+    while time.time() < end and not any("Slow Painter" in w["title"] for w in windows()): time.sleep(.02)
+    early = [w for w in windows() if "Slow Painter" in w["title"]]; go("window('maximize', 'Slow Painter')"); ok = until("Slow Painter"); time.sleep(1.3); x = go("type('', 'for the slow one')")
+    check("one that is acted on before it is drawn stays in front once it is", early and early[0].get("coming") and ok and "Slow Painter" in front(), (early, x, front())); n.terminate(); until("Slow Painter", 0); time.sleep(1)
     x = r({"do": "open", "on": "Late Riser"}); check("a slow one is waited for", x[0][0] and "Late Riser" in front() and x[0][2] > 4000, (x, front()))
 else:
     t = time.time(); x = go("open('Silent Thing'); type('', 'not for you')"); check("an app that shows no window ends the program, and says what is in front", "FAILED" in x and "Other Things" in x.split("<screen>")[0] and not typed("Other Things", "not for you", .5), (f"{time.time() - t:.0f} s", x))

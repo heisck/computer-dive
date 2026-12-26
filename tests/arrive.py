@@ -36,6 +36,17 @@ def tip(frame, x, y):
             return abs(j - y) <= 5 * k and min(abs(i - r) for i in dark) <= 6 * k
     return False
 
+def body(frame, x, y):
+    """Which pixels right under the place are dark."""
+    data, x, y = frame[3], int(x * k), int(y * k)
+    return [sum(data[(j * W + i) * 4:(j * W + i) * 4 + 3]) < 240 for j in range(y, y + int(16 * k)) for i in range(x - int(8 * k), x + int(12 * k))]
+
+def there(frame, last, x, y):
+    """The arrow is there: by its tip, or, where it came from above and its streak still stands over the tip, by its body as in the last picture."""
+    if tip(frame, x, y): return True
+    now, end = body(frame, x, y), body(last, x, y)
+    return sum(end) > 40 and sum(a == b for a, b in zip(now, end)) > .9 * len(end)
+
 def mark(frame):
     """Red or blue, in the corner: it changes when a click has landed."""
     _, w, h, data = frame
@@ -51,10 +62,10 @@ for n in range(N):
     while t.is_alive():
         d.pump(.004)
     d.pump(.5); d.watchers.clear(); t.join()
-    there = next((f[0] for f in frames if tip(f, *at)), None)
+    came = next((f[0] for f in frames if there(f, frames[-1], *at)), None)
     landed = next((f[0] for f in frames if mark(f) != before), None)
-    if landed is not None and there is not None:
-        late.append((there - landed) * 1000)
+    if landed is not None and came is not None:
+        late.append((came - landed) * 1000)
     elif n < 3:
         (REPO / "tests/logs").mkdir(exist_ok=True); d.shot(str(REPO / f"tests/logs/arrive-{n}.png"))
 c.close(); p.terminate()

@@ -135,6 +135,8 @@ impl Cdp {
                 if let Some(id) = m["id"].as_u64() {
                     if let Some((_, tx)) = p2.lock().unwrap().remove(&id) {
                         let _ = tx.send(match m.get("error") {
+                            // It closed just before.
+                            Some(e) if e["message"] == "Session with given id not found." => Err(anyhow!(GONE)),
                             Some(e) => Err(anyhow!("{}", e["message"].as_str().unwrap_or("browser error"))),
                             None => Ok(m["result"].take()),
                         });

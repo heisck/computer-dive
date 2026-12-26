@@ -18,6 +18,7 @@ def odd(name):
     if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
     if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
     if name == "twice": return "<div contenteditable role=textbox aria-label=Note><div contenteditable role=textbox aria-label=Note>words</div></div>"
+    if name == "bar": return "<button onclick=\"setTimeout(() => history.replaceState(null, '', '#' + 'WM'.repeat(200)), 900); setTimeout(() => document.body.insertAdjacentHTML('afterbegin', '<h1 style=height:300px;background:red>Arrived at last</h1>'), 2700)\">Begin</button>"
     if name == "sound": return "<audio id=a loop src=/tone></audio><button onclick=a.play()>Start the sound</button>"
     return None
 class Pages(http.server.BaseHTTPRequestHandler):
@@ -140,6 +141,8 @@ r = go("media('pause'); log('again')"); check("and pausing what has stopped is f
 go(f"open('{base}/sound', {{own: true}})"); go("click('Start the sound'); wait(1500)"); go(f"open('{base}/quiet')")
 step("what plays in ours is reached from the user's browser", "media('pause')", ", paused")
 go(f"open('{base}/start')")
+# A guessed wait isn't over because an address came to stand in the browser's bar.
+go(f"open('{base}/bar')"); go("click('Begin')"); r = go("see(''); wait(5000)"); check(f"the browser's own bar doesn't end a wait ({go.ms:.0f} ms)", 1500 < go.ms < 4500, r)
 # Loading still when the time is up: said as it is, not that it never came.
 r = go(f"open('{base}/late')"); check("a page still on its way is not said to have missed", "still loading" in r and "FAILED" not in r, r[:300])
 c.close(); srv.shutdown(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

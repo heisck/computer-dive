@@ -61,6 +61,14 @@ impl Glance {
         self.differ(old, except).count() as f64 / self.at.len().max(1) as f64
     }
 
+    /// Whether what is different has mostly gone, with nothing in its place: an old page is away and the new one not there yet.
+    fn emptied(&self, old: &Glance, except: &[[f64; 4]]) -> bool {
+        let drawn = |g: &Glance, i: usize| g.at.get(i + 1).is_some_and(|b| (0..3).any(|c| g.at[i][c].abs_diff(b[c]) > 8));
+        let at = self.differ(old, except).map(|(x, y)| (y / self.gap).round() as usize * self.w + (x / self.gap).round() as usize);
+        let (now, was) = at.fold((0, 0), |n, i| (n.0 + drawn(self, i) as usize, n.1 + drawn(old, i) as usize));
+        now * 4 < was
+    }
+
     /// Whether anything is different within `r` of a place.
     pub fn moved_at(&self, old: &Glance, (x, y): (f64, f64), r: f64, except: &[[f64; 4]]) -> bool {
         self.at.len() != old.at.len() || self.differ(old, except).any(|p| (p.0 - x).abs() <= r && (p.1 - y).abs() <= r)
@@ -250,12 +258,21 @@ pub struct Moved {
     pub waits: bool,
     /// How much of it is different now.
     pub far: f64,
+    /// What was there has gone, and what takes its place is still to come.
+    pub bare: bool,
     /// When it last moved.
     pub since: Instant,
     /// The same with what moves by itself: a wait is over only after a sign that says to wait, though a look isn't held up by one.
     pub any: Instant,
     /// The same as `since` with what the eye hardly sees: the end of a fade, after which the rest may come.
     pub faint: Instant,
+}
+
+impl Moved {
+    /// How long it has to be at rest for what was waited for to be there.
+    pub fn quiet(&self) -> Duration {
+        Duration::from_millis(if self.far > NEW && !self.bare { 180 } else { 600 })
+    }
 }
 
 /// So long a sign that says to wait is waited for.
@@ -283,7 +300,7 @@ impl Watch {
             s.acts();
             s.busy()
         };
-        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, any: began, faint: began });
+        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, bare: false, since: began, any: began, faint: began });
         let (f, mut seq) = (Arc::downgrade(f), f.seq.clone());
         let task = tokio::spawn(async move {
             let (mut px, mut last, mut close, mut had) = (vec![], before.clone(), before.clone(), before.clone());
@@ -318,6 +335,7 @@ impl Watch {
                         crate::mark(&format!("moved {:.4}", now.stirred(8, &before, &ours, &already)));
                     }
                     m.far = now.stirred(8, &before, &ours, &already);
+                    m.bare = m.far > NEW && now.emptied(&before, &ours);
                     m.waits = (0.0001..0.015).contains(&(busy.share() - already.share()));
                     tx.send_replace(m);
                 }
@@ -346,8 +364,7 @@ impl Watch {
     pub async fn rest(&self, done: Instant) {
         loop {
             let m = self.now();
-            let quiet = if m.far > NEW { 180 } else { 600 };
-            if m.far > SAME && m.any.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
+            if m.far > SAME && m.any.max(done).elapsed() >= m.quiet() || !self.lives() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(12)).await;
@@ -436,6 +453,11 @@ mod tests {
         assert!((0.01..0.04).contains(&b.moved(&a, &[])));
         assert!(b.moved_at(&a, (85.0, 57.0), 10.0, &[]) && !b.moved_at(&a, (30.0, 57.0), 20.0, &[]));
         assert!(!b.moved_at(&a, (85.0, 57.0), 10.0, &[[70.0, 45.0, 30.0, 25.0]]));
+        // What was drawn and is gone, not what comes or changes.
+        let mut other = was.clone();
+        (100..130).for_each(|y| (150..190).step_by(12).for_each(|x| other[(y * w + x) * 4..][..24].fill(90)));
+        let c = Glance::of(&other, w, 2.0);
+        assert!(a.emptied(&b, &[]) && !b.emptied(&a, &[]) && !c.emptied(&b, &[]) && !a.emptied(&a, &[]));
         // A patch counts as movement; a scroll bar at the edge doesn't, unless something else moves too.
         let mut bar = was.clone();
         for y in 20..180 {
