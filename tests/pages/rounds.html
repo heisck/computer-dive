@@ -9,7 +9,9 @@ Colour <span role=combobox aria-label=Colour tabindex=0 aria-expanded=false id=c
 <p id=late></p><p>Last month the team moves to a new office.</p>
 <p><button id=load>Report</button> <span id=figure>Total: 100</span></p>
 <ul><li class=row><input type=checkbox aria-label="Select message from Nadia Orlov" id=k><span id=row>Nadia Orlov</span></ul>
-<p><button id=save1>Save</button> <button id=ask>Rename</button> <button id=slow>Work</button> <span id=sign></span></p>
+<p><label>Label <input id=lagging></label> <button id=keep>Keep</button> <button id=save1>Save</button> <button id=ask>Rename</button> <button id=slow>Work</button> <button id=info>About</button> <span id=sign></span></p>
+<div style="height:900px"></div><div id=end><button>Shown at once</button></div>
+<div class=box role=dialog aria-label="About this" id=about hidden><p>Made for a test.</p><button id=shut aria-label=Close>x</button></div>
 <div class=veil id=veil hidden></div><div class=box role=dialog aria-modal=true aria-label="Rename file" id=box hidden><button id=cancel>Cancel</button> <button id=apply>Apply</button></div>
 <script>
 const $=(i)=>document.getElementById(i), say=(x)=>{said.textContent=x;document.title="Rounds: "+x}, said=$("said");
@@ -22,6 +24,10 @@ $("menu").onclick=()=>{ list($("ml"),["Archive","Move to folder"],300,n=>say("me
 $("load").onclick=()=>{ $("figure").textContent="Loading…"; setTimeout(()=>$("figure").textContent="Total: 250",350) };
 $("row").onclick=()=>say("opened Nadia"); $("k").onchange=()=>say("ticked Nadia");
 $("save1").onclick=()=>say("saved"); $("ask").onclick=()=>{$("veil").hidden=$("box").hidden=false}; $("cancel").onclick=()=>{$("veil").hidden=$("box").hidden=true;say("cancelled")}; $("apply").onclick=()=>{$("veil").hidden=$("box").hidden=true;say("applied")};
+$("info").onclick=()=>setTimeout(()=>$("about").hidden=false,900); $("shut").onclick=()=>{$("about").hidden=true;say("shut")};
+let rows=0; new IntersectionObserver((e)=>{ if(e.at(-1).isIntersecting&&rows<2) setTimeout(()=>{ rows++; for(let i=0;i<12;i++){const b=document.createElement("button");b.textContent=rows==2&&i==5?"Copper kettle":`Thing ${rows}-${i}`;b.style="display:block;margin:20px";b.onclick=()=>say("took "+b.textContent);$("end").before(b)} },250) }).observe($("end"));
+// Every letter costs this field a while, as in a heavy app; what is pressed next finds only what it has by then if nobody waits.
+let queue=[]; $("lagging").onkeydown=(e)=>{ if(e.key.length==1&&!e.ctrlKey){ e.preventDefault(); queue.push(e.key) } }; setInterval(()=>{ if(queue.length) $("lagging").value+=queue.shift() },30); $("keep").onclick=()=>{ queue=[]; say("kept "+$("lagging").value) };
 const more=()=>{const b=document.createElement("button");b.textContent="Finished";b.onclick=()=>say("finished");$("late").replaceChildren(b)};
 $("slow").onclick=()=>{ let n=0; const i=setInterval(()=>{$("sign").textContent="◐◓◑◒"[n++%4]+" working"},150); setTimeout(()=>{clearInterval(i);$("sign").textContent="";more()},3300) };
 </script>

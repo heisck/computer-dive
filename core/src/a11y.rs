@@ -1008,12 +1008,13 @@ impl Desktop {
         }
         let above = |i: &Item, what: u32| up(i).find(|p| p.7 == what).map(|p| p.0.clone());
         // A cell or an entry of a list with something in it is only that.
-        // A field inside a field of the same name is one field, as editable parts of a page come.
-        let fields: HashSet<&Ref> = picked.iter().filter(|p| p.1 == "textbox").map(|p| &p.0.0).collect();
-        let outer: HashSet<Ref> = picked.iter().filter(|p| p.1 == "textbox").flat_map(|p| up(p.0).take(4).filter(|q| q.6 == p.0.6 && fields.contains(&q.0)).map(|q| q.0.clone())).collect();
+        // A field inside a field of the same name is one field, as editable parts of a page come, and a switch in a row that is one too.
+        let twofold = |r: &str| matches!(r, "textbox" | "switch");
+        let fields: HashSet<&Ref> = picked.iter().filter(|p| twofold(p.1)).map(|p| &p.0.0).collect();
+        let outer: HashSet<Ref> = picked.iter().filter(|p| twofold(p.1)).flat_map(|p| up(p.0).take(4).filter(|q| q.6 == p.0.6 && fields.contains(&q.0)).map(|q| q.0.clone())).collect();
         picked.retain(|p| !outer.contains(&p.0.0));
         let filled: HashSet<Ref> = picked.iter().filter(|p| p.1 != "picture").flat_map(|p| up(p.0).filter(|q| matches!(role(q.7, false), "cell" | "listitem")).map(|q| q.0.clone()).collect::<Vec<_>>()).collect();
-        picked.retain(|p| !matches!(p.1, "cell" | "listitem") || !filled.contains(&p.0.0) || p.0.7 == CELL && bits(&p.0.9) >> SELECTED & 1 == 1);
+        picked.retain(|p| !matches!(p.1, "cell" | "listitem") || !filled.contains(&p.0.0) || bits(&p.0.9) >> EXPANDABLE & 1 == 1 || p.0.7 == CELL && bits(&p.0.9) >> SELECTED & 1 == 1);
         // A menu's button is a button with another in it, which is the one that says whether it is open.
         let pressed: HashSet<Ref> = picked.iter().filter(|p| p.1 == "toggle" && !p.0.6.is_empty()).filter_map(|p| up(p.0).take(2).find(|q| q.7 == 43 && q.6 == p.0.6).map(|q| q.0.clone())).collect();
         picked.retain(|p| !pressed.contains(&p.0.0));
@@ -1287,7 +1288,7 @@ impl Desktop {
                 continue;
             }
             // What can be pressed is told of also without one, and where it is.
-            let bare = name.is_empty() && !["textbox", "terminal", "slider"].contains(&r);
+            let bare = name.is_empty() && !["textbox", "terminal", "slider", "spinner"].contains(&r);
             if bare && (around || b.2 < 3 || b.3 < 3 || !["button", "link", "checkbox", "radio", "toggle", "switch", "combobox", "menuitem", "tab"].contains(&r)) {
                 continue;
             }
@@ -1574,6 +1575,11 @@ impl Desktop {
         let name = self.over.lock().unwrap().clone().unwrap_or_default();
         let has: Vec<String> = self.last.lock().unwrap().iter().filter(|n| !n.under && !n.rim && n.role == "button" && !n.name.is_empty()).take(5).map(|n| n.name.clone()).collect();
         format!("{}{}", if name.is_empty() { "a dialog".into() } else { format!("\"{name}\"") }, if has.is_empty() { String::new() } else { format!(" (it has: {})", has.join(" | ")) })
+    }
+
+    /// The page in the window last looked at goes on below what is in view.
+    pub fn longer(&self) -> bool {
+        self.page.lock().unwrap().screens.is_some_and(|(long, above)| long - above > 1.05)
     }
 
     /// The page in the window last looked at was still loading.

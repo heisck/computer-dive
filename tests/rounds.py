@@ -30,7 +30,7 @@ a = Adw.Application(application_id="org.example.Choices"); a.connect("activate",
     check("one with more than it shows", "type('Sleep after', '75')", "Sleep after=75")
     check("what it hasn't got, with what it has", "type('Style', 'Purple')", 'has no "Purple"', "Follow the system", "Sleep after=75")
     check("and goes on well after that", "type('Style', 'Light')", "Style=Light")
-    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=3900)
+    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=6000)
 elif which == "qt":
     # Its places are counted from below the title bar, and the entries of a drop-down come only once it was opened.
     APP = """
@@ -67,6 +67,10 @@ else:
     check("the title of a window counts as there", "wait('opened Nadia')", "is there", most=2500)
     check("what a dialog covers is not pressed, and what to do is told", "click('Rename'); wait(400); click('Save')", "is covered by", "Rename file", "Cancel", "opened Nadia", most=4000)
     check("and the dialog can be used", "click('Apply'); click('Save')", "saved")
-    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=3900)
+    check("all that was typed is in before the next click", "type('Label', 'signup page'); click('Keep')", "kept signup page")
+    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=6000)
+    check("a dialog's button, not the browser's own that closes the window", "click('About'); click('Close')", "shut")
+    check("what a page only fetches on the way down", "click('Copper kettle')", "took Copper kettle", most=7000)
+    check("back up", "scroll('top'); wait(300)")
     check("but not while there is a sign that says to wait", "click('Work'); click('Finished')", "finished")
 p.terminate(); c.close(); print("all well" if not fails else f"{fails} failed"); sys.exit(bool(fails))

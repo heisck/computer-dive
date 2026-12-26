@@ -2543,7 +2543,7 @@ impl App {
         {
             return Ok(n);
         }
-        let mut tried = None::<Instant>;
+        let (numbered, mut tried, mut hunted) = (a11y::numbered(on), None::<Instant>, false);
         // The window may have been read already, as it still is.
         let mut ahead = self.seen_ahead().await.and_then(|s| s.look).map(|l| Ok(l.window));
         let (mut covered, mut view, mut asked) = (None::<Instant>, None, 0);
@@ -2552,8 +2552,9 @@ impl App {
                 Some(l) => l,
                 None => a.look(&self.others().await, None).await,
             };
-            // What only has these words in it somewhere is taken when nothing better comes.
-            let late = began.elapsed() > Duration::from_millis(600) || wait < 600;
+            // What only has these words in it somewhere is taken when nothing better comes: where all has been at rest since the last thing done, nothing will.
+            let still = self.quiet();
+            let late = began.elapsed() > Duration::from_millis(600) || wait < 600 || still > Duration::from_millis(1000);
             // A bare number is a control's, unless something is called so: "7" of a calculator.
             let number = || on.chars().all(|c| c.is_ascii_digit()).then(|| a.find(&format!("d{on}"))).flatten();
             let named = |field| a.sought(on, field).map_err(|names| anyhow!("\"{on}\" could be any of: {}; say which", names.join(" | ")));
@@ -2564,7 +2565,8 @@ impl App {
                 }
             } else {
                 // A name written out beats a tick box that only has it in its own, as rows of a list do.
-                let words = a.find_words(on, !late);
+                // Nor are plain words as long as what was just pressed is still opening: the entry of that name in its menu is on the way.
+                let words = if late || still > Duration::from_millis(300) { a.find_words(on, !late) } else { None };
                 match (named(false)?, words) {
                     (Some(n), Some(w)) if matches!(n.role, "checkbox" | "radio" | "switch" | "toggle") && matching::norm(&w.name) == matching::norm(on) && matching::norm(&n.name) != matching::norm(on) && !w.under => Some(w),
                     (n, w) => n.or(w),
@@ -2583,6 +2585,10 @@ impl App {
                         bail!("\"{}\" is covered by {}, which lies on top: see to that first", n.name, a.over());
                     }
                 }
+                // A part of a page that has no place yet is only just coming.
+                Some(n) if n.area.is_none() && self.desk.is_some() && a.paged() && !n.rim => {}
+                // The browser's own is meant only if nothing of that name comes on the page, and never what closes the window: a dialog's "Close" may be on its way.
+                Some(n) if n.rim && numbered.is_none() && (matching::norm(&n.name) == "close" || !late) => {}
                 Some(n) => return Ok(n),
                 None => covered = None,
             }
@@ -2603,6 +2609,9 @@ impl App {
                 if gone {
                     bail!("{on} is no longer there; look again");
                 }
+                if !std::mem::replace(&mut hunted, true) && covered.is_none() && a.longer() && Self::hunt(a, on).await {
+                    continue;
+                }
                 let t = seen.map(|w| w.app).unwrap_or_else(|_| "the window".into());
                 // So that the next try is right.
                 let names = a.names();
@@ -2612,6 +2621,30 @@ impl App {
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+    }
+
+    /// Goes down a page that only fetches or shows the rest of itself on the way there, until something of this name comes into view. Back to where it was if nothing does.
+    async fn hunt(a: &a11y::Desktop, on: &str) -> bool {
+        let (mut was, mut far) = (a.whole().await, 0.0);
+        for step in [0.8, 50.0, 50.0, 50.0] {
+            let Some(by) = a.turn(step).await.filter(|by| by.abs() > 0.01) else { break };
+            far += by;
+            let end = Instant::now() + Duration::from_millis(700);
+            // What is fetched for it comes a moment later.
+            while was == a.whole().await && Instant::now() < end && step > 1.0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if a.reach(on).await {
+                return true;
+            }
+            let now = a.whole().await;
+            if now == was && step > 1.0 {
+                break;
+            }
+            was = now;
+        }
+        a.turn(-far).await;
+        false
     }
 
     /// The windows but for our browser's, which is read as a page.
@@ -2887,6 +2920,18 @@ impl App {
                     // Keys only reach what the keyboard layout has, and are slow for long text.
                     if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
                         unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
+                        // A page under load takes the last letters later than the next click, which would leave them out. One that writes it in its own way is only waited for until it is done with that.
+                        let (end, mut last) = (Instant::now() + Duration::from_millis(1000), (String::new(), Instant::now()));
+                        while n.role == "textbox" && let Some(now) = a.contents(n).await {
+                            if now != last.0 {
+                                last = (now, Instant::now());
+                            }
+                            let short = last.0.chars().count() < text.chars().count();
+                            if last.0.contains(text) || last.1.elapsed() > Duration::from_millis(if short { 400 } else { 60 }) || Instant::now() > end {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
                     }
                 }
             } else {
