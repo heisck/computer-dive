@@ -35,8 +35,10 @@ struct State {
     worlds: HashMap<String, i64>,
     /// What pages said in message boxes, which are answered at once.
     said: Vec<String>,
-    /// What pages have asked for and not got yet: (session, request), and since when.
-    asked: HashMap<(String, String), Instant>,
+    /// What pages have asked for and not got yet: (session, request), since when, and how often by then they had asked for just this.
+    asked: HashMap<(String, String), (Instant, u32)>,
+    /// How often they have asked for the same: (session, address, what was sent along).
+    again: HashMap<(String, String, String), u32>,
     /// Told where on the screen a script of ours clicks or fills something in.
     saw: Option<mpsc::UnboundedSender<Value>>,
 }
@@ -359,14 +361,14 @@ impl Browser {
     pub fn fetching(&self) -> bool {
         let s = self.st.lock().unwrap();
         let Some(t) = s.tabs.iter().find(|t| Some(&t.target) == s.active.as_ref()) else { return false };
-        t.loading || s.asked.iter().any(|(k, at)| k.0 == t.session && at.elapsed() < Duration::from_secs(4))
+        t.loading || s.asked.iter().any(|(k, at)| k.0 == t.session && at.0.elapsed() < Duration::from_secs(4))
     }
 
-    /// Whether the page still waits for an answer it asked for since then.
+    /// Whether the page still waits for an answer it asked for since then. What it asks for over and over it asks for by itself, not because of what was done.
     pub fn asked_since(&self, then: Instant) -> bool {
         let s = self.st.lock().unwrap();
         let Some(t) = s.tabs.iter().find(|t| Some(&t.target) == s.active.as_ref()) else { return false };
-        s.asked.iter().any(|(k, at)| k.0 == t.session && *at > then)
+        s.asked.iter().any(|(k, (at, n))| k.0 == t.session && *at > then && *n < 3)
     }
 
     pub async fn back(&self, delta: i64) -> Result<()> {
@@ -643,6 +645,7 @@ fn on_event(cdp: &Arc<Cdp>, st: &Mutex<State>, m: &Value) {
             let ses = p["sessionId"].as_str().unwrap_or("-");
             s.kids.retain(|k| k.0 != ses);
             s.asked.retain(|k, _| k.0 != ses);
+            s.again.retain(|k, _| k.0 != ses);
             s.tabs.retain(|t| t.target != id && t.session != ses);
             if s.active.as_ref().is_none_or(|a| !s.tabs.iter().any(|t| &t.target == a)) {
                 s.active = s.tabs.iter().max_by_key(|t| t.opened).map(|t| t.target.clone());
@@ -676,7 +679,14 @@ fn on_event(cdp: &Arc<Cdp>, st: &Mutex<State>, m: &Value) {
             }
         }
         "Network.requestWillBeSent" if matches!(p["type"].as_str(), Some("Document" | "XHR" | "Fetch" | "Script" | "Stylesheet")) => {
-            s.asked.insert((sid.into(), p["requestId"].as_str().unwrap_or_default().into()), Instant::now());
+            let r = |k: &str| p["request"][k].as_str().unwrap_or_default().to_string();
+            if s.again.len() > 2000 {
+                s.again.clear();
+            }
+            let n = s.again.entry((sid.into(), r("url"), r("postData"))).or_default();
+            *n += 1;
+            let n = *n;
+            s.asked.insert((sid.into(), p["requestId"].as_str().unwrap_or_default().into()), (Instant::now(), n));
         }
         "Network.loadingFinished" | "Network.loadingFailed" => {
             s.asked.remove(&(sid.into(), p["requestId"].as_str().unwrap_or_default().into()));

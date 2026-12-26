@@ -3291,6 +3291,9 @@ impl App {
         if v["pages"].as_f64().unwrap_or(1.0) > 1.2 {
             head += &format!(" [screen {} of {}]", v["scroll"].as_f64().unwrap_or(0.0) + 1.0, v["pages"]);
         }
+        if self.unanswered(&b) && self.over().elapsed() >= crate::change::LOADS {
+            head += " [still loading]";
+        }
         if let Some(m) = v["media"].as_object() {
             head += &format!(" [video {}s of {}s{}]", m["t"], m["d"], if m["paused"] == true { ", paused" } else { ", playing" });
         }
@@ -3404,6 +3407,11 @@ impl App {
         }
     }
 
+    /// Whether the page of our own browser waits for an answer it asked for because of what was done.
+    fn unanswered(&self, b: &Browser) -> bool {
+        b.asked_since(self.over() - Duration::from_millis(400))
+    }
+
     /// Lets the page finish reacting before it is described.
     pub async fn settle(&self) {
         if *self.place.lock().unwrap() == Place::Desk {
@@ -3432,9 +3440,9 @@ impl App {
         let settle = format!("__dive.settle({q},{m})");
         let _ = b.eval(&settle).await;
         // What it has asked for because of what was done is worth waiting for; what it asks for all the time, or for long, is not.
-        let (since, end) = (self.over() - Duration::from_millis(400), self.over() + crate::change::LOADS);
-        if b.asked_since(since) && Instant::now() < end {
-            while b.asked_since(since) && Instant::now() < end {
+        let end = self.over() + crate::change::LOADS;
+        if self.unanswered(&b) && Instant::now() < end {
+            while self.unanswered(&b) && Instant::now() < end {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             let _ = b.eval(&settle).await;
