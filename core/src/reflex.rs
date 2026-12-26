@@ -470,14 +470,14 @@ enum Next {
 }
 
 /// Runs the programs that come in `orders`, each in the place of the one before it, from one frame to the next, until one stops itself, its time runs
-/// out, `cancel` moves on from `epoch`, or `quit` is set. Gives back how it ended if nobody was waiting to hear it.
-pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>, orders: std::sync::mpsc::Receiver<Order>) -> Option<String> {
-    let mut order = orders.recv().ok()?;
+/// out, `cancel` moves on from `epoch`, or `quit` is set. Gives back how it ended, as a report and in pictures, if nobody was waiting to hear it.
+pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>, orders: std::sync::mpsc::Receiver<Order>) -> (Option<String>, Option<Strip>) {
+    let Ok(mut order) = orders.recv() else { return (None, None) };
     let frames = match desk.frames().await {
         Ok(f) => f,
         Err(e) => {
             let _ = order.done.send((Err(e), None));
-            return None;
+            return (None, None);
         }
     };
     let (tx, rx) = mpsc::unbounded_channel::<(Io, u64)>();
@@ -517,7 +517,7 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
             Ok(cx) => cx,
             Err(e) => {
                 let _ = order.done.send((Err(e), None));
-                return Ok(None);
+                return Ok((None, None));
             }
         };
         let mut done = Some(order.done);
@@ -606,9 +606,9 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
                     return Ok::<_, anyhow::Error>(match done {
                         Some(d) => {
                             let _ = d.send((r, strip));
-                            None
+                            (None, None)
                         }
-                        None => Some(r.map_or_else(|e| e.to_string(), |r| r.reason)),
+                        None => (Some(r.and_then(|r| Ok(serde_json::to_string(&r)?)).unwrap_or_else(|e| e.to_string())), strip),
                     });
                 }
             }
@@ -616,7 +616,7 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
     })
     .await;
     let _ = pump.await;
-    played.ok()?.ok()?
+    played.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// Carries out what the program does, in order.

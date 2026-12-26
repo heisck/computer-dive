@@ -357,6 +357,13 @@ impl Browser {
         t.loading || s.asked.iter().any(|(k, at)| k.0 == t.session && at.elapsed() < Duration::from_secs(4))
     }
 
+    /// Whether the page still waits for an answer it asked for since then.
+    pub fn asked_since(&self, then: Instant) -> bool {
+        let s = self.st.lock().unwrap();
+        let Some(t) = s.tabs.iter().find(|t| Some(&t.target) == s.active.as_ref()) else { return false };
+        s.asked.iter().any(|(k, at)| k.0 == t.session && *at > then)
+    }
+
     pub async fn back(&self, delta: i64) -> Result<()> {
         let t = self.active()?;
         let h = self.cdp.call(Some(&t.session), "Page.getNavigationHistory", json!({})).await?;

@@ -139,6 +139,60 @@ impl Thing {
     }
 }
 
+/// How far what is different in this part of two frames has gone from the one to the other; None if it only looks different.
+fn shift(a: Px, b: Px, [x, y, w, h]: [usize; 4]) -> Option<(i32, i32)> {
+    const FAR: i32 = 120;
+    // The ground, if it is of one colour: it looks the same wherever one looks.
+    let rim: Vec<[u8; 3]> = (x..x + w).step_by(3).flat_map(|u| [(u, y), (u, y + h - 1)]).chain((y..y + h).step_by(3).flat_map(|v| [(x, v), (x + w - 1, v)])).map(|(u, v)| a.at(u, v)).collect();
+    let ground = rim.iter().map(|c| (rim.iter().filter(|o| near(**o, *c)).count(), *c)).max_by_key(|g| g.0).filter(|g| g.0 * 10 > rim.len() * 7).map(|g| g.1);
+    let step = (((w * h) as f64 / 6000.0).sqrt() as usize).max(1);
+    let (mut was, mut is) = (vec![], vec![]);
+    for v in (y..y + h).step_by(step) {
+        for u in (x..x + w).step_by(step) {
+            let (c, d) = (a.at(u, v), b.at(u, v));
+            if near(c, d) {
+                continue;
+            }
+            for (all, c) in [(&mut was, c), (&mut is, d)] {
+                if ground.is_none_or(|g| !near(c, g)) {
+                    all.push((u as i32, v as i32, c));
+                }
+            }
+        }
+    }
+    if was.len() < 24 {
+        return None;
+    }
+    let some: Vec<_> = (0..96.min(was.len())).map(|i| was[(i * 7919) % was.len()]).collect();
+    let right = |s: &(i32, i32, [u8; 3]), (dx, dy): (i32, i32)| {
+        let (u, v) = (s.0 + dx, s.1 + dy);
+        u >= 0 && v >= 0 && u < b.w as i32 && v < b.h as i32 && near(s.2, b.at(u as usize, v as usize))
+    };
+    // Of two colours half fits anywhere: it has to be a good deal more than that. And on a ground of many colours half of what is different is ground
+    // that was hidden or is now, and that went nowhere.
+    let chance = (0..64).map(|i| (i * 37 % 241 - FAR, i * 89 % 241 - FAR)).map(|d| some.iter().filter(|s| right(s, d)).count()).sum::<usize>() as f64 / 64.0 / some.len() as f64;
+    let least = chance + (1.0 - chance) * if ground.is_some() { 0.7 } else { 0.4 };
+    let like = |dx: i32, dy: i32| {
+        let (first, rest) = some.split_at(16);
+        let n = first.iter().filter(|s| right(s, (dx, dy))).count();
+        if (n as f64) < 16.0 * least * 0.6 {
+            return None;
+        }
+        let n = n + rest.iter().filter(|s| right(s, (dx, dy))).count();
+        (n as f64 >= least * some.len() as f64).then_some(n)
+    };
+    let mut all: Vec<_> = (-FAR..=FAR).flat_map(|dy| (-FAR..=FAR).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| like(dx, dy).map(|n| (n, -(dx * dx + dy * dy), dx, dy))).collect();
+    // To the pixel: those that fit about as well are compared in all of it, and backwards too.
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all.truncate(150);
+    let at = |f: Px, u: i32, v: i32| (u >= 0 && v >= 0 && u < f.w as i32 && v < f.h as i32).then(|| f.at(u as usize, v as usize));
+    let gap = |p: Option<[u8; 3]>, q: Option<[u8; 3]>| p.zip(q).map_or(90, |(p, q)| (0..3).map(|c| p[c].abs_diff(q[c]) as u32).sum::<u32>().min(90));
+    let off = |dx: i32, dy: i32| was.iter().map(|s| gap(Some(s.2), at(b, s.0 + dx, s.1 + dy))).chain(is.iter().map(|s| gap(Some(s.2), at(a, s.0 - dx, s.1 - dy)))).sum::<u32>();
+    let (_, _, dx, dy) = all.into_iter().map(|g| (off(g.2, g.3), -g.1, g.2, g.3)).min()?;
+    // A pixel or two fits also where something only changes a little.
+    (dx.abs().max(dy.abs()) >= 3).then_some((dx, dy))
+}
+
 /// Something that moves: its box in pixels, and how far it goes in a second, if it goes anywhere.
 pub type Mover = ([usize; 4], Option<(f64, f64)>);
 
@@ -172,17 +226,7 @@ pub fn moving(a: Px, b: Px, secs: f64) -> Vec<Mover> {
     }
     boxes.sort_by_key(|b| std::cmp::Reverse(b.0));
     boxes.truncate(5);
-    let goes = |[x, y, w, h]: [usize; 4]| {
-        // Of something large a part from its middle tells as much.
-        let (pw, ph) = (w.min(200), h.min(200));
-        let (px, py) = (x + (w - pw) / 2, y + (h - ph) / 2);
-        let t = Thing::cut(a, [px, py, pw, ph])?;
-        let (l, u) = (px.saturating_sub(120), py.saturating_sub(120));
-        let to = *t.all(b, [l, u, pw + 240, ph + 240], 55).first()?;
-        let d = (to.0 as f64 - px as f64, to.1 as f64 - py as f64);
-        (d.0.abs().max(d.1.abs()) >= 2.0).then_some((d.0 / secs, d.1 / secs))
-    };
-    boxes.into_iter().map(|(_, b)| (b, goes(b))).collect()
+    boxes.into_iter().map(|(_, q)| (q, shift(a, b, q).map(|d| (d.0 as f64 / secs, d.1 as f64 / secs)))).collect()
 }
 
 #[cfg(test)]
@@ -195,7 +239,7 @@ mod tests {
         let mut put = |x: usize, y: usize, c: [u8; 3]| px[(y * w + x) * 4..][..3].copy_from_slice(&c.map(|c| c.saturating_add(shift)));
         for y in 0..h {
             for x in 0..w {
-                put(x, y, if (x * 7 + y * 13) % 97 < 9 { [40, 40, 40] } else if y % 60 < 3 { [200, 120, 30] } else { [220, 225, 230] });
+                put(x, y, if (x * x * 7 + y * y * 13 + x * y * 5) % 97 < 9 { [40, 40, 40] } else if y % 60 < 3 { [200, 120, 30] } else { [220, 225, 230] });
             }
         }
         for &(l, t) in at {
@@ -231,6 +275,19 @@ mod tests {
         let mut got = moving(Px { px: &two, w, h }, Px { px: &is, w, h }, 0.1);
         got.sort_by_key(|g| g.0[0]);
         assert!(matches!(got[..], [(_, Some((200.0, 0.0))), (_, Some((0.0, -120.0)))]), "{got:?}");
+        // On a ground of many colours, too, and what only turns into something else goes nowhere.
+        let ground = |at: (usize, usize), word: u8| {
+            let mut px: Vec<u8> = (0..w * h).flat_map(|i| { let n = (i % w / 23 * 7 + i / w / 17 * 5) % 6; [[30, 40, 200, 0], [190, 120, 30, 0], [20, 200, 230, 0], [90, 170, 40, 0], [170, 60, 140, 0], [240, 240, 235, 0]][n] }).collect();
+            (0..44).for_each(|y| (0..40).for_each(|x| px[((at.1 + y) * w + at.0 + x) * 4..][..3].copy_from_slice(&[(x * 6) as u8, (y * 5) as u8, 128])));
+            (0..14).for_each(|y| (0..60).for_each(|x| px[((900 + y) * w + 1500 + x) * 4..][..3].fill(if (x * x * word as usize + y * y * 7 + x * y * 3) % 23 < 8 { 0 } else { 250 })));
+            px
+        };
+        let (is, then) = (ground((500, 300), 3), ground((531, 288), 8));
+        let spent = std::time::Instant::now();
+        let mut got = moving(Px { px: &is, w, h }, Px { px: &then, w, h }, 0.1);
+        eprintln!("what moves: {:.1} ms, {got:?}", spent.elapsed().as_secs_f64() * 1e3);
+        got.sort_by_key(|g| g.0[0]);
+        assert!(matches!(got[..], [(_, Some((310.0, -120.0))), (_, None)]), "{got:?}");
         // Nothing but the ground can't be told from the rest of it.
         let flat = vec![9u8; w * h * 4];
         assert!(Thing::cut(Px { px: &flat, w, h }, [10, 10, 40, 40]).is_none());

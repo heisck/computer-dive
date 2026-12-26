@@ -257,7 +257,7 @@ pub struct Moved {
 }
 
 /// So long a sign that says to wait is waited for.
-const LOADS: Duration = Duration::from_millis(1200);
+pub const LOADS: Duration = Duration::from_millis(1200);
 
 /// Follows the screen from an action on, so that by the time somebody asks it is known since when it has been at rest.
 pub struct Watch {

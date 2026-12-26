@@ -147,6 +147,8 @@ pub struct Brain {
     again: AtomicBool,
     /// It has been asked and has begun on nothing yet.
     musing_only: AtomicBool,
+    /// Counts up whenever a play is left to its program.
+    outs: AtomicU64,
     /// The label says that it is thinking.
     musing: AtomicBool,
     coaching: AtomicBool,
@@ -277,6 +279,7 @@ impl Brain {
             thought: Default::default(),
             musing: Default::default(),
             musing_only: Default::default(),
+            outs: Default::default(),
             again: Default::default(),
             coaching: Default::default(),
             log: tokio::sync::broadcast::channel(256).0,
@@ -1058,11 +1061,13 @@ impl Brain {
                 if halted || m["is_error"] == true {
                     self.going.lock().unwrap().drain(..).for_each(|r| r.so_far.end());
                 }
-                if self.going.lock().unwrap().is_empty() {
+                let left = !self.going.lock().unwrap().is_empty();
+                let plays = self.app.playing().filter(|_| !left && !halted && m["is_error"] != true && !self.turn.lock().unwrap().over);
+                if !left && plays.is_none() {
                     self.finish(m, halted);
                     return;
                 }
-                // It has heard the user and leaves its program to it.
+                // It has heard the user, or how the play goes, and leaves its program to it.
                 let text = {
                     let mut t = self.turn.lock().unwrap();
                     t.shown = 0;
@@ -1073,7 +1078,10 @@ impl Brain {
                     self.app.say(text, "done", &Value::Null);
                 }
                 self.app.show(json!({"t": "state", "mode": "acting"}));
-                tokio::spawn(self.clone().see_out(m.clone(), self.now()));
+                match plays {
+                    Some(p) => drop(tokio::spawn(self.clone().play_out(p, m.clone(), self.now()))),
+                    None => drop(tokio::spawn(self.clone().see_out(m.clone(), self.now()))),
+                }
             }
             _ => {}
         }
@@ -1085,6 +1093,35 @@ impl Brain {
         if t.heard >= t.asks && self.half.lock().unwrap().is_none() {
             self.app.unheard.send_replace(false);
         }
+    }
+
+    /// Waits for the play the model left to its program, then tells it how that ended.
+    async fn play_out(self: Arc<Self>, mut play: watch::Receiver<Option<Option<String>>>, m: Value, epoch: u64) {
+        let n = self.outs.fetch_add(1, Ordering::SeqCst) + 1;
+        let how = play.wait_for(|o| o.is_some()).await.ok().and_then(|o| o.clone().flatten());
+        // The model is at it again, or came by here once more.
+        if self.open.load(Ordering::SeqCst) || self.outs.load(Ordering::SeqCst) != n {
+            return;
+        }
+        if self.moved_on(epoch) {
+            return self.finish(&m, true);
+        }
+        let Some(how) = how else { return self.finish(&m, false) };
+        let (screen, picture) = self.app.outcome("lead", 90, None).await;
+        let picture = self.app.with_strip(picture).await;
+        if self.moved_on(epoch) {
+            return self.finish(&m, true);
+        }
+        let text = format!("(Your reflex program has ended.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&how), prompt::outside(&screen.unwrap_or_else(|e| e.to_string())));
+        self.told_too(text, picture);
+    }
+
+    fn told_too(&self, text: String, picture: Option<Result<(String, Vec<u8>)>>) {
+        let _ = self.write(match picture {
+            Some(Ok((n, j))) => Cmd::Seen(format!("{text}\n{n}"), j),
+            Some(Err(e)) => Cmd::User(format!("{text}\n(no picture: {e:#})")),
+            None => Cmd::User(text),
+        });
     }
 
     /// Waits for the programs the model left running, then ends the turn, or tells the model how they went.
@@ -1126,11 +1163,7 @@ impl Brain {
         }
         let screen = screen.unwrap_or_else(|e| e.to_string());
         let text = format!("(Your program has ended.)\n<done>\n{}\n</done>\n\n<screen>\n{}\n</screen>", prompt::outside(&log), prompt::outside(&screen));
-        let _ = self.write(match picture {
-            Some(Ok((n, j))) => Cmd::Seen(format!("{text}\n{n}"), j),
-            Some(Err(e)) => Cmd::User(format!("{text}\n(no picture: {e:#})")),
-            None => Cmd::User(text),
-        });
+        self.told_too(text, picture);
     }
 
     /// The model has been asked. As long as nothing comes of it, the label under the icon says that it is thinking, and when it takes longer than usual.

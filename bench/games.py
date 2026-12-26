@@ -9,7 +9,7 @@ GAMES = {"jump": "Play this running game for me: up arrow jumps. Get as far as y
          "maze": "Play this maze game for me with the arrow keys: collect the dots, don't get caught. Collect all of them if you can; reload the page for another try if you are caught.", "pieces": "Play this falling pieces game for me with the arrow keys: left, right, up turns, down drops. Clear at least 3 rows; reload the page for another try if it is over."}
 BEST = {"jump": r"at (\d+) m", "bat": r"hits (\d+)", "maze": r"dots (\d+)", "pieces": r"rows (\d+)"}
 def used():
-    r = subprocess.run(["cswap", "list"], capture_output=True, text=True).stdout; m = re.search(r"\(active\).*?5h:\s*(\d+)%", r, re.S); return int(m[1]) if m else 100
+    r = subprocess.run(["cswap", "list"], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if not k.startswith("XDG_")}).stdout; m = re.search(r"\(active\).*?5h:\s*(\d+)%", r, re.S); return int(m[1]) if m else 100
 bins = {"old": pathlib.Path(os.environ["OTHER"]), "new": lib.BIN}; LIMIT = int(os.environ.get("LIMIT", 150))
 for game in [a for a in args if a in GAMES] or list(GAMES):
     for which in [a for a in args if a in bins] or list(bins):
