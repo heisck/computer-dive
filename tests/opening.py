@@ -23,9 +23,9 @@ def shell(m, *a): return subprocess.run(["gdbus", "call", "--session", "-d", "or
 def windows(): return json.loads(eval(shell("GetWindows"))[0])
 c = Core("--no-model", "--no-ui", "--no-voice", env={"DIVE_WEB": ""}); print(c.ready); time.sleep(4)
 check("no window of any kind when it starts", windows() == [], windows())
-other = subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/window.py"), "Other"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); focused("Other")
+other = subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/window.py"), "Other"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); check("another app is in front to begin with", until(lambda: focused("Other"), 30))
 for n in range(2):
-    r = c.act({"do": "open", "on": "zebra notes"})[0]; f = [w["title"] for w in windows() if w["focused"]]; check(["it opens in front", "and comes back to the front"][n], r["ok"] and f == ["Zebra"], r["r"], r["ms"], "ms", f)
+    r = c.act({"do": "open", "on": "zebra notes"})[0]; f = [w["title"] for w in windows() if w["focused"]]; check(["it opens in front", "and comes back to the front"][n], r["ok"] and f == ["Zebra"] and r["r"].endswith('"dive.test.Zebra"'), r["r"], r["ms"], "ms", f)
     if not n: r = c.act({"do": "window", "op": "raise", "on": "Other"})
 check("no message about it", not messages(), messages())
 # And that one would have been seen: a window behind another that asks for attention by itself gets just that message.
@@ -45,10 +45,19 @@ for _ in range(4):
     if not (r["ok"] and [w["title"] for w in windows() if w["focused"]] == ["unreadable notes"]): check("it is in front", False, r)
 check("an app that gives no text comes to the front in no time once that is known", sorted(took[1:])[1] < 200, took, "ms")
 # A file goes to its app: that is done once its window is there, however long the app takes to start.
-(apps / "notes.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Notes Reader\nExec=/usr/bin/python3 {REPO}/tests/pages/odd.py %f late=1.5\n")
-pathlib.Path(os.environ["XDG_CONFIG_HOME"], "mimeapps.list").write_text("[Default Applications]\ntext/markdown=notes.desktop\n")
+(apps / "notes.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Notes Reader\nExec=/usr/bin/python3 {REPO}/tests/pages/odd.py %f late=3.5\n")
+(apps / "quiet.desktop").write_text("[Desktop Entry]\nType=Application\nName=Quiet Reader\nExec=true %f\n")
+pathlib.Path(os.environ["XDG_CONFIG_HOME"], "mimeapps.list").write_text("[Default Applications]\ntext/markdown=notes.desktop\ntext/csv=quiet.desktop\n")
 note = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "plan.md"); note.write_text("# plan\n")
 r = c.ask({"t": "go", "code": f"open('{note}')"})[0]; f = [w["title"] for w in windows() if w["focused"]]
-check("a file is open once its app shows it", f == [str(note)] and r["ms"] >= 1500, f, r["ms"], "ms", r["r"][:200])
+check("a file is open once its app shows it", f == [str(note)] and r["ms"] >= 3500, f, r["ms"], "ms", r["r"][:200])
 r = c.act({"do": "open", "on": str(note)})[0]; check("and one already shown is there at once", r["ok"] and r["ms"] < 700, r["ms"], "ms", r["r"])
+until(lambda: [w["title"] for w in windows()].count(str(note)) == 2, 30)  # the second start above brings a window of its own, late
+# An app that takes a file into a window it has behind, and says nothing: that window is brought forward, not waited out.
+table = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "plan.csv"); table.write_text("a,b\n")
+holds = subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/odd.py"), str(table)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); until(lambda: focused(str(table)), 30)
+c.act({"do": "window", "op": "raise", "on": "Other"}); focused("Other")
+r = c.act({"do": "open", "on": str(table)})[0]; f = [w["title"] for w in windows() if w["focused"]]
+check("a window that already holds the file is brought forward", r["ok"] and f == [str(table)] and r["ms"] < 6000, f, r["ms"], "ms")
+holds.terminate()
 other.terminate(); c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

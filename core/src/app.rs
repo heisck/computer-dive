@@ -2017,7 +2017,7 @@ impl App {
         }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
             // The app that is for this kind of file, which may already be open.
-            let before = self.windows().await;
+            let before = self.windows_before().await;
             let o = tokio::process::Command::new("xdg-open").arg(f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await?;
             if !o.success() {
                 bail!("no app here opens {}", f.display());
@@ -2061,7 +2061,7 @@ impl App {
     /// whatever is typed next goes there.
     async fn open_app(&self, name: &str, file: &PathBuf, new: bool) -> Result<String> {
         let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
-        let at = self.windows().await;
+        let at = self.windows_before().await;
         let (was, before): (_, Vec<u64>) = (front(&at).map(id), at.iter().map(id).collect());
         // One that is open already comes to the front, as from the dock; launching it again can leave it behind.
         let mine = apps::windows(&at, name).into_iter().filter(|_| !new).max_by_key(|w| w["z"].as_i64()).map(id);
@@ -2137,19 +2137,22 @@ impl App {
         let (whole, name) = (file.to_string_lossy(), file.file_name().unwrap_or_default().to_string_lossy());
         let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
         let was = front(before).map(id);
+        let holds = |w: &Value| matching::holds_file(s(w, "title"), &name) || matching::holds_file(s(w, "title"), &whole);
         // Where it goes into a window that stays in front without saying so, or nothing tells of windows, this is all there is to go by.
-        let end = Instant::now() + Duration::from_millis(if before.is_empty() { 600 } else { 3000 });
+        // An app may take several seconds to start, longer on a busy computer.
+        let (began, patience) = (Instant::now(), Duration::from_millis(if before.is_empty() { 600 } else { 8000 }));
         let mut raised = 0;
-        while Instant::now() < end {
+        while began.elapsed() < patience {
             tokio::time::sleep(Duration::from_millis(30)).await;
             let all = self.windows().await;
             if let Some(f) = front(&all)
-                && (matching::holds_file(s(f, "title"), &name) || matching::holds_file(s(f, "title"), &whole) || was != Some(id(f)))
+                && (holds(f) || was != Some(id(f)))
             {
                 return self.readable(before.iter().any(|w| id(w) == id(f))).await;
             }
-            // GNOME may open the window behind the current one; bring it forward.
-            if let Some(w) = all.iter().filter(|w| w["w"] != 0).map(id).find(|i| !before.iter().any(|w| id(w) == *i))
+            // GNOME may open the window behind the current one; bring it forward. So may one that had the file already, after a while without a new one.
+            let new = all.iter().filter(|w| w["w"] != 0).find(|w| !before.iter().any(|b| id(b) == id(w)));
+            if let Some(w) = new.or_else(|| all.iter().find(|w| holds(w) && began.elapsed() > Duration::from_secs(3))).map(id)
                 && raised != w
             {
                 raised = w;
@@ -2500,6 +2503,14 @@ impl App {
             }
             None => vec![],
         }
+    }
+
+    /// The windows before something is opened. What is new is told from these, and none at all would make every window new: a busy desktop is waited for.
+    async fn windows_before(&self) -> Vec<Value> {
+        if let Some(d) = &self.desk {
+            let _ = d.windows_in(Duration::from_secs(3)).await;
+        }
+        self.windows().await
     }
 
     /// Until the windows change, for `most` at the longest.
