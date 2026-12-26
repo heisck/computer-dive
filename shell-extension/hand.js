@@ -9,6 +9,7 @@ import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import {Picture} from './picture.js';
+import {ours} from './windows.js';
 
 const BUTTONS = {left: Clutter.BUTTON_PRIMARY, middle: Clutter.BUTTON_MIDDLE, right: Clutter.BUTTON_SECONDARY};
 const HELD = Clutter.ModifierType.BUTTON1_MASK | Clutter.ModifierType.BUTTON2_MASK | Clutter.ModifierType.BUTTON3_MASK;
@@ -80,6 +81,7 @@ export class Hand {
     _ours = 0;
     /** How many presses of it are still to come by. */
     _due = 0;
+    _gone = false;
     /** The user has pressed theirs right before ours. */
     _spoilt = false;
     _grabbed = 0;
@@ -116,6 +118,8 @@ export class Hand {
 
     // Apps need a moment to learn of a new pointer, so it is made before it is first used.
     ready() {
+        if (this._gone)
+            return;
         this._seat = global.stage.get_context().get_backend().get_default_seat();
         this._device ??= this._seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     }
@@ -324,6 +328,13 @@ export class Hand {
             return;
         }
         const button = type === SCROLL ? 0 : event.get_button();
+        // Ours bear the time that we gave them.
+        const own = type === BUTTON_PRESS && this._pressed.includes(event.get_time_us());
+        if (own && (this._down || this._lifting) && !this._kept.length) {
+            this._due--;
+            this._caught = false;
+            return;
+        }
         // Not there yet, so this can't be ours: the user was a moment quicker, and ours won't come at all while they hold the button.
         const home = !this._seenOff[0] && !this._seenOff[1];
         const early = type === BUTTON_PRESS && (trip ? !trip.there : this._down && this._due > 0 && home);
@@ -344,8 +355,7 @@ export class Hand {
             if (type === SCROLL)
                 return;
             if (button === this._ours) {
-                // Ours bear the time that we gave them.
-                if (type === BUTTON_PRESS && this._pressed.includes(event.get_time_us())) {
+                if (own) {
                     this._due--;
                     this._caught = false;
                     return;
@@ -498,11 +508,11 @@ export class Hand {
         return this._under(x, y)?.get_client_type() === Meta.WindowClientType.X11;
     }
 
-    /** The topmost window at a place. @param {number} x @param {number} y */
+    /** The topmost window at a place that a click there goes to: not one of ours, which cover the screen and let it through. @param {number} x @param {number} y */
     _under(x, y) {
-        return global.get_window_actors().map((/** @type {any} */ a) => a.meta_window).reverse().find((/** @type {any} */ w) => {
+        return global.get_window_actors().filter((/** @type {any} */ a) => a.visible).map((/** @type {any} */ a) => a.meta_window).reverse().find((/** @type {any} */ w) => {
             const r = w.get_buffer_rect();
-            return !w.minimized && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+            return !w.minimized && !ours(w) && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
         });
     }
 
@@ -620,19 +630,24 @@ export class Hand {
 
     /** Along the way at a speed that apps can follow. @param {[number, number][]} path */
     async drag(path) {
+        const cuts = this._cuts;
         await this._turn();
         if (!this._mayI())
             return false;
         this._busy = true;
         this._drop();
         const last = path[path.length - 1];
+        if (cuts !== this._cuts) {
+            this._busy = false;
+            return true;
+        }
         try {
             if (!this._start(...path[0]))
                 return false;
             // By the clock, so that it takes no longer on a busy computer: a click of the user's that is over before it is lost.
             const time = path.length > 13 ? STEP_MS * path.length : DRAG_MS;
             let start = now(), i = 0;
-            const whole = time * 1000 * path.length / (path.length + 1), cuts = this._cuts;
+            const whole = time * 1000 * path.length / (path.length + 1);
             while (i < path.length - 1 && cuts === this._cuts) {
                 await sleep(5);
                 if (!this._device)
@@ -801,7 +816,7 @@ export class Hand {
 
     _mayI() {
         this.ready();
-        return !this._busy && (this._down || !this._theirs());
+        return !this._gone && !this._busy && (this._down || !this._theirs());
     }
 
     /** The user is holding a button down. To be asked right before the pointer goes, or what they hold would go with it. */
@@ -813,7 +828,9 @@ export class Hand {
         this._tracker.disconnect(this._motion);
         if (this._timer)
             GLib.source_remove(this._timer);
-        if (this._device && this._down)
+        // What still waits for its turn must not begin any more.
+        this._gone = true;
+        if (this._device && (this._down || this._lifting))
             this._back();
         this._arrived();
         this._landed?.();

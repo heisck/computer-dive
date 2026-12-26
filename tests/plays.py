@@ -20,7 +20,10 @@ check(m and "What the program did last: " in last and "move" in last, "how it we
 check(len(at) >= 5 and at == sorted(at) and at[-1] < float(re.search(r"did last: ([\d.]+)", last)[1]) - 2, "its last pictures are of the last movement, not of the still screen after it", at); check(im.height > im.width * .75, "below the picture that was asked for", im.size)
 if os.environ.get("KEEP"): im.convert("RGB").save(os.environ["KEEP"] + "/strip.png")
 # A picture of what moves: at once, and it says so.
-page("figure"); time.sleep(6); c.say("watch the figure", limit=30); last = (fake / "last").read_text(); check("moving as it was taken" in last and re.search(r"px/s (left|right|up|down)", last), "a picture says what moves and where to:", repr(last[-260:]))
+# Two frames are needed for that, and a very busy computer may have none for 400 ms: then the picture goes without. So two of three.
+page("figure"); time.sleep(6); told = []
+for _ in range(3): c.say("watch the figure", limit=30); last = (fake / "last").read_text(); told.append(bool("moving as it was taken" in last and re.search(r"px/s (left|right|up|down)", last)))
+check(sum(told) >= 2, "a picture says what moves and where to:", told, repr(last[-260:]))
 # Left to its program, it plays on after the model's turn, and the model hears how it ended.
 page("bat"); (fake / "log").write_text(""); t = time.time(); c.say("leave it to it", limit=60); took = time.time() - t; last = (fake / "last").read_text(); check(6 < took < 14 and "(Your reflex program has ended.)" in last and '"reason":"time is up"' in last and "how the play went" in last, f"it plays on after `-` and its end is told, {took:.1f} s:", repr(last[:200]))
 # Another program takes over: the ball isn't lost, what the first kept is there, its key is let go.

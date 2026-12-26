@@ -1,6 +1,7 @@
 """One's own voice, from the press on Record to the voice that is learnt, with a sound file said into a private microphone: clone_panel.py
 With the speaking model and its cleaner, without an AI. The reader is another voice of the model, with noise added."""
 from lib import *
+assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"      # before anything is changed
 import math
 import array, random, threading, wave
 run = os.environ["XDG_RUNTIME_DIR"]; fails = 0; PY = os.environ.get("DIVE_SPEAK_PYTHON") or str(REPO / "stt/.venv/bin/python"); os.environ["DIVE_SPEAK_PYTHON"] = PY

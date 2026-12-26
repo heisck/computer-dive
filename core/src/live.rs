@@ -25,7 +25,9 @@ pub struct Code {
     open: Vec<char>,
     /// The last character that is code, for telling a pattern from a division and an unfinished line from a finished one.
     last: char,
-    /// Where the brackets closed that the statement opened first, and how many it has closed so far.
+    last_at: usize,
+    /// Where the outermost brackets last opened and closed, and how many of them the statement has closed so far.
+    opened: usize,
     shut: (usize, u32),
     /// The statement being written is a call that is all there, and has been given out as such.
     early: bool,
@@ -140,7 +142,7 @@ impl Code {
                         self.open.push('c');
                     } else if c == if q == 't' { '`' } else { q } {
                         self.open.pop();
-                        self.last = '"';
+                        (self.last, self.last_at) = ('"', self.scan);
                     }
                 }
                 Some('c') if c == '\\' => self.scan += 1,
@@ -188,8 +190,11 @@ impl Code {
                         '"' | '\'' => self.open.push(c),
                         '`' => self.open.push('t'),
                         '(' | '[' | '{' => {
+                            if self.open.is_empty() {
+                                self.opened = self.scan;
+                            }
                             self.open.push(c);
-                            self.last = c;
+                            (self.last, self.last_at) = (c, self.scan);
                         }
                         ')' | ']' | '}' => {
                             self.open.pop();
@@ -197,7 +202,7 @@ impl Code {
                                 self.shut = (self.scan, self.shut.1 + 1);
                             }
                             // Back in the template that this was a part of, or after a block or a call.
-                            self.last = c;
+                            (self.last, self.last_at) = (c, self.scan);
                         }
                         '/' => match next {
                             None => return out,
@@ -207,9 +212,9 @@ impl Code {
                                 self.scan += 1;
                             }
                             _ if "(,=:[!&|?{};+-*%<>~^".contains(self.last) || self.last == '\0' => self.open.push('/'),
-                            _ => self.last = c,
+                            _ => (self.last, self.last_at) = (c, self.scan),
                         },
-                        c if !c.is_whitespace() => self.last = c,
+                        c if !c.is_whitespace() => (self.last, self.last_at) = (c, self.scan),
                         _ => {}
                     }
                 }
@@ -236,10 +241,27 @@ impl Code {
         if self.last == '\0' {
             return Some(false);
         }
-        if "(,=:[!&|?{+-*%<>~^.".contains(self.last) {
+        if "(,=:[!&|?{+-*%<>~^.".contains(self.last) || self.bodiless() {
             return Some(false);
         }
         self.joined(next).map(|j| !j)
+    }
+
+    /// Whether what is there so far is only the head of something, like `if (a)` or `else`, whose body is still to come. Cut off from it, the body would
+    /// be done whatever the condition says.
+    fn bodiless(&self) -> bool {
+        let word = |to: usize| {
+            let s: String = self.code[self.from..to].iter().collect();
+            s.trim_end().rsplit(|c: char| !(c.is_alphanumeric() || "_$.".contains(c))).next().unwrap_or_default().to_string()
+        };
+        if self.last != ')' {
+            return ["else", "do"].contains(&word(self.last_at + 1).as_str());
+        }
+        match word(self.opened).as_str() {
+            "if" | "for" | "with" | "await" => true,
+            "while" => !self.code[self.from..self.opened].iter().collect::<String>().trim_start().starts_with("do"),
+            _ => false,
+        }
     }
 
     /// Whether what comes next belongs to this statement: `else`, `.then`, an operator.
@@ -269,7 +291,7 @@ impl Code {
             // How it is to look may come first: `say({color: 'red'}, "…")`.
             let (mut v, a) = if a.trim_start().starts_with('{') { value(a).map(|(v, a)| (v, a.trim_start().strip_prefix(',')))? } else { (json!({}), Some(a)) };
             let (text, _, done) = literal(a?)?;
-            (v["do"], v["text"], v["last"]) = ("say".into(), text.as_str().into(), s.starts_with("done(").into());
+            (v["do"], v["text"]) = ("say".into(), text.as_str().into());
             return (!done && !text.is_empty()).then_some(v);
         }
         let (on, rest, done) = literal(s.strip_prefix("type(")?)?;
@@ -596,6 +618,19 @@ mod tests {
         for n in 1..14 {
             assert_eq!(cut(code, n), want, "in pieces of {n}");
         }
+    }
+    #[test]
+    fn a_head_keeps_its_body() {
+        let code = "if (a)\nclick('x')\nif (b) // so\n  c();\nelse\n  d();\nif (e)\n  f()\nelse if (g)\n  h()\nfor (const x of y)\n  z(x);\nwhile (k())\n  l()\ndo\n  m()\nwhile (n)\no.else\np()";
+        let want = ["if (a)\nclick('x')", "if (b) // so\n  c();\nelse\n  d();", "if (e)\n  f()\nelse if (g)\n  h()", "for (const x of y)\n  z(x);", "while (k())\n  l()", "do\n  m()\nwhile (n)", "o.else", "p()"];
+        for n in 1..14 {
+            assert_eq!(cut(code, n), want, "in pieces of {n}");
+        }
+        assert_eq!(Code::whole(code).iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>(), want);
+        // Nor does the body begin before the rest of it has come.
+        let mut c = Code::default();
+        assert!(c.feed("{\"code\":\"if (a)\\nclick('Delete')").is_empty());
+        assert_eq!(c.feed("\"}"), [json!({"code": "if (a)\nclick('Delete')", "last": true})]);
     }
     #[test]
     fn starts_before_the_end() {

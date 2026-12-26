@@ -28,8 +28,10 @@ const ARRIVE: Duration = Duration::from_millis(70 + 5);
 const ASKING: Duration = Duration::from_millis(80);
 /// The same where it is just beside a small control: the answer then says where to click, not only what to tell.
 const BESIDE: Duration = Duration::from_millis(400);
-/// GTK does what a button's own action is for 250 ms after it was asked.
+/// GTK does what a button's own action is for 250 ms after it was asked; asked again before that, it does it only once. What comes of a press, a list that
+/// moves up, may come a good while later.
 const LIT: Duration = Duration::from_millis(280);
+const SHIFTS: Duration = Duration::from_millis(700);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -80,8 +82,8 @@ pub struct App {
     commands: Mutex<HashSet<i32>>,
     /// The real pointer and keyboard can only do one thing at a time.
     hands: tokio::sync::Mutex<()>,
-    /// When a button was last pressed by its own action.
-    lit: Mutex<Option<Instant>>,
+    /// The button of an app that was last pressed, when, and whether by its own action.
+    lit: Mutex<Option<(Instant, a11y::Ref, bool)>>,
     /// The reflex program that plays, also between the model's programs.
     play: Mutex<Option<Play>>,
     /// How the last one went, until the model is told.
@@ -1397,9 +1399,12 @@ impl App {
         }
     }
 
-    async fn weigh(&self, title: String, detail: &str) -> Result<()> {
+    /// True: that took a while, and what is to be pressed may have moved.
+    async fn weigh(&self, title: String, detail: &str) -> Result<bool> {
+        let began = Instant::now();
         self.settled().await;
-        self.confirm(title, detail).await
+        self.confirm(title, detail).await?;
+        Ok(began.elapsed() > Duration::from_millis(50))
     }
 
     /// Asks first, in careful mode only: normally what the user asked for includes the steps it takes.
@@ -1493,7 +1498,7 @@ impl App {
             }
             let r = self.act_inner(a).await;
             if at.is_some() && r.is_ok() {
-                self.arrived().await;
+                self.arrived(at).await;
             }
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
@@ -1558,13 +1563,21 @@ impl App {
 
     /// A window that was clicked on comes to the front a moment later on a busy desktop; until then it would seem that the user went there, or what is
     /// typed would go to the one before. False if it doesn't come.
-    async fn arrived(&self) -> bool {
+    async fn arrived(&self, at: Option<(f64, f64)>) -> bool {
         let went = self.went.load(Ordering::SeqCst);
         if went == 0 || self.bench.lock().unwrap().as_ref().is_none_or(|b| b.id == went) {
             return true;
         }
         let end = Instant::now() + Duration::from_millis(400);
         while !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
+            // Right after a window was brought up the one it covers may still have been told of as the upper one: then it was clicked, not that.
+            if let Some(at) = at
+                && let Some(w) = front(&self.windows().await).and_then(|w| w["id"].as_u64())
+                && w == self.window_at(at).await
+            {
+                self.went.store(w, Ordering::SeqCst);
+                return true;
+            }
             if Instant::now() > end {
                 return false;
             }
@@ -1758,7 +1771,7 @@ impl App {
                 let p = Self::screen(&v);
                 self.cursor(p.0, p.1, "click");
                 self.arrive().await;
-                let n = b.eval(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
+                let n = b.once(&format!("__dive.clickAll({},{})", json!(target), a["set"])).await?;
                 Ok(format!("clicked all {n} \"{}\"", s(&v, "name")))
             }
             "click" | "press" if a["many"].is_array() => {
@@ -1943,7 +1956,7 @@ impl App {
                 {
                     b.hover(p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)).await?;
                 }
-                match b.eval(&format!("__dive.paste({})", json!(text))).await?.as_str() {
+                match b.once(&format!("__dive.paste({})", json!(text))).await?.as_str() {
                     Some("secret") => bail!("that is a password or card field; the user fills it themselves"),
                     Some("insert") => b.insert_text(text).await?,
                     Some("nowhere") => return Ok("pasted, but nothing there takes text, so check that it arrived".into()),
@@ -2047,10 +2060,10 @@ impl App {
                 let call = format!("__dive.media({},{})", json!(op), json!(to));
                 // An embedded player is in a frame of its own.
                 let v = match b.eval("__dive.plays()").await? == true {
-                    true => b.eval(&call).await?,
+                    true => b.once(&call).await?,
                     false => match self.in_frames(&b, &format!("__dive.plays()&&{call}")).await {
                         Some(v) => v,
-                        None => b.eval(&call).await?,
+                        None => b.once(&call).await?,
                     },
                 };
                 match v["error"].as_str() {
@@ -2080,7 +2093,8 @@ impl App {
         }
         let file = matching::file(t);
         // A file that a window shows, though its name could be an address: "notes.md", "main.py".
-        if !new && !own && file.is_none() && matching::url(t).is_some() && self.desk.is_some() && let Some(w) = self.windows().await.iter().find(|w| matching::holds_file(s(w, "title"), t)) {
+        // Not a browser's window: a page of "booking.com" may be called so, and be another than its first.
+        if !new && !own && file.is_none() && matching::url(t).is_some() && self.desk.is_some() && let Some(w) = self.windows().await.iter().find(|w| matching::holds_file(s(w, "title"), t) && !matching::browsed(s(w, "title"))) {
             self.in_front(w["id"].as_u64()).await?;
             return Ok(format!("\"{}\" is in front", s(w, "title")));
         }
@@ -2417,7 +2431,7 @@ impl App {
         if on.starts_with('d') && on[1..].parse::<u32>().is_ok() || self.here().await == Place::Desk {
             return self.desk_click(on, button, count, wait).await;
         }
-        let v = self.web_target(on, wait).await?;
+        let mut v = self.web_target(on, wait).await?;
         let name = s(&v, "name").to_string();
         if let Some(o) = v["options"].as_array() {
             return Ok(format!("\"{name}\" has {}; choose with type", o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | ")));
@@ -2428,7 +2442,9 @@ impl App {
         }
         if let Some(q) = gate::press(&name) {
             let b = self.browser().await?.active()?;
-            self.weigh(q, &format!("on {}", gate::host(&b.url))).await?;
+            if self.weigh(q, &format!("on {}", gate::host(&b.url))).await? {
+                v = self.web_target(on, wait).await?;
+            }
         }
         let p = Self::screen(&v);
         self.cursor(p.0, p.1, "click");
@@ -2480,6 +2496,10 @@ impl App {
         let (mut done, mut n) = (HashSet::new(), 0);
         for _ in 0..60 {
             loop {
+                // Where each press makes another one like it there is no end to them.
+                if done.len() >= 500 {
+                    bail!("stopped after {n} of them, as there are always more");
+                }
                 a.look(&self.others().await, None).await?;
                 let next = a.called(&first.name, first.role).into_iter().find(|c| !done.contains(&c.id));
                 let Some(c) = next else { break };
@@ -2719,7 +2739,6 @@ impl App {
         }
     }
 
-    /// Brings the window a control is in to the front: what is worked on is to be seen.
     /// Whether the window in use is what shows at the middle of this box.
     async fn is_front(&self, area: Option<[f64; 4]>) -> bool {
         let Some(b) = area else { return false };
@@ -2727,6 +2746,7 @@ impl App {
         front.is_some() && front == Some(self.window_at((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).await)
     }
 
+    /// Brings the window a control is in to the front: what is worked on is to be seen.
     async fn bring(&self, n: &a11y::Node) {
         if let Some(id) = n.behind {
             let _ = self.raise(id).await;
@@ -2745,8 +2765,10 @@ impl App {
         if !n.has(24) {
             bail!("\"{}\" is disabled", n.name);
         }
-        if let Some(q) = gate::press(&n.name) {
-            self.weigh(q, "in the app you are using").await?;
+        if let Some(q) = gate::press(&n.name)
+            && self.weigh(q, "in the app you are using").await?
+        {
+            n = self.desk_node(on, 0).await?;
         }
         self.press_node(&n, button, count).await
     }
@@ -2758,6 +2780,9 @@ impl App {
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
         tokio::join!(self.arrive(), a.beneath(n));
+        // What was done before may have moved it while the cursor was on its way.
+        let moved = if a.shifted(n).await { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let n = moved.as_ref().unwrap_or(n);
         let freed = if a.beneath(n).await { a.centre(n).await } else { None };
         let n = freed.as_ref().unwrap_or(n);
         if let Some(b) = freed.as_ref().and_then(|n| n.area) {
@@ -2767,11 +2792,17 @@ impl App {
         // Nor does the row of a table do by itself what a click on it does.
         let own = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
-        // Right after such an action the next button goes by its own too: a click would come before what that one does.
-        let lit = self.lit.lock().unwrap().is_some_and(|t| t.elapsed() < LIT);
-        let met = own && !lit && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        // Nor can it where the button before may yet move the others, and a click would come before what that one does by its own.
+        let last = self.lit.lock().unwrap().clone();
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && l.1 != n.at);
+        if let Some(l) = last.filter(|l| l.1 == n.at && l.2) {
+            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
+        }
+        let met = own && !next && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        if own {
+            *self.lit.lock().unwrap() = Some((Instant::now(), n.at.clone(), !met));
+        }
         if own && !met && a.press(n).await? {
-            *self.lit.lock().unwrap() = Some(Instant::now());
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2805,12 +2836,13 @@ impl App {
 
     async fn type_in(&self, on: &str, text: &str, enter: bool, clear: bool, wait: u64) -> Result<String> {
         // At a place: what is there gets the keyboard first, as for anybody else.
+        let place = self.point(on);
         let on = if let Some((x, y)) = self.point(on) {
             if let Some(d) = &self.desk {
                 d.apart(x, y).await;
             }
             self.click(on, "left", 1, wait, None).await?;
-            if !self.arrived().await {
+            if !self.arrived(place).await {
                 bail!("the window at {on} was clicked but did not come to the front, so nothing was typed");
             }
             ""
@@ -2825,7 +2857,10 @@ impl App {
                 let end = Instant::now() + Duration::from_millis(400);
                 loop {
                     let seen = self.read_front(a).await.look.is_some();
-                    if let Some(n) = a.focused_field() {
+                    // The field that was clicked, not the one that had the keyboard until then and is still said to.
+                    if let Some(n) = a.focused_field()
+                        && (Instant::now() > end || place.is_none_or(|(x, y)| n.holds(x, y) || !a.fields().iter().any(|f| f.holds(x, y))))
+                    {
                         break Some(n);
                     }
                     if !seen {
@@ -2846,8 +2881,9 @@ impl App {
                 match self.desk_find(on, wait.min(400), true).await {
                     Ok(n) => Some(n),
                     Err(_) if a11y::numbered(on).is_none() => {
-                        // The one field there is goes by any name, unless something else is called so or the page is still on its way.
-                        match a.only_field().filter(|n| !n.under && !a.dated() && self.quiet() > Duration::from_millis(300) && !a.loading() && a.sought(on, false).ok().flatten().is_none()) {
+                        // The one field there is goes by any name, unless something else is called so or the page is still on its way. Where several go by it, only if it is one of them.
+                        let meant = |n: &a11y::Node| match a.sought(on, false) { Ok(other) => other.is_none(), Err(names) => names.contains(&n.name) };
+                        match a.only_field().filter(|n| !n.under && !a.dated() && self.quiet() > Duration::from_millis(300) && !a.loading() && meant(n)) {
                             Some(n) => Some(n),
                             None => Some(self.desk_find(on, wait, true).await?),
                         }
@@ -2904,8 +2940,8 @@ impl App {
                     for (i, (at, part)) in w.parts.iter().enumerate() {
                         let v = match part { Part::Year => y, Part::Month => m, Part::Day => d_, Part::Minute => min, Part::Half => 1 + (h >= 12) as u32, Part::Hour if has(Part::Half) => (h + 11) % 12 + 1, Part::Hour => h };
                         // From one part to the next the keyboard mostly goes by itself, but not after every number.
-                        if i == 0 || !a.gets(at, a11y::FOCUSED).await {
-                            a.focus_part(at).await;
+                        if (i == 0 || !a.gets(at, a11y::FOCUSED).await) && !a.focus_part(at).await && !a.gets(at, a11y::FOCUSED).await {
+                            bail!("\"{}\" would not take the keyboard, so nothing {}was typed", w.name, if i > 0 { "more " } else { "" });
                         }
                         let keys = match part { Part::Half => ["a", "p"][v as usize - 1].into(), Part::Year => format!("{v:04}"), _ => format!("{v:02}") };
                         for c in keys.chars() {
@@ -2932,7 +2968,15 @@ impl App {
                         d.key("BackSpace").await?;
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.
-                    if (text.is_ascii() && text.len() < 60) || !a.insert(n, text).await {
+                    let keys = text.is_ascii() && text.len() < 60;
+                    if !keys && clear && !on.is_empty() && n.role == "textbox" {
+                        // The app is told directly, which is faster than the keys that empty the field: they would take the new text with them.
+                        let end = Instant::now() + Duration::from_millis(400);
+                        while a.told(&n.at).await.is_some_and(|t| !t.trim().is_empty()) && Instant::now() < end {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }
+                    if keys || !a.insert(n, text).await {
                         unseen = self.write(d, text, n.role == "terminal", Some(n)).await?;
                         // A page under load takes the last letters later than the next click, which would leave them out. One that writes it in its own way is only waited for until it is done with that.
                         let (end, mut last) = (Instant::now() + Duration::from_millis(1000), (String::new(), Instant::now()));
@@ -3346,6 +3390,20 @@ impl App {
         Ok(format!("drew a line through {} places", all.len()))
     }
 
+    /// Where one end of a drag is on the screen, and what to call it: a place, or a thing by its name.
+    async fn drag_end(&self, on: &str, desk: bool, wait: u64) -> Result<((f64, f64), String)> {
+        if let Some(p) = self.point(on) {
+            return Ok((p, on.into()));
+        }
+        if !desk {
+            let v = self.web_target(on, wait).await?;
+            return Ok((Self::screen(&v), format!("\"{}\"", s(&v, "name"))));
+        }
+        let n = self.desk_node(on, wait).await?;
+        let b = n.area.ok_or_else(|| anyhow!("it isn't known where \"{}\" is", n.name))?;
+        Ok(((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0), format!("\"{}\"", n.name)))
+    }
+
     async fn drag(&self, from: &str, to: &str, wait: u64) -> Result<String> {
         if self.point(from).is_some() {
             self.confirm(format!("Drag from {from} to {to}"), "it can't be told what is there").await?;
@@ -3362,12 +3420,12 @@ impl App {
             }
             return Ok("dragged".into());
         }
-        if self.here().await == Place::Desk {
-            let (a, b) = (self.desk_node(from, wait).await?, self.desk_node(to, wait).await?);
-            let mid = |n: &a11y::Node| n.area.map(|b| (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).ok_or_else(|| anyhow!("it isn't known where \"{}\" is", n.name));
-            let (p, q, d) = (mid(&a)?, mid(&b)?, self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?);
+        let desk = self.here().await == Place::Desk;
+        if desk || self.point(from).or(self.point(to)).is_some() {
+            let d = self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?;
+            let ((p, a), (q, b)) = (self.drag_end(from, desk, wait).await?, self.drag_end(to, desk, wait).await?);
             self.drag_by(&d, p, q).await?;
-            return Ok(format!("dragged \"{}\" to \"{}\"", a.name, b.name));
+            return Ok(format!("dragged {a} to {b}"));
         }
         let (a, b) = (self.web_target(from, wait).await?, self.web_target(to, wait).await?);
         let p = |v: &Value| (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));
@@ -4371,7 +4429,8 @@ impl App {
 
     /// The program that plays, as something to wait for: Some once it has ended, with why if nobody was told.
     pub fn playing(&self) -> Option<watch::Receiver<Option<Option<String>>>> {
-        self.play.lock().unwrap().as_ref().map(|p| p.over.clone()).filter(|o| o.borrow().is_none())
+        // One that ended while the model was at something else it has yet to be told of.
+        self.play.lock().unwrap().as_ref().map(|p| p.over.clone()).filter(|o| !matches!(&*o.borrow(), Some(None)))
     }
 
     /// Takes the frames, the keyboard and the mouse for the programs that will be sent to it.

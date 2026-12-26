@@ -1,5 +1,5 @@
 // The panel in which the user records their own voice (voice/dive_speak.py does the recording and knows the states; this only shows them).
-// It stands under the bead, in the one page nothing model-made can reach.
+// It stands under the bead, in the one page nothing model-made is drawn in; programs may press its buttons by name.
 (() => {
   /** Every id used here is in this page's HTML. @returns {any} */
   const $ = (id) => document.getElementById(id);

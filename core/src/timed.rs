@@ -26,9 +26,28 @@ pub struct Job {
     at: i64,
     /// When it was given to the model, until that was through with it.
     begun: i64,
-    /// When it should have been done, if the user was asked about it instead.
+    /// When the user was asked about it instead, or stopped it.
     missed: i64,
+    /// It has been done before, so the next is one step off at most.
+    ran: bool,
+    /// Not to be tried again before this: the AI was failing.
+    rest: i64,
 }
+
+/// What came of giving a job to the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Went {
+    #[default]
+    Done,
+    /// The user stopped it.
+    Stopped,
+    /// The AI failed over it.
+    Failed,
+    /// It never got to the AI.
+    Never,
+}
+/// For so long nothing is tried again when the AI failed, as it does all day when its limit is used up.
+const REST: i64 = 1800;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,7 +137,12 @@ fn span(t: &str) -> Option<i64> {
 
 fn clock(t: &str) -> Option<(i32, i32)> {
     let (h, m) = t.trim().split_once(':')?;
-    let (h, m) = (h.parse().ok()?, m.get(..2)?.parse().ok()?);
+    // Seconds may follow, but "5:00pm" is not five in the morning.
+    let (m, more) = m.split_at_checked(2)?;
+    if !more.is_empty() && !more.strip_prefix(':').is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit())) {
+        return None;
+    }
+    let (h, m) = (h.parse().ok()?, m.parse().ok()?);
     ((0..24).contains(&h) && (0..60).contains(&m)).then_some((h, m))
 }
 
@@ -161,7 +185,7 @@ impl Job {
             _ if self.every.is_empty() => String::new(),
             _ => format!(", every {}", self.every),
         };
-        let when = if self.missed != 0 { format!("{} (missed, they were asked)", spoken(self.missed)) } else { spoken(self.when()) };
+        let when = if self.missed != 0 { format!("{} (missed, they were asked)", spoken(self.when())) } else { spoken(self.when()) };
         format!("#{} {when}{every}: {}", self.id, self.what)
     }
 }
@@ -200,7 +224,9 @@ impl Book {
         if let Some(s) = w.strip_prefix("in ").or_else(|| w.strip_prefix('+')) {
             j.at = now + span(s).ok_or_else(unknown)?;
         } else {
-            let (day, time) = w.split_once([' ', 't']).map_or(("", w.as_str()), |(d, t)| (d, t.trim()));
+            // "2026-12-31 18:00", "2026-12-31t18:00" or "tomorrow 18:00".
+            let t = w.match_indices('t').map(|t| t.0).find(|i| w[..*i].ends_with(|c: char| c.is_ascii_digit()));
+            let (day, time) = w.split_once(' ').or_else(|| t.map(|i| (&w[..i], &w[i + 1..]))).map_or(("", w.as_str()), |(d, t)| (d, t.trim()));
             j.hm = clock(time).ok_or_else(unknown)?;
             let today = local(now);
             j.day = if day.is_empty() || day == "today" {
@@ -236,6 +262,11 @@ impl Book {
                 }
             }
         };
+        if j.day.is_empty() && !j.every.is_empty() && j.every.parse::<i64>().is_err() {
+            // Days go by the clock from here on: at the full minute.
+            let t = local(j.at + 59);
+            (j.day, j.hm) = (date(&t), (t.tm_hour, t.tm_min));
+        }
         if !j.day.is_empty() && !j.every.is_empty() && !(j.on(first.tm_wday) && j.when() > now) {
             j.advance(now);
         }
@@ -246,7 +277,8 @@ impl Book {
         j.id = self.kept.last;
         let line = j.line();
         self.kept.jobs.push(j);
-        self.save()?;
+        // One that is said to have failed must not be done all the same.
+        self.save().inspect_err(|_| drop(self.kept.jobs.pop()))?;
         Ok(line)
     }
 
@@ -275,13 +307,14 @@ impl Book {
         for j in &mut self.kept.jobs {
             // Counted times much further off than one step: the clock was wrong when the last was set.
             if let Ok(step) = j.every.parse::<i64>()
+                && j.ran
                 && j.at - now > 2 * step
             {
                 (j.at, changed) = (now + step, true);
             }
             let broke = self.broke.contains(&j.id);
             let at = j.when();
-            if j.missed != 0 || j.begun != 0 && !broke || !broke && at > now {
+            if j.missed != 0 || j.rest > now || j.begun != 0 && !broke || !broke && at > now {
                 continue;
             }
             let late = broke || now - at > LATE;
@@ -308,19 +341,24 @@ impl Book {
         due
     }
 
-    /// The model is through with these; `told` false: it never got them.
-    pub fn settle(&mut self, due: &[Due], told: bool, now: i64) {
+    /// The model is through with these.
+    pub fn settle(&mut self, due: &[Due], went: Went, now: i64) {
         for d in due {
             let Some(at) = self.kept.jobs.iter().position(|j| j.id == d.id) else { continue };
             let j = &mut self.kept.jobs[at];
             j.begun = 0;
-            if !told {
-                continue;
+            match went {
+                Went::Never => continue,
+                Went::Failed => {
+                    j.rest = now + REST;
+                    continue;
+                }
+                _ => (j.ran, j.rest) = (true, 0),
             }
             if !j.every.is_empty() {
                 j.advance(now);
-            } else if d.late {
-                j.missed = j.when();
+            } else if d.late || went == Went::Stopped {
+                j.missed = now;
             } else {
                 self.kept.jobs.remove(at);
             }
@@ -362,14 +400,25 @@ pub fn start(brain: Weak<Brain>) {
 
 async fn give(brain: Arc<Brain>, due: Vec<Due>) {
     let text = format!("(Not said by them just now, but from the list of timed jobs.\n{})", due.iter().map(|d| d.line.as_str()).collect::<Vec<_>>().join("\n"));
-    let told = brain.ask(&text, false).await;
-    if let Err(e) = &told {
+    let mut went = Went::Never;
+    if let Err(e) = brain.ask(&text, false).await {
         eprintln!("dive: a timed job could not be given to the model: {e:#}");
         tokio::time::sleep(Duration::from_secs(20)).await;
     } else {
-        let _ = brain.busy.subscribe().wait_for(|b| !b).await;
+        let mut busy = brain.busy.subscribe();
+        loop {
+            let _ = busy.wait_for(|b| !b).await;
+            // After a failure, only what is still about this counts.
+            if went != Went::Failed || brain.last_asked() == text {
+                went = brain.went();
+            }
+            // One that fails for a moment only is asked again by itself, within this time.
+            if went != Went::Failed || tokio::time::timeout(Duration::from_secs(20), busy.wait_for(|b| *b)).await.is_err() {
+                break;
+            }
+        }
     }
-    book().lock().unwrap().settle(&due, told.is_ok(), now());
+    book().lock().unwrap().settle(&due, went, now());
 }
 
 #[cfg(test)]
@@ -397,8 +446,39 @@ mod tests {
         assert_eq!(due.len(), 2, "two at once");
         assert!(!due[0].late && due[0].line.starts_with("Due now"));
         assert!(b.take(t + 1201, true, false).is_empty(), "not again while it is being done");
-        b.settle(&due, true, t + 1202);
+        b.settle(&due, Went::Done, t + 1202);
         assert!(b.list().is_empty());
+        std::fs::remove_file(&b.path).unwrap();
+    }
+
+    #[test]
+    fn begins_when_it_was_told_to() {
+        let (mut b, t) = (book_at("begins"), noon());
+        // By days, though counted from now: every day at that time, not over and over.
+        assert!(b.add("in 20 min", "stretch", "day", t).unwrap().contains("12:20, every day"));
+        let due = b.take(t + 1200, true, false);
+        b.settle(&due, Went::Done, t + 1210);
+        assert!(b.take(t + 1211, true, false).is_empty() && b.list()[0].contains("Thu 2026-06-11 12:20"), "{:?}", b.list());
+        // Far off at first, and only then by the half hour.
+        b.add("18:00", "look out", "30 min", t).unwrap();
+        b.take(t + 1300, true, false);
+        assert!(b.list()[1].contains("2026-06-10 18:00"), "{:?}", b.list());
+        assert!(b.add("tomorrow 18:00", "x", "", t).unwrap().contains("Thu 2026-06-11 18:00") && b.add("2026-06-12T07:05:00", "x", "", t).unwrap().contains("Fri 2026-06-12 07:05"));
+        assert!(b.add("today 18:00", "x", "", t).unwrap().contains("Wed 2026-06-10 18:00") && b.add("5:00pm", "x", "", t).is_err());
+        std::fs::remove_file(&b.path).unwrap();
+    }
+
+    #[test]
+    fn not_lost_when_it_was_not_done() {
+        let (mut b, t) = (book_at("failed"), noon());
+        b.add("12:10", "send it", "", t).unwrap();
+        let due = b.take(t + 600, true, false);
+        b.settle(&due, Went::Failed, t + 610);
+        assert!(b.take(t + 700, true, false).is_empty(), "not over and over while the AI fails");
+        let due = b.take(t + 610 + REST, true, false);
+        assert!(due[0].late && due[0].line.contains("ask them"), "{}", due[0].line);
+        b.settle(&due, Went::Stopped, t + 3000);
+        assert!(b.take(t + 3001, true, false).is_empty() && b.list().len() == 1, "stopped: not done again by itself, and not lost");
         std::fs::remove_file(&b.path).unwrap();
     }
 
@@ -409,10 +489,11 @@ mod tests {
         assert!(b.take(t + 3600 + 600, false, false).is_empty(), "nobody there to ask yet");
         let due = b.take(t + 3600 + 600, true, false);
         assert!(due[0].late && due[0].line.contains("ask them"), "{}", due[0].line);
-        b.settle(&due, true, t + 4300);
+        b.settle(&due, Went::Done, t + 4300);
         assert!(b.list()[0].contains("missed"));
         assert!(b.take(t + 5000, true, false).is_empty());
-        assert!(b.take(t + 3600 + KEPT, true, false).is_empty());
+        assert!(b.take(t + 3600 + KEPT, true, false).is_empty() && b.list().len() == 1, "a day from when they were asked");
+        assert!(b.take(t + 4300 + KEPT, true, false).is_empty());
         assert!(b.list().is_empty());
         std::fs::remove_file(&b.path).unwrap();
     }
@@ -425,14 +506,14 @@ mod tests {
         let due = b.take(instant(2026, 6, 16, (9, 0)), true, false);
         assert_eq!(due.len(), 1);
         assert!(due[0].late && due[0].line.contains("next Wed 2026-06-17 08:00"), "{}", due[0].line);
-        b.settle(&due, true, instant(2026, 6, 16, (9, 0)));
+        b.settle(&due, Went::Done, instant(2026, 6, 16, (9, 0)));
         let due = b.take(instant(2026, 6, 17, (8, 0)) + 1, true, false);
         assert!(!due[0].late);
-        b.settle(&due, true, instant(2026, 6, 17, (8, 1)));
+        b.settle(&due, Went::Done, instant(2026, 6, 17, (8, 1)));
         assert!(b.list()[0].contains("Thu 2026-06-18 08:00"), "{:?}", b.list());
         // Friday's is followed by Monday's.
         let due = b.take(instant(2026, 6, 19, (8, 0)), true, false);
-        b.settle(&due, true, instant(2026, 6, 19, (8, 1)));
+        b.settle(&due, Went::Done, instant(2026, 6, 19, (8, 1)));
         assert!(b.list()[0].contains("Mon 2026-06-22"), "{:?}", b.list());
         // A clock set back runs nothing twice.
         assert!(b.take(instant(2026, 6, 19, (8, 0)), true, false).is_empty());
@@ -454,11 +535,11 @@ mod tests {
         let mut b = Book::open(path.clone());
         let due = b.take(t + 7210, true, false);
         assert!(due[0].late && due[0].line.contains("may not have been finished"), "{}", due[0].line);
-        b.settle(&due, true, t + 7220);
+        b.settle(&due, Went::Done, t + 7220);
         assert!(b.list()[0].contains(&spoken(t + 7200 + 1800)), "{:?}", b.list());
         // Never given to the model: given again.
         let due = b.take(t + 9000, true, false);
-        b.settle(&due, false, t + 9001);
+        b.settle(&due, Went::Never, t + 9001);
         assert_eq!(b.take(t + 9002, true, false).len(), 1);
         assert!(b.add("25:00", "x", "", t).is_err() && b.add("2026-06-09 10:00", "x", "", t).is_err() && b.add("in 5 min", "x", "sometimes", t).is_err());
         std::fs::remove_file(&path).unwrap();
@@ -502,7 +583,7 @@ mod tests {
         b.add("01:30", "night", "day", t).unwrap();
         assert!(b.list()[1].contains("2026-03-29 02:30"), "{:?}", b.list());
         let due = b.take(b.kept.jobs[1].when(), true, false);
-        b.settle(&due, true, b.kept.jobs[1].when() + 5);
+        b.settle(&due, Went::Done, b.kept.jobs[1].when() + 5);
         assert!(b.list()[1].contains("2026-03-30 01:30"), "{:?}", b.list());
         std::fs::remove_file(&b.path).unwrap();
     }

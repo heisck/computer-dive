@@ -78,7 +78,8 @@ pub fn score(query: &str, name: &str, role: &str) -> f32 {
         match q.rsplit_once(' ').and_then(|(a, k)| KINDS.iter().find(|x| x.0 == k).map(|x| (a, x.1))) {
             Some((a, roles)) => {
                 let s = raw(a, &n);
-                whole.max(if s > 0.0 { s + if roles.contains(&role) { 8.0 } else { -8.0 } } else { 0.0 })
+                // Being of the kind that was named makes nobody sure of a name that says more or less.
+                whole.max(if s <= 0.0 { 0.0 } else if !roles.contains(&role) { s - 8.0 } else if s < 98.0 { (s + 8.0).min(SURE - 1.0) } else { s + 8.0 })
             }
             None => whole,
         }
@@ -127,8 +128,20 @@ fn raw(q: &str, n: &str) -> f32 {
     }
 }
 
+/// The only one of `all` that has this number in its title, as a word.
+pub fn sole<T>(number: usize, all: impl IntoIterator<Item = (impl AsRef<str>, T)>) -> Option<T> {
+    let n = number.to_string();
+    let mut all = all.into_iter().filter(|t| t.0.as_ref().split(|c: char| !c.is_alphanumeric()).any(|w| w == n));
+    all.next().filter(|_| all.next().is_none()).map(|t| t.1)
+}
+
 /// What browsers put after a tab's title to make their window's.
 const BROWSERS: [&str; 8] = ["Google Chrome", "Chromium", "Mozilla Firefox", "Firefox", "Brave", "Microsoft Edge", "Vivaldi", "Opera"];
+
+/// Whether a window called so is a browser's, by the name at the end.
+pub fn browsed(title: &str) -> bool {
+    unbrowsed(title).len() < title.len()
+}
 
 fn unbrowsed(title: &str) -> &str {
     BROWSERS.iter().flat_map(|b| [" - ", " — ", " – "].map(|d| title.find(&format!("{d}{b}")))).flatten().min().map_or(title, |end| &title[..end])
@@ -470,6 +483,14 @@ mod tests {
             let same = countless(&text(&r[0])) == countless(&text(&r[1]));
             assert_eq!((same, &theirs["countless"][i]), (r[2] == true, &r[2]), "{r}");
         }
+    }
+    #[test]
+    fn numbers_in_titles() {
+        let tabs = |t: &[&str]| t.iter().enumerate().map(|(i, t)| (t.to_string(), i)).collect::<Vec<_>>();
+        assert_eq!(sole(2048, tabs(&["Mail", "2048 • Play"])), Some(1));
+        assert_eq!(sole(7, tabs(&["Page 7", "Chapter 7"])), None);
+        assert_eq!(sole(7, tabs(&["Mail (17)"])), None);
+        assert!(browsed("Booking.com - Google Chrome") && !browsed("booking.com.txt - Text Editor"));
     }
     #[test]
     fn counts() {

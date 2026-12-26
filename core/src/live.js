@@ -38,7 +38,7 @@
     key: (text, times) => act({ do: "key", text, times }),
     scroll: (to) => act(typeof to === "number" ? { do: "scroll", by: to } : { do: "scroll", to }),
     say: (...a) => { const [text, o] = told(a); return act({ ...o, do: "say", text: words(text) }); },
-    done: (...a) => { const [text, o] = told(a); if (text) act({ ...o, do: "say", text: words(text), last: true }); host("over"); },
+    done: (...a) => { const [text, o] = told(a); if (text) act({ ...o, do: "say", text: words(text) }); host("over"); },
     goal: (text) => { host("goal", { text: words(text ?? "") }); },
     lookup: (question) => host("lookup", { question }),
     later: (when, what, o) => host("later", when === undefined ? {} : { when: String(when), what: words(what ?? ""), every: o?.every }),
@@ -71,7 +71,7 @@
     widget: (id, html, o) => { host("widget", { ...o, id, html }); },
     reflex: (fn, o) => {
       if (fn === null) return host("reflex", { code: null });
-      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; globalThis.mem = { ...globalThis.__mem, ...${JSON.stringify(o?.mem ?? {})} }; const play = ${fn}; function frame(s, io) { log ??= io.log; return play(s, io, globalThis.mem); }` : fn });
+      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; globalThis.mem = { ...globalThis.__mem, ...${JSON.stringify(o?.mem ?? {})} }; const __play = ${fn}; globalThis.frame = (s, io) => { log ??= io.log; return __play(s, io, globalThis.mem); };` : fn });
       // What came of it, to take apart; put in a text it reads as it came.
       try { const r = JSON.parse(got); return r && typeof r === "object" ? Object.defineProperty(r, "toString", { value: () => got }) : got; } catch { return got; }
     },
@@ -115,7 +115,7 @@
   // What any JavaScript has that this engine has not.
   const bytes = (/** @type {string} */ s) => Uint8Array.from(unescape(encodeURIComponent(s)), (c) => c.charCodeAt(0));
   class TextEncoder { encode(s = "") { return bytes(String(s)); } }
-  class TextDecoder { decode(b) { const s = Array.from(new Uint8Array(b?.buffer ?? b ?? []), (c) => String.fromCharCode(c)).join(""); try { return decodeURIComponent(escape(s)); } catch { return s; } } }
+  class TextDecoder { decode(b) { const s = Array.from(b?.buffer ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b ?? []), (c) => String.fromCharCode(c)).join(""); try { return decodeURIComponent(escape(s)); } catch { return s; } } }
   class URLSearchParams {
     constructor(from = "") {
       const plain = (s) => decodeURIComponent(s.replace(/\+/g, " "));
@@ -135,7 +135,7 @@
     toString() { return this.all.map((p) => p.map((x) => encodeURIComponent(x).replace(/%20/g, "+")).join("=")).join("&"); }
   }
   class URL {
-    protocol = ""; host = ""; hostname = ""; port = ""; pathname = ""; hash = "";
+    given = ["", ""]; protocol = ""; host = ""; hostname = ""; port = ""; pathname = ""; hash = "";
     constructor(url, base) {
       let s = String(url).trim();
       if (!/^[a-z][\w+.-]*:/i.test(s)) {
@@ -150,10 +150,11 @@
       for (const p of path.split("/")) p === ".." ? out.length > 1 && out.pop() : p !== "." && out.push(p);
       Object.assign(this, { protocol: protocol.toLowerCase(), host: host.toLowerCase(), hostname: host.toLowerCase().replace(/:\d*$/, ""), port, pathname: out.join("/") || (host ? "/" : ""), hash: hash === "#" ? "" : hash });
       this.username = user.split(":")[0]; this.password = user.split(":")[1] ?? "";
-      this.searchParams = new URLSearchParams(search);
+      this.search = search;
     }
-    get search() { const q = String(this.searchParams); return q && "?" + q; }
-    set search(q) { this.searchParams = new URLSearchParams(q); }
+    /** As it was given, until something in it is changed: "?123" and "?123=" are not the same address. */
+    get search() { const q = String(this.searchParams); return q === this.given[1] ? this.given[0] : q && "?" + q; }
+    set search(q) { this.searchParams = new URLSearchParams(q); this.given = [q.replace(/^\??(?=.)/, "?").replace(/^\?$/, ""), String(this.searchParams)]; }
     get origin() { return this.host ? `${this.protocol}//${this.host}` : "null"; }
     get href() { return (this.host || this.protocol === "file:" ? `${this.protocol}//${this.username ? this.username + (this.password && ":" + this.password) + "@" : ""}${this.host}` : this.protocol) + this.pathname + this.search + this.hash; }
     toString() { return this.href; }

@@ -50,28 +50,38 @@ def fetch(to: Path | None = None, base: str | None = None) -> None:
     """Gets what isn't there yet. A broken-off download goes on where it was."""
     to, base = to or folder(), base or os.environ.get("DIVE_SPEAK_FROM")
     to.mkdir(parents=True, exist_ok=True)
-    for name, (size, digest) in FILES.items():
-        at, part = to / name, to / f"{name}.part"
-        if at.exists():
-            continue
-        have = part.stat().st_size if part.exists() else 0
-        if size is None or have >= size:               # nothing to go on from
-            part.unlink(missing_ok=True)
-            have = 0
-        url = base + name if base else ELSEWHERE.get(name, FROM + name)
-        ask = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    for name in FILES:
         try:
-            with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if r.status == 206 else "wb") as f:
-                while block := r.read(1 << 18):
-                    f.write(block)
-        except urllib.error.HTTPError as exc:
-            sys.exit(f"{name}: {urllib.parse.urlsplit(url).hostname} answered {exc.code} {exc.reason}")
-        except (OSError, http.client.HTTPException) as exc:
-            sys.exit(f"The connection broke at {name} ({exc}). Run this again, it goes on from there.")
-        if digest and _sum(part) != digest:
-            part.unlink()
-            sys.exit(f"{name} came damaged; run this again")
-        part.replace(at)
+            _fetch(name, to, base)
+        except SystemExit as exc:
+            if name != CLEANER:
+                raise
+            print(f"{exc}\nWithout it speaking works all the same, only a recorded voice keeps its noise.", file=sys.stderr)
+
+
+def _fetch(name: str, to: Path, base: str | None) -> None:
+    size, digest = FILES[name]
+    at, part = to / name, to / f"{name}.part"
+    if at.exists():
+        return
+    have = part.stat().st_size if part.exists() else 0
+    if size is None or have >= size:               # nothing to go on from
+        part.unlink(missing_ok=True)
+        have = 0
+    url = base + name if base else ELSEWHERE.get(name, FROM + name)
+    ask = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    try:
+        with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if r.status == 206 else "wb") as f:
+            while block := r.read(1 << 18):
+                f.write(block)
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"{name}: {urllib.parse.urlsplit(url).hostname} answered {exc.code} {exc.reason}")
+    except (OSError, http.client.HTTPException) as exc:
+        sys.exit(f"The connection broke at {name} ({exc}). Run this again, it goes on from there.")
+    if digest and _sum(part) != digest:
+        part.unlink()
+        sys.exit(f"{name} came damaged; run this again")
+    part.replace(at)
 
 
 class NeuTTS:

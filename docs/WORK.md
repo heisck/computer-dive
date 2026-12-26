@@ -139,8 +139,8 @@ Settled: **no stretch of the reading is picked out.** After cleaning, the copy's
 there is no background left for a better stretch to lose, and a part of the sentence would need its words cut to match. **A real microphone in a real room:** public
 recordings made with an iPad and an iPhone in an office, a conference room and a living room, 19 learnt both ways: background in the recording -30 -> -69 dB, in the copy
 -28 -> -35, likeness of the copy 0.59 -> 0.62, none refused, 3 and 3 words of 285 wrong. A studio recording gives -49 dB and 0.71: the room's echo stays, noise is what
-is taken out. The user's own microphone and voice were not touched. **`tests/talk_to_me.py`** needs the real model and was not run: this work changed nothing the model
-is told or calls, and the call it makes to open the panel, `clone()`, is now made in `tests/clone_panel.py`. On the joined version: `voice/tests` 187 of 187,
+is taken out. The user's own microphone and voice were not touched. **`tests/talk_to_me.py`** needs the real model; for its runs see
+"Found on the way". The call that opens the panel, `clone()`, is also made in `tests/clone_panel.py`. On the joined version: `voice/tests` 187 of 187,
 `tests/clone_panel.py` and `tests/own_voice.py` (load 10 to 18; at 40 its last two interruptions were not heard) all passed.
 
 ## G. Every step from the screen to the act
@@ -307,7 +307,6 @@ From reading those plays:
 - **On the laptop:** everything with a desktop, and the Rust builds. `scripts/turn.sh desk|build|alone CMD` takes turns, so that tests run side by side without upsetting each other's times. Each piece of work has its own worktree and its own `core/target`.
 - **On Google Colab (2 cores, no GPU):** long work on numbers and sound. A copy of Fedora 45 stands there with the same tools as the laptop. Its two cores are slow for builds (the first took 42 minutes beside the voice work; all 83 of the core's own tests passed there), and it refuses what GNOME needs to run at a usable speed (over 90 seconds just to start), so desktop tests stay here.
 - **Never on Colab:** session logs, the user's voice, sign-ins.
-To be filled in once it stands.
 
 ## Found on the way
 - **Text pasted over a selection stood beside it.** Long text goes in through the accessibility interface, which puts it at the caret and leaves what is selected: "select all, paste" left the old text behind the new one, and saved both. Now such text is pasted when something is selected. `tests/over_selection.py`: old 3 of 3 wrong, now none.
@@ -322,3 +321,23 @@ To be filled in once it stands.
 - **Tests that were wrong themselves:** `speech.py` played a tone as the reading, which the cleaner rightly takes for noise; `talk_to_me.py` played the user as a sound of the computer, so the listener was told not to trust the words (2 of 3 runs were ignored for it, now 0 of 3); `pointer.py` asked for a number of clicks that a very busy computer has no frames for.
 - **Known and left:** at a load near 27, a drag that the user begins at the moment Dive holds the pointer elsewhere can begin 10 pixels late (1 of 8 runs): GNOME makes one of the way back and the first step. When the listening service fails for a moment, "Saying stop doesn't work right now" is shown, also if it is back at once.
 - **An address could land beside the old one in the browser's field, or the old page be taken for the new one,** when a page changes its own address just as another is opened. In the old build too (Firefox, 125 %, two loops: 9 of 48 at least). The field is read before Enter, and once more filled if it holds something else; the same page under another address isn't the new one. 0 of 48; opening takes as long as before (Firefox 473 → 469 ms, Chrome 413 → 446, medians of 20, quiet). A page that fails to load is waited for until its tab has a name. `tests/theirs.py`, 8 of 8 runs at both sizes.
+
+## What the last reviews found
+Four readings of the whole change, each of one part, before it is let out. Every one of these is corrected. `tests/mistaken.py` holds those that made something happen that nobody asked for: 9 of its 11 checks fail on the version before.
+| What was wrong | Since |
+|---|---|
+| The number of a button that went with its row pressed the next row's button of the same name. | this work |
+| A line below `if (…)` ran whatever the condition said, when it was the last of a program. An `if` and `else` on lines of their own ended a program. | this work |
+| Text for a name that fits two things went into the only field there is. "Add button" took "Add to cart" for sure. | this work |
+| Closing a tab by a number that isn't there closed every tab with that number in its name or address. | this work |
+| "In 20 min, every day" was done over and over; "at 18:00, every 30 min" began at once; a job was struck off when the AI had failed over it. "tomorrow 18:00" was refused and "5:00pm" taken for five in the morning. | this work |
+| Installed copies could not speak: a file was missing in the package. It now takes all of them. | this work |
+| A stop in the middle of a paste lost what the user had copied. | this work |
+| With our own windows open every click was made the long way that only X11 apps need. | this work |
+| After a failure of the service the request before was repeated, and what a cut-off program had done already wasn't told. | this work |
+| A long answer that was given another colour could be cut off. A `reflex` of a function called `play` failed. Two dates side by side could be mixed. | this work |
+| The page closing while many are clicked or something is pasted: the same was done in the next tab. | before |
+| `click` of all things of one name could go on for ever where each press makes another. | before |
+| `open('booking.com')` was content with a page of that name in the browser. | before |
+
+**Left as it is:** double, right and middle clicks into X11 apps can still be lost while the user moves the mouse in that very moment; a single left click no longer is.

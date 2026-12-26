@@ -106,7 +106,7 @@ left = [w["title"] for w in windows() if w["title"] == "Pick one"]
 fails += bool(left)
 print("FAIL" if left else "ok  ", "and it has done what it is for: the window is gone")
 out()
-check("a program is opened by its command", 'log(open("quillcmd"))', "")
+check("a program is opened by its command", 'open("quillcmd"); log("no error")', "no error")
 check("and it is in front", 'log(see().length >= 0 && room() !== null); wait("Fancy Writer"); log("there")', "there")
 app.kill()
 c.close()

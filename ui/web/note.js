@@ -335,7 +335,7 @@
         if (m.at) this.move(m, true);
         else {
           if (m.bare !== undefined) this.ground({ bare: m.bare, plain: m.plain ?? (this.el.classList.contains('plain') && !this.el.classList.contains('outlined')), dark: m.dark ?? this.dark });
-          this.widen(m.size ? Math.min(440 * bigger(size), W - 32) : this.wide);
+          this.widen(m.size ? Math.min(440 * bigger(size), W - 32) : this.wide, !!m.size);
           this.layout(0);
         }
         this.wake();
@@ -344,11 +344,12 @@
     }
 
     /** Bigger words get a wider column, and move left and up only as far as they must. */
-    widen(width) {
+    widen(width, bigger = true) {
       const [W, H] = this.stage.screen();
+      this.body.style.maxHeight = ''; // `fit` sets it anew, if it is still too long
       this.body.style.maxWidth = `${width - 2 * PAD_X}px`;
       this.x = this.px = Math.max(16, Math.min(this.x, W - 16 - this.body.offsetWidth - 2 * PAD_X));
-      this.y = this.py = Math.max(16, Math.min(this.y, H - 24 - this.lines.offsetHeight - 2 * PAD_Y));
+      if (bigger) this.y = this.py = Math.max(16, Math.min(this.y, H - 24 - this.lines.offsetHeight - 2 * PAD_Y));
       this.widest(width);
     }
 
