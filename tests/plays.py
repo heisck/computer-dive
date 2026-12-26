@@ -5,7 +5,7 @@ import re, threading
 run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]); fake = run / "fake"; fake.mkdir(); (fake / "claude").symlink_to(REPO / "bench/fake-claude.py"); G = (REPO / "tests/game.html").as_uri(); fails = 0
 def check(ok, *what): global fails; fails += not ok; print("ok  " if ok else "FAIL", *what, flush=True)
 BAT = "(s, io) => { const b = s.find('#ffffff', {tol: 40, min: 100}); if (b) io.move(b.cx, s.y + 565) }"
-asks = {"lose the ball": "reflex((s, io) => { io.move(s.x + 5, s.y + 565); if (s.t > 16000) io.stop('three gone') }, {seconds: 14}); picture()",
+asks = {"lose the ball": "reflex((s, io) => { io.move(s.x + 5, s.y + 565); if (s.t > 7000) io.stop('three gone') }, {seconds: 14}); picture()",
         "leave it to it": f"reflex({BAT}, {{seconds: 7, tell: 1}})", "watch the figure": "picture()"}
 (fake / "asks.json").write_text(json.dumps(asks))
 c = Core("--no-ui", "--no-voice", env={"DIVE_LEARN": "off", "FAKE_CLAUDE": str(fake), "PATH": f"{fake}:{os.environ['PATH']}"})
@@ -17,7 +17,7 @@ from PIL import Image
 # How it went, with the report: pictures from before the end, though the end was seconds ago, and what it did.
 page("bat"); c.say("lose the ball", limit=60); last = (fake / "last").read_text(); im = Image.open(fake / "picture"); m = re.search(r"at ([\d., ]+) s of it", last)
 check(m and "What the program did last: " in last and "move" in last, "how it went is told:", (last.split("below it, ")[-1])[:330]); at = [float(x) for x in m[1].split(",")] if m else [99]
-check(len(at) >= 5 and at == sorted(at) and at[-1] < 13.5, "its last pictures are of the last movement, not of the still screen after it", at); check(im.height > im.width * .75, "below the picture that was asked for", im.size)
+check(len(at) >= 5 and at == sorted(at) and at[-1] < 6, "its last pictures are of the last movement, not of the still screen after it", at); check(im.height > im.width * .75, "below the picture that was asked for", im.size)
 if os.environ.get("KEEP"): im.convert("RGB").save(os.environ["KEEP"] + "/strip.png")
 # A picture of what moves: at once, and it says so.
 page("figure"); time.sleep(6); c.say("watch the figure", limit=30); last = (fake / "last").read_text(); check("moving as it was taken" in last and re.search(r"px/s (left|right|up|down)", last), "a picture says what moves and where to:", repr(last[-260:]))
@@ -34,6 +34,7 @@ go("reflex((s, io, mem) => { mem.n = 1 }, {seconds: 60, tell: 1})"); go("reflex(
 # A game that is over: it isn't played on for a minute. One that only waits may.
 page("jump"); go("reflex((s, io) => { if (s.t % 400 < 20) io.tap('left') }, {seconds: 2})"); t = time.time(); r = report(go("log(reflex((s, io) => { if (s.t % 400 < 20) io.tap('left') }, {seconds: 40}))")); check("nothing has changed" in r["reason"] and "plays on" in r["reason"] and time.time() - t < 20, f"pressing keys for nothing is told after {r['seconds']:.0f} s:", r["reason"], title())
 time.sleep(7); r = report(go("log(reflex((s, io) => { io.move(s.x + 300, s.y + 300) }, {seconds: 7}))")); check("nothing has changed" in r.get("before", "") and r["reason"] == "time is up", "and ends it when nobody looks; one that only waits goes on:", r.get("before", "")[:120], r["reason"])
+page("jump"); go("key('F5')"); t = time.time(); r = report(go("log(reflex((s, io) => {}, {seconds: 40}))")); check(r["reason"] == "for 5 s nothing has moved any more; it plays on" and time.time() - t < 30, f"nor is a game that is over watched for a minute, {r['seconds']:.0f} s:", r["reason"], title()); go("reflex(null)")
 # By its looks, on a ground of the same colours: where it is against where the page says.
 go(f"open('{G}?figure')"); r = report(go("""log(reflex((s, io, mem) => { mem.it ??= s.cut([s.x + 450, s.y + 270, 42, 40]); const f = s.find(mem.it); mem.all = (mem.all ?? 0) + 1; if (!f) return;
   const x = f.x - s.x, y = f.y - s.y; let off = 1e9; for (let t = 0; t < 10; t += .01) off = Math.min(off, Math.hypot(450 + 400 * Math.sin(t * .9) - x, 270 + 230 * Math.sin(t * 1.3) - y));
