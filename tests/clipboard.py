@@ -123,7 +123,13 @@ NEW = "Néw text, long enough to go by the clipboard: " + "lorem ipsum dolor sit
 c = Core("--no-model", "--no-ui", "--no-voice")
 only = sys.argv[1:]
 for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, {"GTK_A11Y": "none"}, "an app that can't be read")):
-    app = subprocess.Popen(["/usr/bin/python3", "-c", app_is], env={**os.environ, **env}); time.sleep(2)
+    app = subprocess.Popen(["/usr/bin/python3", "-c", app_is], env={**os.environ, **env})
+    # In front before anything is pasted, which takes longer on a busy computer.
+    for _ in range(150):
+        r = subprocess.run("gdbus call --session --dest org.computerdive.Shell --object-path /org/computerdive/Shell --method org.computerdive.Shell.GetWindows", shell=True, capture_output=True, text=True).stdout
+        if any(w["title"].startswith("Slow") and w.get("focused") for w in json.loads(r[r.index("["):r.rindex("]") + 1])): break
+        time.sleep(.1)
+    time.sleep(1)
     for watched in (False, True):
         u("watch", watched)
         for busy in (0, 50, 100, 300, 600, 1000, 2000):
@@ -134,7 +140,8 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
     u("watch", False); (rt / "busy").write_text("300"); reset(); copy(**{TEXT: b"OLD words", PNG: b"\x89PNG old picture"})
     three = [f"{n} and this one is long enough to be pasted: " + "é" * 30 + ". " for n in ("First", "Second", "Third")]
     r = c.act(*[{"do": "paste", "text": x} for x in three])
-    check(f"{how}: three pastes right after one another", all(x["ok"] for x in r) and wait_got("".join(three)), repr(got()[:80]))
+    ok = all(x["ok"] for x in r) and wait_got("".join(three), 20)
+    check(f"{how}: three pastes right after one another", ok, "" if ok else f"| in order: {[x['r'][:90] for x in r]} | got {len(got())} of {len(''.join(three))}: {[w for w in ('First', 'Second', 'Third', 'OLD') if w in got()]}")
     check(f"{how}: and then the old content", back({TEXT: b"OLD words", PNG: b"\x89PNG old picture"}))
     reset(); copy(**{TEXT: b"OLD words"}); (rt / "busy").write_text("600")
     r = c.act({"do": "paste", "text": NEW})[0]; copy(**{TEXT: b"the user's own, just copied"})

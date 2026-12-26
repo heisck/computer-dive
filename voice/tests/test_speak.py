@@ -225,6 +225,14 @@ def test_what_is_learnt_is_cleaned_and_noise_that_can_not_be_taken_out_says_so()
     assert "Nothing was heard" in usable(np.zeros(5 * RATE, np.float32), RATE, less_noise)[1]
 
 
+def test_a_cleaner_that_fails_changes_nothing_and_a_panel_closed_meanwhile_stays_closed(it):
+    s, link = it
+    assert not usable(talk(6), RATE, lambda a, r: 1 / 0)[1]
+    s.clean = lambda a, r: (s.command({"t": "clone", "do": "close"}), a)[1]
+    read_aloud(s, talk(6))
+    assert s.cloning == "" and s.sound is None and link.of("clone")[-1]["state"] == ""
+
+
 def test_a_voice_learnt_before_is_cleaned_once_and_the_old_recording_stays(it, monkeypatch):
     s, _ = it
     read_aloud(s, talk(6) + np.float32(0.01))

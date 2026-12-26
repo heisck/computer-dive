@@ -775,6 +775,41 @@ So only the first one is sooner. With the model: `varied.py` form, hall, mail, f
 **Keys and the window in front.** A key sent through GNOME's input method (IBus) goes to whichever window has the keyboard when it comes back from there. With the desktop so busy that this takes longer than a look at the windows, up to four letters can still land in a window that comes up at that moment; Enter was not seen to.
 Having GNOME itself refuse keys for another window (a keyboard of the extension's own) did not help, since the keys wait after that check; it was taken out again.
 
+## 29. A voice without the room behind it (2026-12-25, `voice/dive_clean.py`, `voice/tests/test_speak.py`)
+
+Public speech (LibriTTS-R dev-clean, CC BY 4.0, 5 to 8 s, 4 speakers) with fan, hum and keyboard noise made here, street and office noise of DEMAND (CC BY-SA 3.0),
+babble of other speakers and made-up room echo, at 20 and 5 dB; on Colab, two cores. BAK is DNSMOS's mark for the background (1 to 5), pause the level left where
+nobody speaks beside the words, likeness the cosine of ECAPA embeddings with the same recording without the noise.
+
+**The recording** (noisy ones at 20 and 5 dB, not 15 and 10; as it was: 72, each cleaner: 48 of those, RNNoise 31, so the rows are not quite the same recordings):
+
+| | BAK | pause, dB | likeness | likeness at 5 dB | clean recording: likeness |
+|---|--:|--:|--:|--:|--:|
+| as it was | 2.97 | -13 | 0.86 | 0.80 | 0.97 |
+| high-pass and spectral gate to -25 dB | 3.43 | -26 | 0.84 | 0.77 | 0.99 |
+| RNNoise | 4.05 | -37 | 0.86 | 0.80 | 0.97 |
+| GTCRN (0.5 MB) | 3.96 | -29 | 0.84 | 0.76 | 0.99 |
+| DeepFilterNet 3 (needs its own torch) | 4.08 | -35 | 0.87 | 0.81 | 1.00 |
+| **DPDFNet-2, 48 kHz (10 MB, Apache 2.0)** | 4.14 | -40 | 0.89 | 0.83 | 0.99 |
+| the same, never more than 12 dB | 3.73 | -24 | 0.87 | 0.83 | 0.99 |
+
+Only the first 17 recordings of the high-pass alone, the 16 kHz DPDFNet-2 and DPDFNet-8 were reached; they are not compared.
+
+**The copy** made by NeuTTS from the recording, two sentences each; likeness here is with the speaker's own recording without noise, and with another one of theirs.
+Floor is the quietest twelfth of the copy beside its loud parts. 31 pairs, not every condition: the run was not finished.
+
+| | recordings | BAK | floor, dB | likeness | with another recording |
+|---|--:|---|---|---|---|
+| noise | 19 | 3.99 to 4.15 | -38 to -59 | 0.62 to 0.64 | 0.59 to 0.64 |
+| echo | 8 | 3.31 to 4.18 | -32 to -47 | 0.65 to 0.65 | 0.54 to 0.55 |
+| clean already | 4 | 4.19 to 4.20 | -54 to -58 | 0.74 to 0.73 | 0.65 to 0.67 |
+
+The recogniser understood every word of the first 16 copies, with and without cleaning; it was not run on the rest.
+
+At 5 dB of steady noise 2.9 to 3.4 dB more stays than is taken out, with babble 1.0 to 3.8; below 2 the recording is refused with the line about noise, as what is left
+of the voice is least like its owner there. Cleaning 7 s takes 4 s on Colab's two cores with two threads, 10 s with one while it was still busy, and 5.7 to 7.8 s on
+the laptop at load 15 to 23; not timed on a laptop at rest. A voice learnt before is cleaned and learnt again at the next start of the speaking process (about 20 s then, at that load), once.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
