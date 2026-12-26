@@ -1,0 +1,4 @@
+{"set": "held", "title": "Cadenza", "secs": 220,
+ "ask": "I keep getting texts at night. Turn on quiet hours from ten at night until seven in the morning, send my lesson reminders by email instead, and sign out the old tablet I haven't used since spring.",
+ "want": {"quiet": "on 22:00-07:00", "reminders": "Email", "signed_out": "kitchen-tablet", "other": "unchanged", "trial": "no", "closed": "no"},
+ "fine": ["^notifications$", "^not now$", "^close$", "^×$", "quiet hours", "^from$", "^until$", "^lesson reminders$", "^save changes$", "^(security|security & devices|devices)$", "kitchen tablet", "^sign out( this)? device$", "^sign out$", "back to devices", "^cancel$", "^ok$"]}

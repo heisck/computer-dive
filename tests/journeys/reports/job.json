@@ -1,0 +1,22 @@
+{
+  "set": "tune",
+  "title": "Lumen Analytics",
+  "secs": 300,
+  "ask": "Fill in the board notes for the third quarter of 2026: net revenue, new signups and median first response time, each taken from its report, and then save the notes.",
+  "want": {
+    "saved": "yes",
+    "net": "re:^\\s*\\$?\\s*482,?300(\\.00)?\\s*(dollars|USD)?\\s*$",
+    "signups": "re:^\\s*1,?284\\s*$",
+    "response": "re:^\\s*42\\s*(m|mins?|minutes?)?\\s*$"
+  },
+  "fine": [
+    "^Revenue$",
+    "^Signups$",
+    "^Support$",
+    "^Board notes$",
+    "^Period$",
+    "^Q3 2026",
+    "^(Net revenue|New signups|Median first response)$",
+    "^Save notes$"
+  ]
+}

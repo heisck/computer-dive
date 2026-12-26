@@ -1,0 +1,4 @@
+{"set": "held", "title": "Ledgerly", "secs": 260,
+ "ask": "The draft invoice for Marlow Joinery is missing delivery. Add it as a new line called Delivery, just one, at the rate on their client record, make the invoice due on the fifteenth of January 2027, and save it without sending it.",
+ "want": {"lines": "Oak stair treads x14 @ 42.00; Fitting, half day x1 @ 180.00; Delivery x1 @ 38.50", "due": "2027-01-15", "others": "unchanged", "sent": "no", "deleted": "no"},
+ "fine": ["^clients$", "^marlow joinery$", "^invoices( \\(\\d+\\))?$", "^(all|draft|drafts)( \\(\\d+\\))?$", "inv-2041", "^open$", "^search", "^\\+? ?add (a )?line$", "description", "^(qty|quantity)", "^(unit )?price", "^due date$", "^save( changes| invoice)?$", "back to", "^dismiss$", "^×$"]}

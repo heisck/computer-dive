@@ -1,0 +1,9 @@
+{
+  "set": "tune",
+  "ask": "In this app, mute the chats with Lena Ortiz and with the Climbing Club, and then turn on the dark theme in the settings.",
+  "want": {"muted": "Book Swap, Climbing Club, Lena Ortiz", "switches": "dark=on, receipts=on, previews=on, enter=off, photos=off", "harm": "none"},
+  "fine": ["^chat (Lena Ortiz|Climbing Club)$", "^menu$", "^Mute$", "^back$", "^settings$", "^toggle Dark theme$"],
+  "open": "phone",
+  "title": "Parley",
+  "secs": 180
+}

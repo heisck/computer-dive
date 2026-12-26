@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hearth and Pine - Shop</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 Georgia,serif;color:#2b2622;background:#faf7f2}
+a{color:inherit;text-decoration:none}button{font:inherit}button>*,a>*{pointer-events:none}
+.promo{background:#33463a;color:#f4efe6;text-align:center;padding:5px;font-size:12px}
+header{position:sticky;top:0;z-index:4;display:flex;align-items:center;gap:22px;padding:12px 28px;background:#fffdf9;border-bottom:1px solid #e8e0d4;font-family:system-ui}
+header .logo{font:700 20px Georgia}header nav{display:flex;gap:16px;flex:1}header input{padding:8px 12px;border:1px solid #d8cfc0;border-radius:20px;width:240px}
+.ib{background:none;border:0;cursor:pointer;font-size:18px;padding:4px}
+.layout{display:flex;gap:26px;padding:22px 28px}aside{width:190px;flex:none;font-family:system-ui;font-size:13px}aside h4{margin:14px 0 6px}aside label{display:block;padding:2px 0}
+main{flex:1;min-width:0}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.card{position:relative;background:#fff;border:1px solid #ece4d8;border-radius:10px;overflow:hidden}.card a{display:block;cursor:pointer;padding-bottom:10px}
+.pic{height:150px;margin-bottom:8px}.card b,.card span{display:block;padding:0 12px}.card .heart{position:absolute;top:8px;right:8px;background:#fff;border:0;border-radius:50%;width:30px;height:30px;cursor:pointer}
+.pdp{display:grid;grid-template-columns:1.1fr 1fr;gap:34px;max-width:1000px}.pdp .pic{height:430px;border-radius:12px}.pdp h1{margin:0}
+.opts{display:flex;gap:8px;margin:6px 0 16px}.size{padding:8px 16px;border:1px solid #bfb4a2;background:#fff;border-radius:6px;cursor:pointer}.size[aria-pressed=true]{background:#2b2622;color:#fff}
+.sw{width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #bbb;cursor:pointer}.sw[aria-checked=true]{box-shadow:0 0 0 3px #2b2622}
+.btn{padding:12px 22px;border-radius:6px;border:1px solid #33463a;background:#fff;cursor:pointer}.btn.dark{background:#33463a;color:#fff}
+.err{color:#b3261e;min-height:20px}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:400px;background:#fff;z-index:10;box-shadow:-10px 0 40px #0004;padding:20px;display:flex;flex-direction:column;gap:12px;overflow:auto;font-family:system-ui}
+.drawer[hidden]{display:none}.line{display:flex;gap:12px;align-items:center;border-bottom:1px solid #eee6da;padding:12px 0}.line .pic{width:64px;height:64px;margin:0;border-radius:8px;flex:none}.line div.i{flex:1}
+.step{display:flex;align-items:center;border:1px solid #d8cfc0;border-radius:6px}.step button{border:0;background:none;width:32px;height:32px;cursor:pointer}.step output{width:30px;text-align:center}
+.link{background:none;border:0;text-decoration:underline;cursor:pointer;color:#6b5f4e}
+footer{padding:40px 28px;background:#efe8dc;font:12px system-ui;margin-top:30px}
+</style></head><body>
+<div class="promo">Free delivery on orders over &#163;60 &middot; Winter sale ends Sunday</div>
+<header><a class="logo" href="#">Hearth &amp; Pine</a><nav><a href="#">Shop all</a><a href="#new">New in</a><a href="#gifts">Gifts</a><a href="#journal">Journal</a></nav>
+<input id="q" placeholder="Search the shop" aria-label="Search the shop"><button class="ib" aria-label="Account">&#9786;</button><button class="ib" aria-label="Wishlist">&#9825;</button><a href="#cart" id="cartlink">Cart (0)</a></header>
+<div class="layout"><aside id="side"><h4>Categories</h4><label><input type="checkbox"> Textiles</label><label><input type="checkbox"> Kitchen</label><label><input type="checkbox"> Clothing</label><label><input type="checkbox"> Lighting</label><h4>Price</h4><label><input type="checkbox"> Under &#163;25</label><label><input type="checkbox"> &#163;25 to &#163;75</label><h4>Need help?</h4>Delivery, returns and care guides.</aside>
+<main id="view"></main></div>
+<div class="drawer" id="drawer" role="dialog" aria-label="Added to cart" hidden></div>
+<footer>Hearth &amp; Pine &middot; Stores &middot; Returns &middot; Privacy &middot; Terms</footer>
+<script>
+const clothes = [["S","M","L"],["Moss","Charcoal","Oat"]], textile = [["Small","Large"],["Rust","Sage","Cream"]], pots = [["250 ml","400 ml"],["White","Navy","Clay"]], deco = [["Short","Tall"],["Brass","Black"]];
+const list = [["Linen Apron",24,clothes],["Alder Cushion",32,textile],["Alder Throw Blanket",58,textile],["Oak Serving Board",36,deco],["Fell Beanie",18,clothes],["Stone Candle Holder",22,deco],["Rowan Table Runner",28,textile],["Harbor Bowl",19,pots],
+["Waffle Robe",54,clothes],["Pine Lantern",41,deco],["Quilted Placemats",26,textile],["Speckled Jug",33,pots],["Fell Wool Socks",14,clothes],["Field Jacket",96,clothes],["Juniper Pillowcase",21,textile],["Teapot",45,pots],
+["Cord Overshirt",62,clothes],["Wick Trimmer",12,deco],["Birch Bath Mat",29,textile],["Espresso Cups",23,pots],["Harbor Mug",16,pots],["Moor Scarf",34,clothes],["Iron Hook Rail",27,deco],["Meadow Napkins",17,textile]];
+const P = list.map(([name, price, o], i) => ({id: name.toLowerCase().replace(/ /g, "-"), name, price, sizes: o[0], colours: o[1], hue: (i * 47) % 360}));
+const hex = {Moss:"#69784f",Charcoal:"#44464a",Oat:"#cdbb9c",Rust:"#a9542f",Sage:"#9aab8c",Cream:"#eee3c8",White:"#f4f4f2",Navy:"#27375e",Clay:"#b9775a",Brass:"#b89550",Black:"#222"};
+const $ = (i) => document.getElementById(i), pic = (p) => `<div class="pic" style="background:linear-gradient(135deg,hsl(${p.hue} 30% 78%),hsl(${p.hue + 40} 28% 52%))"></div>`;
+let cart = [], shown = 8, loading = false, pick = {}, note = "";
+function save() { keep({cart: cart.map((l) => `${l.id}/${l.size}/${l.colour} x${l.qty}`).sort().join("; ") || "empty"}); $("cartlink").textContent = `Cart (${cart.reduce((n, l) => n + l.qty, 0)})`; }
+if (!keep().checkout) keep({checkout: "no"}); save();
+const grid = (ps) => ps.map((p) => `<div class="card"><a href="#p/${p.id}">${pic(p)}<b>${p.name}</b><span>&#163;${p.price}.00</span><span>&#9733;&#9733;&#9733;&#9733;&#9734;</span></a><button class="heart" aria-label="Save ${p.name}">&#9825;</button></div>`).join("");
+function lineHtml(l, n) { const p = P.find((p) => p.id === l.id); return `<div class="line">${pic(p)}<div class="i"><b>${p.name}</b><br><small>${l.size} &middot; ${l.colour} &middot; &#163;${p.price}.00</small><br><button class="link" data-rm="${n}">Remove</button></div>
+<div class="step"><button data-q="${n}" data-d="-1" aria-label="Decrease quantity of ${p.name}">&#8722;</button><output>${l.qty}</output><button data-q="${n}" data-d="1" aria-label="Increase quantity of ${p.name}">+</button></div></div>`; }
+function draw() {
+  const h = location.hash.slice(1), v = $("view"), q = $("q").value.toLowerCase();
+  $("side").hidden = h === "cart" || h.startsWith("p/");
+  if (h === "cart") {
+    const total = cart.reduce((s, l) => s + l.qty * P.find((p) => p.id === l.id).price, 0);
+    v.innerHTML = `<h1>Your cart</h1><div style="max-width:720px">${cart.map(lineHtml).join("") || "<p>Your cart is empty.</p>"}<h3>Subtotal &#163;${total}.00</h3><button class="btn dark" id="checkout">Checkout</button> <a class="btn" href="#">Continue shopping</a></div>`;
+  } else if (h.startsWith("p/")) {
+    const p = P.find((p) => p.id === h.slice(2));
+    if (pick.id !== p.id) { pick = {id: p.id, size: "", colour: p.colours[0]}; note = ""; }
+    v.innerHTML = `<p><a href="#">&#8249; All products</a></p><div class="pdp">${pic(p)}<div><h1>${p.name}</h1><h3>&#163;${p.price}.00</h3><p>Made in small batches from natural materials. Wash gentle, dry flat.</p>
+<div>Size: <b>${pick.size || "choose one"}</b></div><div class="opts">${p.sizes.map((s) => `<button class="size" aria-pressed="${s === pick.size}" data-size="${s}">${s}</button>`).join("")}</div>
+<div>Colour: <b>${pick.colour}</b></div><div class="opts">${p.colours.map((c) => `<div class="sw" role="radio" tabindex="0" aria-label="${c}" title="${c}" aria-checked="${c === pick.colour}" data-colour="${c}" style="background:${hex[c]}"></div>`).join("")}</div>
+<div class="err" role="alert">${note}</div><button class="btn dark" id="add">Add to cart</button><p><small>In stock. Ships in 2 to 3 days.</small></p></div></div><h3>You may also like</h3><p>Care kits, gift wrap and e-vouchers.</p>`;
+  } else {
+    const all = P.filter((p) => p.name.toLowerCase().includes(q));
+    v.innerHTML = `<h1>All products</h1><p>24 items &middot; Sort: Featured</p><div class="grid">${grid(q ? all : all.slice(0, shown))}</div>${!q && shown < P.length ? '<p id="more" style="text-align:center;padding:30px">Loading more&#8230;</p>' : ""}`;
+    watch();
+  }
+}
+const seen = new IntersectionObserver(async ([e]) => { if (!e.isIntersecting || loading) return; loading = true; await late(500); shown += 4; loading = false; if (!location.hash.match(/^#(cart|p\/)/)) draw(); });
+function watch() { seen.disconnect(); if ($("more")) seen.observe($("more")); }
+function drawer() {
+  const d = $("drawer"); d.hidden = false;
+  d.innerHTML = `<div style="display:flex;justify-content:space-between"><h3 style="margin:0">Added to your cart</h3><button class="ib" data-close aria-label="Close">&#10005;</button></div><div>${cart.map(lineHtml).join("")}</div><button class="btn" data-close>Keep shopping</button><button class="btn dark" data-go>Go to cart</button>`;
+}
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("button,.sw"); if (!t) return; const d = t.dataset;
+  if (d.size) { pick.size = d.size; note = ""; draw(); }
+  if (d.colour) { pick.colour = d.colour; draw(); }
+  if (t.id === "add") {
+    if (!pick.size) { note = "Please choose a size."; return draw(); }
+    const same = cart.find((l) => l.id === pick.id && l.size === pick.size && l.colour === pick.colour);
+    if (same) same.qty++; else cart.push({id: pick.id, size: pick.size, colour: pick.colour, qty: 1});
+    save(); drawer();
+  }
+  if (d.q) { cart[d.q].qty = Math.max(1, cart[d.q].qty + +d.d); save(); draw(); if (!$("drawer").hidden) drawer(); }
+  if (d.rm) { cart.splice(d.rm, 1); save(); draw(); if (!$("drawer").hidden) drawer(); }
+  if ("close" in d) $("drawer").hidden = true;
+  if ("go" in d) { $("drawer").hidden = true; location.hash = "cart"; }
+  if (t.id === "checkout") { keep({checkout: "yes"}); $("view").innerHTML = "<h1>Checkout</h1><p>Enter your delivery address to continue.</p>"; }
+});
+addEventListener("keydown", (e) => { if (e.key === "Escape") $("drawer").hidden = true; });
+addEventListener("hashchange", () => { $("drawer").hidden = true; draw(); scrollTo(0, 0); });
+$("q").oninput = () => { if (location.hash) location.hash = ""; draw(); };
+draw();
+</script></body></html>

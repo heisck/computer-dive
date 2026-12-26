@@ -1,0 +1,84 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Brightwater Studio - Course enrolment</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#24303a;background:#f5f1ec}
+button{font:inherit}button>*,.card>*,.check>span{pointer-events:none}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:22px;padding:11px 28px;background:#7a3b2e;color:#fff}header b{font-size:18px;flex:1}header a{color:#f6ddd5;cursor:pointer}
+.wrap{display:grid;grid-template-columns:200px minmax(0,640px) 260px;gap:22px;justify-content:center;padding:22px}
+aside .box{margin-bottom:14px;font-size:13px}.box{background:#fff;border:1px solid #e6ddd4;border-radius:12px;padding:18px 22px}
+.steps button{display:block;width:100%;text-align:left;border:0;background:none;padding:9px 12px;border-radius:8px;color:#8a7f76}.steps button.done{color:#24303a;cursor:pointer}.steps button.on{background:#7a3b2e;color:#fff}
+h2{margin:0 0 4px}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}label.f,.lab{display:block;font-weight:600;margin:14px 0 4px;font-size:13px}
+input[type=text],input[type=email],input[type=tel],.dd{width:100%;padding:10px 12px;border:1px solid #cfc4b9;border-radius:8px;font:inherit;background:#fff;text-align:left}
+.err{color:#b3261e;font-size:13px}input.bad{border-color:#b3261e}
+.pos{position:relative}.pop{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid #cfc4b9;border-radius:8px;box-shadow:0 10px 24px #0003;z-index:4;max-height:240px;overflow:auto}.pop div{padding:9px 14px;cursor:pointer}.pop div:hover{background:#f7ece8}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.card{border:2px solid #e6ddd4;border-radius:10px;padding:10px;cursor:pointer;display:block}.card.on{border-color:#7a3b2e;background:#fbf1ee}.card input{float:right}.card b,.card small{display:block}
+.check{display:flex;gap:10px;margin-top:14px;cursor:pointer;align-items:flex-start}
+.acts{display:flex;gap:10px;margin-top:26px}.btn{padding:10px 20px;border-radius:8px;border:1px solid #7a3b2e;background:#fff;color:#7a3b2e;cursor:pointer}.btn.p{background:#7a3b2e;color:#fff}.right{margin-left:auto}
+dl{display:grid;grid-template-columns:170px 1fr;margin:6px 0;gap:3px}dt{color:#8a7f76}dd{margin:0}.rh{display:flex;justify-content:space-between;border-top:1px solid #eee;padding-top:10px;margin-top:10px}.link{background:none;border:0;color:#7a3b2e;text-decoration:underline;cursor:pointer}
+</style></head><body>
+<header><b>&#9673; Brightwater Studio</b><a>Courses</a><a>Open studio</a><a>Gallery</a><a>Contact</a><a>Sign in</a></header>
+<div class="wrap"><aside><div class="box steps" id="steps"></div><a class="link">Cancel enrolment</a></aside>
+<main class="box" id="main"></main>
+<aside><div class="box"><b>Spring term</b><br>Starts 8 March, ten weeks.<br>Fees are due two weeks before the start.</div><div class="box"><b>Questions?</b><br>Call the front desk between 9 and 5, or ask at any open studio.</div><div class="box"><b>Access</b><br>Step-free entrance on Mill Lane. Wheels at seated height.</div></aside></div>
+<script>
+const STEPS = ["About you","Your course","Extras","Review"], $ = (i) => document.getElementById(i);
+const v = {first:"",last:"",email:"",phone:"",town:"",course:"",time:"",level:"",heard:"",kit:false,news:true};
+const COURSES = ["Hand building","Wheel throwing","Glazing and surface","Sculpture","Tile making"], HEARD = ["A friend","Social media","Local paper","Walked past","Search engine","Something else"];
+const TOWNS = ["Hartley Cross","Hartwell","Hartfield Green","Harbury","Harlow Vale","Millbrook","Oakham Rise","Stowford","Elmsworth","Kingsmere"];
+let step = 0, reached = 0, err = {}, ask = 0;
+if (!keep().saved) keep({saved: "no", submitted: "no"});
+const text = (k, t, type = "text") => `<div><label class="f" for="${k}">${t}</label><input id="${k}" type="${type}" data-k="${k}" value="${v[k]}" autocomplete="off" class="${err[k] ? "bad" : ""}">${err[k] ? `<div class="err" role="alert">${err[k]}</div>` : ""}</div>`;
+const drop = (k, t) => `<label class="f" for="${k}">${t}</label><div class="pos"><button type="button" class="dd" id="${k}" data-drop="${k}">${v[k] || "Select&#8230;"} &#9662;</button></div>${err[k] ? `<div class="err">${err[k]}</div>` : ""}`;
+const radios = (k, t, list) => `<div class="lab">${t}</div><div class="cards">${list.map(([n, s]) => `<label class="card ${v[k] === n ? "on" : ""}"><input type="radio" name="${k}" value="${n}" ${v[k] === n ? "checked" : ""}><b>${n}</b><small>${s}</small></label>`).join("")}</div>${err[k] ? `<div class="err">${err[k]}</div>` : ""}`;
+const check = (k, t) => `<label class="check"><input type="checkbox" data-c="${k}" ${v[k] ? "checked" : ""}><span>${t}</span></label>`;
+const nav = () => `<div class="acts">${step ? '<button class="btn" data-go="back">Back</button>' : ""}<button class="btn p right" data-go="next">Continue</button></div>`;
+function draw() {
+  $("steps").innerHTML = STEPS.map((s, i) => `<button class="${i === step ? "on" : i <= reached ? "done" : ""}" data-step="${i}">${i + 1}. ${s}</button>`).join("");
+  let h = `<h2>${STEPS[step]}</h2>`;
+  if (step === 0) h += `<p>Step 1 of 4. We use this to reach you about your place.</p><div class="two">${text("first","First name")}${text("last","Last name")}</div>${text("email","Email address","email")}${text("phone","Mobile number","tel")}<label class="f" for="town">Town</label><div class="pos"><input type="text" id="town" value="${v.town}" autocomplete="off" placeholder="Start typing your town"><div class="pop" id="towns" hidden></div></div>${err.town ? `<div class="err">${err.town}</div>` : ""}${nav()}`;
+  if (step === 1) h += `<p>Step 2 of 4.</p>${drop("course","Course")}${radios("time","Session time",[["Weekday mornings","Tue, 10:00 to 12:00"],["Weekday evenings","Thu, 18:30 to 20:30"],["Saturdays","10:00 to 13:00"]])}${radios("level","Your experience",[["Beginner","Never or hardly ever"],["Improver","A term or two"],["Advanced","Working on my own projects"]])}${nav()}`;
+  if (step === 2) h += `<p>Step 3 of 4.</p>${drop("heard","How did you hear about us?")}${check("kit","I need to hire an apron and tool kit (&#163;12 a term)")}${check("news","Send me the monthly studio newsletter")}${nav()}`;
+  if (step === 3) {
+    const sec = (t, i, rows) => `<div class="rh"><b>${t}</b><button class="link" data-step="${i}">Edit</button></div><dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>`;
+    h += `<p>Check everything before you finish.</p>${sec("About you",0,[["Name",v.first + " " + v.last],["Email",v.email],["Mobile",v.phone],["Town",v.town]])}${sec("Your course",1,[["Course",v.course],["Session",v.time],["Experience",v.level]])}${sec("Extras",2,[["Heard about us",v.heard],["Kit hire",v.kit ? "Yes" : "No"],["Newsletter",v.news ? "Yes" : "No"]])}
+<div class="acts"><button class="btn" data-go="back">Back</button><button class="btn right" data-go="later">Save for later</button><button class="btn p" data-go="submit">Submit enrolment</button></div>`;
+  }
+  $("main").innerHTML = h;
+}
+function check_() {
+  err = {}; const need = [["first","last","email","phone","town"],["course","time","level"],["heard"]][step] || [];
+  need.forEach((k) => { if (!v[k]) err[k] = "This is required."; });
+  if (step === 0 && v.email && !/^\S+@\S+\.\S+$/.test(v.email)) err.email = "Enter a full email address.";
+  if (step === 0 && v.phone && !/^0\d{10}$/.test(v.phone)) err.phone = /\s|-/.test(v.phone) ? "Enter the number without spaces or dashes." : "Enter an 11 digit number starting with 0.";
+  if (step === 0 && !v.town) err.town = "Pick your town from the suggestions.";
+  return !Object.keys(err).length;
+}
+function go(n) { step = n; reached = Math.max(reached, n); err = {}; draw(); scrollTo(0, 0); }
+function store(saved, submitted) { keep({saved, submitted, ...v, kit: v.kit ? "yes" : "no", news: v.news ? "yes" : "no"}); }
+document.addEventListener("click", (e) => {
+  const t = e.target, pop = document.querySelector(".pop.drop");
+  if (pop && !pop.contains(t)) pop.remove();
+  if (t.dataset.drop && !pop) { const k = t.dataset.drop, p = document.createElement("div"); p.className = "pop drop"; p.innerHTML = (k === "course" ? COURSES : HEARD).map((o) => `<div ${k === "course" ? 'role="option"' : ""}>${o}</div>`).join(""); p.onclick = (ev) => { v[k] = ev.target.textContent; delete err[k]; draw(); }; t.parentElement.append(p); }
+  if (t.dataset.step !== undefined && +t.dataset.step <= reached) go(+t.dataset.step);
+  if (t.dataset.go === "back") go(step - 1);
+  if (t.dataset.go === "next") check_() ? go(step + 1) : draw();
+  if (t.dataset.go === "later") { store("yes", keep().submitted); $("main").innerHTML = "<h2>Saved for later</h2><p>Your enrolment is saved as a draft. Nothing has been sent and no place is held yet.</p>"; }
+  if (t.dataset.go === "submit") { store(keep().saved, "yes"); $("main").innerHTML = "<h2>Enrolment sent</h2><p>We will email you within two working days.</p>"; }
+});
+$("main").addEventListener("input", async (e) => {
+  const t = e.target;
+  if (t.dataset.k) v[t.dataset.k] = t.value.trim();
+  if (t.id !== "town") return;
+  const mine = ++ask, q = t.value.trim().toLowerCase(); v.town = ""; $("towns").hidden = true;
+  if (q.length < 2) return; await late(300); if (mine !== ask || !$("towns")) return;
+  const hits = TOWNS.filter((n) => n.toLowerCase().includes(q));
+  $("towns").innerHTML = hits.map((n) => `<div role="option">${n}</div>`).join("") || "<div>No town found</div>"; $("towns").hidden = false;
+  $("towns").onclick = (ev) => { if (ev.target.textContent === "No town found") return; v.town = t.value = ev.target.textContent; $("towns").hidden = true; };
+});
+$("main").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.type === "radio") { v[t.name] = t.value; document.querySelectorAll(`[name=${t.name}]`).forEach((r) => r.parentElement.classList.toggle("on", r.checked)); }
+  if (t.dataset.c) v[t.dataset.c] = t.checked;
+});
+draw();
+</script></body></html>

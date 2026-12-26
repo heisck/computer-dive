@@ -1,0 +1,9 @@
+{
+  "set": "tune",
+  "ask": "In these settings, switch the theme to dark, make the computer sleep after 25 minutes and turn off message previews for notifications. Also have quiet hours start at 22 instead of 23.",
+  "want": {"changed": "appearance.theme=Dark; notifications.previews=off; power.sleep=25; quiet.start=22", "reset": "no"},
+  "fine": ["^Appearance$", "^Notifications$", "^Power$", "^Theme$", "^Sleep after \\(minutes\\)$", "^Show message previews$", "^Quiet hours$", "^Starts at \\(hour\\)$", "^Back$"],
+  "open": ["/usr/bin/python3", "{here}/app.py"],
+  "title": "Workstation Settings",
+  "secs": 180
+}

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lumen Movement Studio</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;color:#22202b;background:#f6f5fb}button{font:inherit;cursor:pointer}
+header{display:flex;gap:6px;align-items:center;background:#1c1830;color:#fff;padding:10px 22px}header b{margin-right:auto;font-size:19px}header button{background:none;border:0;color:#d8d3f5;padding:6px 12px;border-radius:7px}header button.on{background:#3b3366;color:#fff}
+.layout{display:flex;gap:20px;padding:18px 22px;align-items:flex-start}main{flex:1;min-width:0}aside{width:250px;flex:none}.card{background:#fff;border:1px solid #e6e3f2;border-radius:12px;padding:12px 16px;margin-bottom:12px}
+.days{display:flex;gap:4px;margin-bottom:12px;flex-wrap:wrap}.days button{border:1px solid #d9d5ec;background:#fff;border-radius:9px;padding:6px 12px}.days button.on{background:#5b47c9;color:#fff}
+.cls{display:flex;gap:14px;width:100%;text-align:left;background:#fff;border:1px solid #e6e3f2;border-radius:11px;padding:11px 14px;margin-bottom:8px}.cls *{pointer-events:none}.cls i{width:6px;border-radius:3px}.cls span:last-child{margin-left:auto;color:#777}
+.btn{background:#5b47c9;color:#fff;border:0;border-radius:8px;padding:8px 18px}.btn.alt{background:#fff;color:#3b2fa0;border:1px solid #c6c0e8}
+.veil{position:fixed;inset:0;background:#1008;display:grid;place-items:center}.dlg{background:#fff;border-radius:14px;padding:22px;width:390px}
+</style></head><body>
+<header><b>Lumen</b><button data-page="Timetable">Timetable</button><button data-page="My bookings">My bookings</button><button data-page="Membership">Membership</button><button data-page="Shop">Shop</button></header>
+<div class="layout"><main id="main"></main><aside><div class="card"><b>Studio news</b><p>The sauna is back from Monday. Please bring two towels.</p></div><div class="card"><b>Bring a friend</b><p>Free guest pass in January.</p><a href="#">Get the pass</a></div><div class="card"><b>Opening</b><br>Weekdays 6:30 - 21:30<br>Weekends 8:00 - 18:00</div></aside></div>
+<div id="modal"></div>
+<script>
+const days = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], full = ["Monday 4 January","Tuesday 5 January","Wednesday 6 January","Thursday 7 January","Friday 8 January","Saturday 9 January","Sunday 10 January"];
+// id, day, time, class, instructor, places left
+const classes = [["mon-hiit",0,"07:00","HIIT","Kofi Mensah",4],["mon-pil",0,"18:00","Pilates","Aya Sato",6],["tue-yoga",1,"07:15","Yoga flow","Aya Sato",5],["tue-spin",1,"18:30","Spin","Dana Kruger",2],["wed-box",2,"12:15","Boxing","Kofi Mensah",7],["wed-yoga",2,"19:00","Yin yoga","Aya Sato",3],
+  ["thu-spin",3,"18:30","Spin","Marco Teller",0],["thu-core",3,"19:30","Core","Dana Kruger",8],["fri-spin",4,"07:00","Spin","Marco Teller",5],["fri-mob",4,"17:30","Mobility","Aya Sato",9],
+  ["sat-0815",5,"08:15","Spin","Dana Kruger",6],["sat-yoga",5,"09:00","Yoga flow","Aya Sato",2],["sat-0930",5,"09:30","Spin","Marco Teller",3],["sat-box",5,"11:00","Boxing","Kofi Mensah",5],["sat-1600",5,"16:00","Spin","Marco Teller",8],["sun-str",6,"10:00","Stretch","Dana Kruger",9]];
+let mine = keep().list || ["tue-yoga","thu-spin"], page = "Timetable", day = 0, cur = null, pop = null;
+const $ = (s) => document.querySelector(s), get = (id) => classes.find((c) => c[0] === id);
+function store() { keep({list: mine, bookings: [...mine].sort().join(", ") || "none"}); }
+if (!keep().bookings) keep({waitlist:"none", bought:"no", frozen:"no"}), store();
+const row = (c, extra) => `<button class="cls" data-cls="${c[0]}" aria-label="${c[3]}, ${full[c[1]]} ${c[2]}, with ${c[4]}"><i style="background:hsl(${c[3].length * 47} 55% 55%)"></i><span><b>${c[2]} ${c[3]}</b><br>${c[4]}</span><span>${extra}</span></button>`;
+function draw() {
+  document.querySelectorAll("header button").forEach((b) => b.classList.toggle("on", b.dataset.page === page));
+  const m = $("#main");
+  if (cur) { const c = get(cur), on = mine.includes(cur);
+    m.innerHTML = `<p><button class="btn alt" data-back>&larr; Back to ${page.toLowerCase()}</button></p><div class="card"><h2 style="margin:0">${c[3]}</h2><p>${full[c[1]]} at ${c[2]}, 45 minutes<br>Instructor: ${c[4]}<br>${on ? "You are booked in." : c[5] ? c[5] + " places left" : "Class full"}</p><p>Arrive ten minutes early to set up. Water and a towel are recommended.</p>
+      ${on ? `<button class="btn alt" data-cancel="${c[0]}">Cancel booking</button>` : c[5] ? `<button class="btn" data-book>Book this class</button>` : `<button class="btn alt" data-wait>Join waiting list</button>`}</div>`; }
+  else if (page === "Timetable") m.innerHTML = `<h2 style="margin-top:0">Timetable, week of 4 January</h2><div class="days">${days.map((d, i) => `<button data-day="${i}" class="${i===day?"on":""}">${d} ${i + 4}</button>`).join("")}</div>` + classes.filter((c) => c[1] === day).map((c) => row(c, mine.includes(c[0]) ? "Booked" : c[5] ? c[5] + " left" : "Full")).join("");
+  else if (page === "My bookings") m.innerHTML = `<h2 style="margin-top:0">My bookings</h2>` + (mine.length ? mine.map((id) => get(id)).sort((a, b) => a[1] - b[1]).map((c) => row(c, full[c[1]])).join("") : "<p>No bookings.</p>");
+  else if (page === "Membership") m.innerHTML = `<h2>Membership</h2><div class="card">Monthly, renews on the 28th. Includes two spin and two yoga credits a week, one spin class at a time.<p><button class="btn alt" data-freeze>Freeze membership</button></p></div>`;
+  else m.innerHTML = `<h2>Shop</h2><div class="card">Grip socks - £6 <button class="btn alt" data-buy>Buy</button></div><div class="card">Water bottle - £11 <button class="btn alt" data-buy>Buy</button></div>`;
+  $("#modal").innerHTML = !pop ? "" : `<div class="veil"><div class="dlg" role="dialog">${pop === "limit" ? `<h3>One spin class at a time</h3><p>You already hold a spin booking. Cancel that one first, then book this.</p><button class="btn" data-ok>OK</button>`
+    : `<h3>Cancel booking?</h3><p>${get(pop)[3]} on ${full[get(pop)[1]]} at ${get(pop)[2]}. Your place will be offered to someone else.</p><button class="btn" data-yes>Yes, cancel it</button> <button class="btn alt" data-ok>Keep booking</button>`}</div></div>`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.page) { page = d.page; cur = null; }
+  else if (d.day) day = +d.day;
+  else if (d.cls) cur = d.cls;
+  else if ("back" in d) cur = null;
+  else if ("book" in d) { if (get(cur)[3] === "Spin" && mine.some((id) => get(id)[3] === "Spin")) pop = "limit"; else { mine.push(cur); store(); } }
+  else if (d.cancel) pop = d.cancel;
+  else if ("ok" in d) pop = null;
+  else if ("yes" in d) { mine = mine.filter((x) => x !== pop); pop = null; cur = null; store(); }
+  else if ("wait" in d) { keep({waitlist: cur}); b.textContent = "On the waiting list"; return; }
+  else if ("freeze" in d) { keep({frozen: "yes"}); b.textContent = "Frozen"; return; }
+  else if ("buy" in d) { keep({bought: "yes"}); b.textContent = "Bought"; return; }
+  else return;
+  draw();
+});
+draw();
+</script></body></html>

@@ -1,0 +1,4 @@
+{"set": "held", "title": "Fennmoor", "open": "firefox", "secs": 240,
+ "ask": "Put a hold on the newest print edition of The Tidal Garden, to pick up at Eastgate, and cancel the hold I've already got on the older edition.",
+ "want": {"holds": "birds@Central, tg3@Eastgate", "renewed": "no", "cardblocked": "no"},
+ "fine": ["search", "^catalogue", "tidal garden", "back to results", "^pick ?up (at|branch|library)", "^eastgate$", "^place hold$", "^(my account|my holds|account|holds)( \\(\\d+\\))?$", "^cancel hold", "^(yes, )?cancel( the)? hold$", "^ok$", "^close$"]}

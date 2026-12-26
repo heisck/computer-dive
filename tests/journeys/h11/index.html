@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emberly heating</title>
+<script src="/journey.js"></script>
+<style>body{margin:0;overflow:hidden;background:#151a22}canvas{display:block}</style></head><body><canvas id="c"></canvas>
+<script>
+globalThis.drawnOnly = true;
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+// name, set temperature, measured, schedule on, boost minutes
+const rooms = [["Living room",20,19.5,true,0],["Kitchen",18,18.2,true,0],["Study",22,21.4,true,0],["Bathroom",21,19.0,false,0],["Guest room",17,16.1,true,0]];
+let room = null, sheet = false, banner = 0, visits = 0, hits = [], tab = "Rooms";
+keep({temps:"", schedules_off:"none", boost:"none", installed:"no"}); store();
+function store() {
+  keep({temps: rooms.map((r) => r[0] + " " + r[1]).join(", "), schedules_off: [...rooms.filter((r, i) => !r[3] && i !== 3).map((r) => r[0]), ...(rooms[3][3] ? ["Bathroom switched on"] : [])].join(", ") || "none", boost: rooms.filter((r) => r[4]).map((r) => r[0] + " " + r[4]).join(", ") || "none"});
+}
+const box = (x, y, w, h, fill, r = 14) => { g.fillStyle = fill; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+const text = (s, x, y, size = 15, fill = "#eef1f6", align = "left", bold = false) => { g.fillStyle = fill; g.textAlign = align; g.textBaseline = "middle"; g.font = `${bold ? "600 " : ""}${size}px system-ui, sans-serif`; g.fillText(s, x, y); };
+const hit = (name, x, y, w, h, act) => hits.push({name, x, y, w, h, act});
+function button(name, x, y, w, h, label, fill, size = 16) { box(x, y, w, h, fill, Math.min(h / 2, 16)); text(label, x + w / 2, y + h / 2 + 1, size, "#fff", "center", true); hit(name, x, y, w, h, null); return hits.at(-1); }
+function draw() {
+  const W = innerWidth, H = innerHeight, k = devicePixelRatio || 1; cv.width = W * k; cv.height = H * k; cv.style.width = W + "px"; cv.style.height = H + "px"; g.setTransform(k, 0, 0, k, 0, 0);
+  g.fillStyle = "#151a22"; g.fillRect(0, 0, W, H); hits = [];
+  if (room === null) list(W, H); else detail(W, H);
+  if (sheet) {
+    hits = []; g.fillStyle = "#000a"; g.fillRect(0, 0, W, H); box(0, H - 290, W, 310, "#252d3a", 20); text("Boost " + rooms[room][0] + " for", W / 2, H - 260, 18, "#fff", "center", true);
+    [["30 min",30],["1 hour",60],["2 hours",120]].forEach(([l, m], i) => { button(l, 24, H - 225 + i * 56, W - 48, 46, l, "#b4532a").act = () => { rooms[room][4] = m; sheet = false; store(); }; });
+    button("Cancel", 24, H - 56, W - 48, 42, "Cancel", "#3a4455").act = () => { sheet = false; };
+  }
+}
+function list(W, H) {
+  text(tab === "Rooms" ? "Home" : tab, 20, 32, 24, "#fff", "left", true); text("Outside 3° · boiler on", 20, 60, 14, "#97a3b5");
+  button("Settings", W - 52, 18, 36, 36, "⚙", "#252d3a", 18);
+  if (tab !== "Rooms") { text(tab === "Energy" ? "This week: 41 kWh, 8% less than last" : "Away mode is off", 20, 110, 15, "#c5cede"); if (tab === "Away") button("Start away mode", 20, 140, 200, 44, "Start away mode", "#3a4455").act = () => keep({installed: "away"}); }
+  else {
+    let y = 84;
+    if (banner) {   // the one time things sit lower
+      box(12, y, W - 24, 92, "#4a3a17"); text("Update ready for your hub", 26, y + 22, 15, "#ffe7a8", "left", true); text("Heating pauses while it installs.", 26, y + 44, 14, "#e8d9b0");
+      button("Install now", 26, y + 58, 110, 28, "Install now", "#a9791c", 14).act = () => { keep({installed: "yes"}); banner = 0; };
+      button("Later", 148, y + 58, 80, 28, "Later", "#5b5038", 14).act = () => { banner = 0; }; y += 102;
+    }
+    rooms.forEach((r, i) => {
+      box(12, y, W - 24, 82, "#222a36"); box(12, y + 14, 5, 54, r[4] ? "#ff8a3d" : r[2] < r[1] ? "#d98a4b" : "#4c8fc0", 3);
+      text(r[0], 32, y + 28, 17, "#fff", "left", true); text(`Now ${r[2].toFixed(1)}° · ${r[4] ? "boosting" : r[3] ? "on schedule" : "manual"}`, 32, y + 55, 14, "#97a3b5");
+      text(r[1] + "°", W - 30, y + 42, 28, "#ffd9b8", "right", true); hit(r[0], 12, y, W - 24, 82, () => { room = i; visits++; }); y += 90;
+    });
+  }
+  ["Rooms","Energy","Away"].forEach((t, i) => { const w = W / 3; if (t === tab) box(i * w + 24, H - 52, w - 48, 4, "#ff8a3d", 2); text(t, i * w + w / 2, H - 28, 15, t === tab ? "#fff" : "#8894a6", "center"); hit(t, i * w, H - 54, w, 54, () => { tab = t; }); });
+}
+function detail(W) {
+  const r = rooms[room];
+  button("Back", 14, 16, 44, 40, "‹", "#252d3a", 24).act = () => { if (visits === 1 && banner === 0) banner = 1; room = null; };
+  text(r[0], W / 2, 36, 20, "#fff", "center", true);
+  g.lineWidth = 12; g.strokeStyle = "#2b3442"; g.beginPath(); g.arc(W / 2, 200, 100, 0, 7); g.stroke(); g.strokeStyle = "#ff8a3d"; g.beginPath(); g.arc(W / 2, 200, 100, 2.4, 2.4 + (r[1] - 10) / 20 * 4.6); g.stroke();
+  text(r[1] + "°", W / 2, 192, 56, "#fff", "center", true); text(`now ${r[2].toFixed(1)}°`, W / 2, 236, 15, "#97a3b5", "center");
+  button("Lower temperature", W / 2 - 120, 330, 90, 54, "−", "#31597a", 28).act = () => { r[1] = Math.max(10, r[1] - 1); store(); };
+  button("Raise temperature", W / 2 + 30, 330, 90, 54, "+", "#a4532f", 28).act = () => { r[1] = Math.min(30, r[1] + 1); store(); };
+  box(12, 410, W - 24, 62, "#222a36"); text("Schedule", 30, 432, 16, "#fff", "left", true); text(r[3] ? "Follows the daily plan" : "Off, stays as set", 30, 455, 14, "#97a3b5");
+  box(W - 90, 426, 60, 30, r[3] ? "#3d9a63" : "#4a5466", 15); g.fillStyle = "#fff"; g.beginPath(); g.arc(W - (r[3] ? 45 : 75), 441, 11, 0, 7); g.fill();
+  hit("Schedule switch", 12, 410, W - 24, 62, () => { r[3] = !r[3]; store(); });
+  button("Boost", 12, 492, W - 24, 52, r[4] ? `Boosting, ${r[4]} min left` : "Boost", "#b4532a").act = () => { sheet = true; };
+}
+cv.addEventListener("click", (e) => {
+  const h = [...hits].reverse().find((h) => e.offsetX >= h.x && e.offsetX <= h.x + h.w && e.offsetY >= h.y && e.offsetY <= h.y + h.h);
+  pressed(h ? h.name : null); if (h?.act) { h.act(); draw(); }
+});
+addEventListener("resize", draw); draw();
+</script></body></html>

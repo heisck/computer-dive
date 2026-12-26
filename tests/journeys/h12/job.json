@@ -1,0 +1,4 @@
+{"set": "held", "title": "Shed Desk", "open": ["/usr/bin/python3", "{here}/app.py"], "secs": 240,
+ "ask": "Lend the long ladder to Nadia Brandt for two weeks, and mark the pressure washer as needing repair. Don't change anything else.",
+ "want": {"loans": "Long ladder > Nadia Brandt, 2 weeks", "conditions": "Pressure washer: Needs repair", "retired": "none", "returned": "none"},
+ "fine": ["^long ladder$", "^pressure washer$", "^lend( it)? out$", "^borrower$", "^loan period$", "^confirm loan$", "^back$", "^condition$", "^save condition$", "^(all|garden|access|cleaning)$", "^search"]}

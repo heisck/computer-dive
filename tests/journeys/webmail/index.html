@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Larkmail - Inbox</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,sans-serif;color:#202124;background:#f6f7f9;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;pointer-events:none}button>*,.row>.t,.row>.d,aside a>*{pointer-events:none}
+header{height:54px;flex:none;display:flex;align-items:center;gap:16px;padding:0 16px;background:#fff;border-bottom:1px solid #e3e5ea}
+header b{width:204px;font-size:18px;color:#0b6b5b}header input{width:430px;padding:8px 14px;border-radius:20px;border:1px solid #d7dbe2;background:#f1f3f6}
+.sp{flex:1}.ib{background:none;border:0;border-radius:6px;padding:7px;cursor:pointer;color:#48505c}.ib:hover{background:#eef0f3}
+.wrap{flex:1;display:flex;min-height:0}aside{width:220px;flex:none;padding:12px 10px;overflow:auto}
+aside .compose{width:100%;padding:11px;border:0;border-radius:12px;background:#0b6b5b;color:#fff;font:inherit;cursor:pointer;margin-bottom:12px}
+aside a{display:flex;justify-content:space-between;padding:6px 14px;border-radius:16px;cursor:pointer;color:#333}aside a.on{background:#cfe9e3;font-weight:700}
+aside small{display:block;margin:14px 14px 4px;color:#7b818c;text-transform:uppercase;font-size:11px}
+main{flex:1;background:#fff;border-radius:12px 0 0 0;border:1px solid #e3e5ea;display:flex;flex-direction:column;min-width:0}
+.bar{flex:none;display:flex;gap:4px;align-items:center;padding:6px 14px;border-bottom:1px solid #eceef1;min-height:46px}.bar .txt{display:flex;gap:6px;align-items:center}
+.scroll{flex:1;overflow:auto}
+.row{display:flex;gap:10px;align-items:center;padding:9px 14px;border-bottom:1px solid #f0f1f3;cursor:pointer}.row:hover{background:#f5f8fc}.row.un{font-weight:700}
+.row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .t i{font-style:normal;font-weight:400;color:#767c86}.row .t em{display:inline-block;width:190px;font-style:normal;overflow:hidden;vertical-align:bottom;text-overflow:ellipsis}
+.row .d{font-size:12px;color:#666}
+.msg{padding:20px 34px;max-width:900px}.msg h2{margin:0 0 14px;font-size:21px}.from{display:flex;gap:12px;margin-bottom:18px}.av{width:38px;height:38px;border-radius:50%;background:#f3dcc7;display:grid;place-items:center;font-weight:700}
+.msg p{margin:0 0 12px}.msg .btn{margin-right:8px}.btn{padding:8px 18px;border-radius:18px;border:1px solid #c9ced6;background:#fff;cursor:pointer;font:inherit}
+.menu{position:absolute;background:#fff;border:1px solid #d7dbe2;border-radius:8px;box-shadow:0 8px 26px #0003;padding:6px 0;z-index:9;width:180px}.menu div[role=menuitem]{padding:7px 16px;cursor:pointer}.menu div[role=menuitem]:hover{background:#eef4f3}
+.menu h4{margin:4px 16px;font-size:11px;color:#888;text-transform:uppercase}
+dialog{border:0;border-radius:12px;box-shadow:0 18px 60px #0006;padding:0;width:560px}dialog::backdrop{background:#0004}
+.dh{display:flex;justify-content:space-between;align-items:center;background:#263238;color:#fff;padding:8px 14px}.dh button{color:#fff}
+.db{padding:12px 16px;display:grid;gap:8px}.db input,.db textarea{width:100%;padding:8px;border:1px solid #d7dbe2;border-radius:6px;font:inherit}.db textarea{height:170px}.db blockquote{margin:0;border-left:3px solid #ddd;padding-left:10px;color:#777;font-size:12px}
+.df{display:flex;gap:10px;padding:0 16px 14px}.send{background:#0b6b5b;color:#fff;border-color:#0b6b5b}
+#toast{position:fixed;left:240px;bottom:18px;background:#202124;color:#fff;padding:11px 16px;border-radius:8px;display:none}#toast button{color:#8fd8c8;background:none;border:0;cursor:pointer;margin-left:14px}
+</style></head><body>
+<header><b>&#9993; Larkmail</b><input id="q" placeholder="Search mail" aria-label="Search mail"><span class="sp"></span><button class="ib" aria-label="Settings">&#9881;</button><button class="ib">&#63;</button><span class="av">SM</span></header>
+<div class="wrap"><aside><button class="compose">Compose</button><div id="folders"></div><small>Labels</small><a>Family</a><a>Clients</a><a>Volunteering</a><small>Storage</small><a>2.1 GB of 15 GB</a></aside>
+<main><div class="bar" id="bar"></div><div class="scroll" id="view"></div></main></div>
+<dialog id="dlg" aria-label="New reply"><div class="dh"><span>Reply</span><button class="ib" aria-label="Close" id="x">&#10005;</button></div>
+<div class="db"><input id="to" aria-label="To"><input id="subj" aria-label="Subject"><textarea id="body" aria-label="Message" placeholder="Write your reply"></textarea><blockquote id="quote"></blockquote></div>
+<div class="df"><button class="btn send" id="send">Send</button><button class="btn" id="discard">Discard</button></div></dialog>
+<div id="toast" role="status"><span></span><button>Undo</button></div>
+<script>
+const $ = (i) => document.getElementById(i), mk = (id, from, mail, subject, text, date, un) => ({id, from, mail, subject, text, date, un, folder: "Inbox"});
+const mails = [
+ mk("nadia","Nadia Ferrer","nadia.ferrer@brightpost.example","Can we do Thursday?","Are you free on Thursday afternoon to go over the garden plan? Three or four o'clock would suit me.\n\nTell me which works.","10:42",1),
+ mk("team","Orbit Team","updates@orbit.example","Your weekly summary","You closed 8 tasks this week. Three are still waiting for review.","10:05",1),
+ mk("ship","Parcelway","track@parcelway.example","Your order has shipped","Your parcel is on its way and should arrive on Monday.","09:31"),
+ mk("leo","Leo Hartmann","leo@hartmann.example","Photos from Saturday","I put the best ones in the shared folder. The second half are a bit dark.","09:02"),
+ mk("r1","Corner Roast Coffee","receipts@cornerroast.example","Your receipt from Corner Roast Coffee","Thanks for your visit. Total paid: 8.40. Flat white, cinnamon bun. Card ending 0000.","Yesterday"),
+ mk("bank","Meadow Bank","no-reply@meadowbank.example","Your monthly statement is ready","Sign in to view your statement for last month.","Yesterday"),
+ mk("priya","Priya Nandakumar","priya@brightpost.example","Re: Book club pick","I am happy with the second one. Can you host this time?","Yesterday",1),
+ mk("gym","Northside Climbing","hello@northside.example","New class times","From next month the beginner class moves to Wednesdays.","Mon"),
+ mk("inv","Pipework Pros","accounts@pipeworkpros.example","Invoice due on Friday","Please find attached invoice 0312 for the boiler service. Payment is due on Friday.","Mon"),
+ mk("mum","Mum","ruth@family.example","Sunday lunch","Are you coming on Sunday? Bring the big dish back if you can.","Mon"),
+ mk("news","The Allotment Letter","letter@allotment.example","What to sow now","Broad beans, garlic, and a few early onions.","Sun"),
+ mk("r2","Fernway Books","orders@fernwaybooks.example","Receipt for order 4471","This is your receipt. 2 items, total 27.98, paid in full.","Sun"),
+ mk("hr","Nadia Kowalski","n.kowalski@work.example","Rota for next week","The new rota is pinned by the door. Swap requests by Wednesday.","Sat"),
+ mk("sam","Sam Obi","sam@obi.example","Bike for sale?","Still selling the blue bike? My neighbour is looking.","Sat"),
+ mk("air","Skylane","bookings@skylane.example","Check in opens soon","Online check-in for your flight opens in two days.","Fri"),
+ mk("lib","City Library","library@city.example","A hold is ready","The book you reserved is waiting at the front desk.","Fri"),
+ mk("pet","Harbour Vets","care@harbourvets.example","Booster reminder","Biscuit is due a booster next month.","Thu"),
+ mk("ann","Ann Lister","ann@lister.example","Minutes from the meeting","Attached are the minutes. Please check the action list.","Thu")];
+const folders = ["Inbox","Starred","Sent","Drafts","Receipts","Travel","Projects","Archive","Spam","Trash"];
+let folder = "Inbox", open = null, sel = new Set(), menu = null, sent = [], draft = "";
+const icon = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+const I = {back: icon("M15 5l-7 7 7 7"), arch: icon("M4 7h16v13H4zM3 4h18v3H3zM9 12h6"), move: icon("M3 6h7l2 2h9v11H3zM9 13h7m-3-3l3 3-3 3"), del: icon("M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"), reply: icon("M10 8L5 12l5 4M5 12h9c3 0 5 2 5 6"), mail: icon("M3 6h18v12H3zM3 7l9 7 9-7"), print: icon("M7 9V4h10v5M5 9h14v8H5zM8 14h8v6H8z")};
+function save() {
+  const moved = mails.filter((m) => m.folder !== "Inbox");
+  keep({r1: mails.find((m) => m.id === "r1").folder, r2: mails.find((m) => m.id === "r2").folder, changed: moved.map((m) => m.id).sort().join(", ") || "none",
+    sent_count: String(sent.length), sent_to: sent.map((m) => m.to).join("; ") || "none", reply: sent.map((m) => m.body).join(" || ") || "none"});
+}
+function draw() {
+  if (menu) { menu.remove(); menu = null; }
+  $("folders").innerHTML = folders.map((f) => `<a class="${f === folder ? "on" : ""}" data-f="${f}"><span>${f}</span><span>${f === "Inbox" ? mails.filter((m) => m.folder === f && m.un).length || "" : ""}</span></a>`).join("");
+  const bar = $("bar"), view = $("view");
+  if (open) {
+    bar.innerHTML = `<button class="ib" data-a="back" aria-label="Back to list">${I.back}</button><button class="ib" data-a="archive" aria-label="Archive">${I.arch}</button><button class="ib" data-a="move" aria-label="Move to folder">${I.move}</button><button class="ib" data-a="delete" aria-label="Delete">${I.del}</button><button class="ib" data-a="unread">${I.mail}</button><button class="ib" data-a="print">${I.print}</button><span class="sp"></span><button class="ib txt" data-a="reply">${I.reply} Reply</button>`;
+    view.innerHTML = `<div class="msg"><h2>${open.subject}</h2><div class="from"><span class="av">${open.from[0]}</span><div><b>${open.from}</b> &lt;${open.mail}&gt;<br><small>to me &middot; ${open.date}</small></div></div>${open.text.split("\n\n").map((p) => `<p>${p}</p>`).join("")}<p>Best,<br>${open.from.split(" ")[0]}</p><button class="btn" data-a="reply">Reply</button><button class="btn" data-a="forward">Forward</button></div>`;
+    return;
+  }
+  bar.innerHTML = sel.size ? `<span>${sel.size} selected</span><button class="ib" data-a="archive" aria-label="Archive">${I.arch}</button><button class="ib" data-a="move" aria-label="Move to folder">${I.move}</button><button class="ib" data-a="delete" aria-label="Delete">${I.del}</button>` : `<b>${folder}</b><span class="sp"></span><small>Newest first</small><button class="ib" aria-label="Refresh">&#8635;</button>`;
+  const q = $("q").value.toLowerCase(), list = folder === "Sent" ? sent.map((m) => ({id: "", from: "To: " + m.to, subject: m.subject, text: m.body, date: "Now"})) : mails.filter((m) => m.folder === folder && (m.from + m.subject + m.text).toLowerCase().includes(q));
+  view.innerHTML = list.map((m) => `<div class="row ${m.un ? "un" : ""}" data-id="${m.id}"><input type="checkbox" aria-label="Select message from ${m.from}" ${sel.has(m.id) ? "checked" : ""}><span class="t"><em>${m.from}</em> ${m.subject} <i>- ${m.text.slice(0, 90)}</i></span><span class="d">${m.date}</span></div>`).join("") || `<p style="padding:30px;color:#888">Nothing here.</p>`;
+}
+function move(to) {
+  const ids = open ? [open.id] : [...sel];
+  mails.forEach((m) => { if (ids.includes(m.id)) m.folder = to; });
+  open = null; sel.clear(); save(); draw();
+  const t = $("toast"); t.style.display = "block"; t.firstChild.textContent = `Moved to ${to}`; clearTimeout(t.timer); t.timer = setTimeout(() => t.style.display = "none", 4000);
+  t.querySelector("button").onclick = () => { mails.forEach((m) => { if (ids.includes(m.id)) m.folder = folder; }); t.style.display = "none"; save(); draw(); };
+}
+$("view").onclick = (e) => {
+  const a = e.target.closest("[data-a]"); if (a) return act(a);
+  const row = e.target.closest(".row"); if (!row || !row.dataset.id) return;
+  if (e.target.type === "checkbox") { e.target.checked ? sel.add(row.dataset.id) : sel.delete(row.dataset.id); return draw(); }
+  open = mails.find((m) => m.id === row.dataset.id); open.un = 0; sel.clear(); draw();
+};
+function act(b) {
+  const a = b.dataset.a;
+  if (a === "back") { open = null; draw(); }
+  if (a === "archive") move("Archive");
+  if (a === "delete") move("Trash");
+  if (a === "reply") { $("to").value = open.mail; $("subj").value = "Re: " + open.subject; $("body").value = draft; $("quote").textContent = open.text; $("dlg").showModal(); $("body").focus(); }
+  if (a === "move") {
+    if (menu) { menu.remove(); menu = null; return; }
+    menu = document.createElement("div"); menu.className = "menu"; menu.setAttribute("role", "menu"); const r = b.getBoundingClientRect(); menu.style.left = r.left + "px"; menu.style.top = r.bottom + 4 + "px";
+    menu.innerHTML = "<h4>Move to</h4>" + ["Inbox","Receipts","Travel","Projects","Archive","Spam"].map((f) => `<div role="menuitem">${f}</div>`).join("");
+    menu.onclick = (e) => { if (e.target.role === "menuitem") move(e.target.textContent); }; document.body.append(menu);
+  }
+}
+$("bar").onclick = (e) => { const b = e.target.closest("[data-a]"); if (b) act(b); };
+$("folders").onclick = (e) => { const a = e.target.closest("a"); if (a) { folder = a.dataset.f; open = null; sel.clear(); draw(); } };
+$("q").oninput = () => { open = null; draw(); };
+$("x").onclick = () => { draft = $("body").value; $("dlg").close(); };
+$("discard").onclick = () => { draft = ""; $("dlg").close(); };
+$("send").onclick = () => {
+  if (!$("body").value.trim()) return $("body").focus();
+  sent.push({to: $("to").value, subject: $("subj").value, body: $("body").value.trim()}); draft = ""; save(); $("dlg").close();
+  const t = $("toast"); t.style.display = "block"; t.firstChild.textContent = "Message sent"; setTimeout(() => t.style.display = "none", 4000);
+};
+addEventListener("keydown", (e) => { if (e.key === "Escape" && menu) { menu.remove(); menu = null; } });
+save(); draw();
+</script></body></html>

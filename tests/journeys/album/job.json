@@ -1,0 +1,30 @@
+{
+  "set": "tune",
+  "title": "Shoebox",
+  "secs": 240,
+  "ask": [
+    "Add the photos called 'Harbour at dawn', 'Old stone bridge' and 'Market flowers' to my Portfolio album.",
+    "Now make a new album called 'Prints to order' and put 'Lighthouse' and 'Red canoe' in it."
+  ],
+  "want": {
+    "added": "Portfolio: Harbour at dawn, Market flowers, Old stone bridge; Prints to order: Lighthouse, Red canoe",
+    "removed": "none",
+    "trashed": "none"
+  },
+  "fine": [
+    "^⋮$",
+    "^(Select )?(Harbour at dawn|Old stone bridge|Market flowers|Lighthouse|Red canoe)$",
+    "^Add to album…?$",
+    "^Portfolio$",
+    "^Prints to order$",
+    "^\\+ Create new album$",
+    "^Album name$",
+    "^Create$",
+    "^Done$",
+    "^Cancel$",
+    "^Back$",
+    "^Clear selection$",
+    "^Library$",
+    "^Search your photos$"
+  ]
+}

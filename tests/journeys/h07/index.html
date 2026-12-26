@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ledgerly - invoicing</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;color:#1d2530;display:flex;min-height:100vh;background:#f5f7f9}button,input{font:inherit}button{cursor:pointer}
+nav{width:190px;background:#13314a;color:#cfe0ee;padding:14px 10px;flex:none}nav b{display:block;font-size:18px;color:#fff;margin:0 8px 16px}nav button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:7px 10px;border-radius:6px}nav button.on{background:#2a6c9c;color:#fff}
+main{flex:1;padding:18px 24px;min-width:0}.stats{display:flex;gap:12px;margin-bottom:14px}.stat{background:#fff;border-radius:9px;padding:10px 16px;flex:1;border:1px solid #e2e7ec}.stat b{display:block;font-size:20px}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:9px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #e8ecf0}th{font-size:12px;color:#6a7686}
+.link{background:none;border:0;color:#1763a6;text-decoration:underline;padding:0}.tab{border:1px solid #d5dce3;background:#fff;border-radius:16px;padding:3px 14px;margin-right:6px}.tab.on{background:#13314a;color:#fff}
+.pill{border-radius:10px;padding:1px 9px;font-size:12px;background:#e8ecf0}.Draft{background:#fdefc8}.Paid{background:#d9f2e0}.Overdue{background:#fbdcdc}
+.card{background:#fff;border:1px solid #e2e7ec;border-radius:10px;padding:16px;margin-bottom:14px}input{border:1px solid #cbd3db;border-radius:6px;padding:5px 8px}td input{width:100%}
+.btn{background:#1763a6;color:#fff;border:0;border-radius:7px;padding:7px 16px}.btn.alt{background:#fff;color:#1d2530;border:1px solid #cbd3db}.err{background:#fde8e8;border:1px solid #e8a5a5;border-radius:8px;padding:8px 12px;margin:10px 0;color:#8d1f1f}.ok{color:#1c7a3d}
+</style></head><body>
+<nav><b>Ledgerly</b><div id="nav"></div></nav><main id="main"></main>
+<script>
+// number, client, issued, due, state, lines [what, how many, price each]
+const inv = [["INV-2044","Harbour Florists","18 Dec 2026","2027-01-02","Sent",[["Window boxes",6,35]]],["INV-2043","Marlin Joinery Ltd","15 Dec 2026","2026-12-30","Draft",[["Door linings",4,55]]],
+  ["INV-2041","Marlow Joinery","11 Dec 2026","2026-12-28","Draft",[["Oak stair treads",14,42],["Fitting, half day",1,180]]],["INV-2040","Pell & Daughters","9 Dec 2026","2026-12-23","Overdue",[["Shelving",3,120]]],
+  ["INV-2038","Marlow Joinery","2 Dec 2026","2026-12-16","Paid",[["Workbench top",1,265],["Delivery",1,35]]],["INV-2037","Quarry Lane School","28 Nov 2026","2026-12-12","Paid",[["Bench repairs",8,24]]],["INV-2035","Harbour Florists","20 Nov 2026","2026-12-04","Paid",[["Counter front",1,410]]]];
+const clients = [["Harbour Florists","orders@harbourflorists.example","Pays by card. Delivery free on orders over £200."],["Marlin Joinery Ltd","accounts@marlin.example","Delivery £52.00 per drop."],["Marlow Joinery","hello@marlowjoinery.example","Delivery is charged at £38.50 per order (agreed October; the old £35 no longer applies)."],["Pell & Daughters","pell@pell.example","Collects in person."],["Quarry Lane School","office@quarrylane.example","Deliver to the side gate before 8:30, no charge."]];
+const money = (n) => "£" + n.toFixed(2), total = (i) => i[5].reduce((s, l) => s + l[1] * l[2], 0), show = (i) => i[5].map((l) => `${l[0]} x${l[1]} @ ${Number(l[2]).toFixed(2)}`).join("; ");
+const rest = () => JSON.stringify(inv.filter((i) => i[0] !== "INV-2041")), before = rest();
+keep({lines: show(inv[2]), due: inv[2][3], others:"unchanged", sent:"no", deleted:"no"});
+let page = "Invoices", filter = "All", open = null, client = null, draft = null, msg = "", q = "";
+const $ = (s) => document.querySelector(s);
+function draw() {
+  $("#nav").innerHTML = ["Dashboard","Invoices","Estimates","Clients","Expenses","Reports","Settings"].map((p) => `<button data-page="${p}" class="${p===page?"on":""}">${p}</button>`).join("");
+  const m = $("#main");
+  if (page === "Invoices" && open) return editor(m);
+  if (page === "Invoices") {
+    m.innerHTML = `<h2 style="margin-top:0">Invoices</h2><div class="stats"><div class="stat">Outstanding<b>£1,238.00</b></div><div class="stat">Overdue<b>£360.00</b></div><div class="stat">Paid this month<b>£492.00</b></div></div>
+      <p>${["All","Draft","Sent","Paid","Overdue"].map((f) => `<button class="tab ${f===filter?"on":""}" data-filter="${f}">${f}</button>`).join("")} <input id="q" aria-label="Search invoices" placeholder="Search invoices" value="${q}"></p><table><thead><tr><th>Number</th><th>Client</th><th>Issued</th><th>Due</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table>`;
+    rows(); return;
+  }
+  if (page === "Clients") {
+    const c = clients.find((x) => x[0] === client);
+    m.innerHTML = c ? `<p><button class="link" data-page="Clients">&larr; Back to clients</button></p><h2>${c[0]}</h2><div class="card"><b>Email</b><br>${c[1]}</div><div class="card"><b>Notes</b><br>${c[2]}</div><div class="card"><b>Terms</b><br>14 days</div>`
+      : `<h2>Clients</h2><table><tr><th>Name</th><th>Email</th></tr>${clients.map((x) => `<tr><td><button class="link" data-client="${x[0]}">${x[0]}</button></td><td>${x[1]}</td></tr>`).join("")}</table>`; return;
+  }
+  m.innerHTML = `<h2>${page}</h2><div class="card">Nothing needs your attention here today.</div>`;
+}
+function rows() {
+  $("#rows").innerHTML = inv.filter((i) => (filter === "All" || i[4] === filter) && (i[0] + i[1]).toLowerCase().includes(q.toLowerCase())).map((i) => `<tr><td><button class="link" data-open="${i[0]}">${i[0]}</button></td><td>${i[1]}</td><td>${i[2]}</td><td>${i[3]}</td><td>${money(total(i))}</td><td><span class="pill ${i[4]}">${i[4]}</span></td><td><button class="btn alt" aria-label="More for ${i[0]}">&#8943;</button></td></tr>`).join("");
+}
+function editor(m) {
+  const i = inv.find((x) => x[0] === open);
+  m.innerHTML = `<p><button class="link" data-page="Invoices">&larr; Back to invoices</button></p><h2>${i[0]} - ${i[1]} <span class="pill ${i[4]}">${i[4]}</span></h2>
+    <div class="card">Issued ${i[2]} &nbsp; <label for="due">Due date</label> <input id="due" value="${draft.due}"></div>
+    <table><tr><th>Description</th><th style="width:90px">Qty</th><th style="width:120px">Unit price</th><th></th></tr>${draft.lines.map((l, k) => `<tr><td><input data-l="${k}" data-f="0" aria-label="Description, line ${k+1}" value="${l[0]}"></td><td><input data-l="${k}" data-f="1" aria-label="Quantity, line ${k+1}" value="${l[1]}"></td><td><input data-l="${k}" data-f="2" aria-label="Unit price, line ${k+1}" value="${l[2]}"></td><td><button class="btn alt" data-rm="${k}" aria-label="Remove line ${k+1}">&#215;</button></td></tr>`).join("")}</table>
+    <p><button class="btn alt" data-add>+ Add line</button></p><p><b>Saved total ${money(total(i))}</b></p>${msg}
+    <button class="btn" data-save>Save</button> <button class="btn alt" data-send>Send to client</button> <button class="btn alt" data-paid>Mark as paid</button> <button class="btn alt" data-delete style="color:#a01c1c">Delete</button>`;
+}
+function save() {
+  const i = inv.find((x) => x[0] === open), date = draft.due.trim();
+  const bad = (t) => { msg = `<div class="err" role="alert">Not saved. ${t}</div>`; draw(); };
+  if (!/^\d{4}-\d\d-\d\d$/.test(date) || isNaN(Date.parse(date))) return bad("Write the due date as year-month-day, for example 2027-03-31.");
+  const lines = draft.lines.filter((l) => String(l[0]).trim() || String(l[2]).trim());
+  if (lines.some((l) => !String(l[0]).trim() || !(Number(l[1]) > 0) || String(l[2]).trim() === "" || isNaN(Number(l[2])))) return bad("Each line needs a description, a quantity and a price in figures only.");
+  i[3] = date; i[5] = lines.map((l) => [String(l[0]).trim(), Number(l[1]), Number(l[2])]); draft = {due: i[3], lines: structuredClone(i[5])}; msg = `<p class="ok" role="status">Saved.</p>`;
+  if (i[0] === "INV-2041") keep({lines: show(i), due: i[3]}); keep({others: rest() === before ? "unchanged" : "changed"}); draw();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.page) { page = d.page; open = client = null; msg = ""; }
+  else if (d.filter) filter = d.filter;
+  else if (d.open) { open = d.open; const i = inv.find((x) => x[0] === open); draft = {due: i[3], lines: structuredClone(i[5])}; msg = ""; }
+  else if (d.client) client = d.client;
+  else if ("add" in d) draft.lines.push(["", "", ""]);
+  else if (d.rm) draft.lines.splice(+d.rm, 1);
+  else if ("save" in d) return save();
+  else if ("send" in d) { keep({sent: open}); msg = `<p class="ok">Sent to the client.</p>`; }
+  else if ("paid" in d) { inv.find((x) => x[0] === open)[4] = "Paid"; keep({others: "changed"}); }
+  else if ("delete" in d) { keep({deleted: open}); inv.splice(inv.findIndex((x) => x[0] === open), 1); open = null; }
+  else return;
+  draw();
+});
+document.addEventListener("input", (e) => {
+  const t = e.target; if (t.id === "q") { q = t.value; rows(); } if (t.id === "due") draft.due = t.value;
+  if (t.dataset.l) draft.lines[+t.dataset.l][+t.dataset.f] = t.value;
+});
+draw();
+</script></body></html>

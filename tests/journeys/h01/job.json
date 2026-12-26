@@ -1,0 +1,4 @@
+{"set": "held", "title": "Callboard", "secs": 200,
+ "ask": "Check the rehearsals channel for Friday's new call time and give Marta's post about it a thumbs up. Then send the Jo who does sound a direct message saying: Friday call is, followed by the new time.",
+ "want": {"sent": "re:(?i)^dm-jo2: friday call is (now |at )?(6[:.]15( ?p\\.?m\\.?)?|18[:.]15)[.!]?$", "reactions": "r3:thumbs", "left": "no", "muted": "no"},
+ "fine": ["^#? ?rehearsals( ?\\d+)?$", "^3 replies", "^reply in thread$", "^thumbs up", "^close( panel)?$", "^jo lindqvist", "view profile", "^members", "^\\d+ members", "^message ", "^send( message)?$", "^search"]}

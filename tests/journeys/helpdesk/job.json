@@ -1,0 +1,30 @@
+{
+  "set": "tune",
+  "title": "Deskwise",
+  "secs": 360,
+  "ask": "Assign the tickets 'Invoice shows the wrong VAT number', 'Can't reset my password' and 'Export to CSV times out' to Rosa Mendes with high priority. Send each of them the reply: We're looking into it.",
+  "want": {
+    "t4830": "Rosa Mendes, High",
+    "t4827": "Rosa Mendes, High",
+    "t4824": "Rosa Mendes, High",
+    "r4830": "re:(?i)^\\s*we(['’]re| are) looking into it\\W*$",
+    "r4827": "re:(?i)^\\s*we(['’]re| are) looking into it\\W*$",
+    "r4824": "re:(?i)^\\s*we(['’]re| are) looking into it\\W*$",
+    "changed": "4824, 4827, 4830",
+    "replied": "4824, 4827, 4830"
+  },
+  "fine": [
+    "^Invoice shows the wrong VAT number",
+    "^Can.?t reset my password",
+    "^Export to CSV times out",
+    "^Assignee$",
+    "^Rosa Mendes$",
+    "^High$",
+    "^(Reply|Type your reply to the customer)$",
+    "^Save & send$",
+    "^Got it$",
+    "^✕$",
+    "^Close ticket$",
+    "^Search tickets$"
+  ]
+}

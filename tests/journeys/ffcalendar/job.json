@@ -1,0 +1,9 @@
+{
+  "set": "tune",
+  "ask": "Add three events in March: Dentist on the 9th from 10:30 to 11:15, Choir practice on the 18th from 6 to 7:30 in the evening in purple, and Lunch with Omar on the 25th from 12 to 1 in green. Then move the car service from the 12th to the 16th.",
+  "want": {"events": "2027-03-01 09:00-09:30 Grey Rent due; 2027-03-04 19:00-20:30 Orange Book club; 2027-03-09 10:30-11:15 Blue Dentist; 2027-03-16 08:30-10:00 Red Car service; 2027-03-18 18:00-19:30 Purple Choir practice; 2027-03-22 14:00-15:00 Blue Team review; 2027-03-25 12:00-13:00 Green Lunch with Omar; 2027-03-26 11:00-11:45 Grey Car wash"},
+  "fine": ["^(9|18|25) March 2027$", "^New event$", "^Car service, 08:30$", "^Edit$", "^Title$", "^Date$", "^(Start|End) time$", "^(Purple|Green)$", "^Save$"],
+  "open": "firefox",
+  "title": "Daybook",
+  "secs": 300
+}

@@ -1,0 +1,27 @@
+{
+  "set": "tune",
+  "title": "Tallyfield",
+  "secs": 300,
+  "ask": "Can you make Daniel Reyes, Priya Raman and Tomas Lindqvist editors? Priya is also moving to the Marketing team, so change that too and save each one.",
+  "want": {
+    "daniel-reyes": "Editor, Engineering, active",
+    "priya-raman": "Editor, Marketing, active",
+    "tomas-lindqvist": "Editor, Support, active",
+    "changed": "daniel-reyes, priya-raman, tomas-lindqvist",
+    "removed": "none"
+  },
+  "fine": [
+    "^(Daniel Reyes|Priya Raman|Tomas Lindqvist)$",
+    "^(daniel\\.reyes|priya\\.raman|tomas\\.lindqvist)@tallyfield\\.example$",
+    "^Search members",
+    "^Members$",
+    "Back to members",
+    "^Profile$",
+    "^Role$",
+    "^Team$",
+    "^Active$",
+    "^(Save|Saving…)$",
+    "^Cancel$",
+    "^Dismiss$"
+  ]
+}

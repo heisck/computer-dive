@@ -1,0 +1,24 @@
+{
+  "set": "tune",
+  "ask": "The other tab has a list of corrections for this wiki. Please put all three into the articles they belong to and save them.",
+  "tabs": [
+    "corrections.html"
+  ],
+  "want": {
+    "changed": "borrowing, opening",
+    "opening": "The building opens at 09:00 every day except Sunday. The reading room is open until 18:00 from Monday to Wednesday, until 20:00 on Thursdays and until 17:00 on Fridays. The café closes at 16:00. To ask about a visit, ring the front desk on extension 214.",
+    "borrowing": "Anyone with a member's card may borrow. Members may borrow up to six books at a time, each for three weeks. Up to four films may be borrowed for one week."
+  },
+  "fine": [
+    "^Opening hours$",
+    "^Library$",
+    "^Borrowing books$",
+    "^Edit$",
+    "^Article text$",
+    "^Edit summary$",
+    "^Save$"
+  ],
+  "open": "firefox",
+  "title": "wiki",
+  "secs": 300
+}

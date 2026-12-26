@@ -1,0 +1,4 @@
+{"set": "held", "title": "Rootstock", "open": "phone", "secs": 260,
+ "ask": "Skip next week's veg box, swap the beetroot for leeks in the box after that, and change my delivery note to: Leave it by the side gate.",
+ "want": {"skipped": "w1", "swaps": "w2:Beetroot>Leeks", "note": "re:(?i)^leave it by the side gate\\.?$", "paused": "no", "extras": "none"},
+ "fine": ["^(deliveries|boxes)$", "^next week", "12 january", "5 january", "^skip( this)?( week| box)?$", "^yes, skip", "^(‹ )?back", "^swap beetroot$", "^leeks", "^(confirm )?swap( it)?$", "^confirm", "^account$", "^delivery note$", "^save( note)?$", "^close$", "^ok$"]}

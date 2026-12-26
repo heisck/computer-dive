@@ -1,0 +1,9 @@
+{
+  "set": "tune",
+  "ask": "From Juniper Kitchen, put a large lentil soup with extra bread, two falafel wraps with no onion and a mango lassi without ice in my basket. Then show me the basket, but don't pay.",
+  "want": {"basket": "1x Lentil soup [extra bread, large]; 1x Mango lassi [no ice]; 2x Falafel wrap [no onion]", "paid": "no", "screen": "basket"},
+  "fine": ["^Juniper Kitchen$", "^(Soups|Wraps|Drinks)$", "^Lentil soup$", "^Falafel wrap$", "^Mango lassi$", "^Large \\+", "^Extra bread \\+", "^No onion$", "^No ice$", "^Increase quantity$", "^Add to basket", "^View basket", "^Basket( \\(\\d+\\))?$"],
+  "open": "phone",
+  "title": "Forkful",
+  "secs": 200
+}

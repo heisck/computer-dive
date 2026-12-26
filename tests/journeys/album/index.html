@@ -1,0 +1,92 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shoebox - Library</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,sans-serif;color:#e8eaed;background:#17181b}
+button{font:inherit;color:inherit}button>*,a>*{pointer-events:none}
+header{position:sticky;top:0;z-index:5;height:58px;display:flex;align-items:center;gap:14px;padding:0 20px;background:#202125;border-bottom:1px solid #33353a}
+header b{width:196px;font-size:18px}header input{width:380px;padding:8px 14px;border-radius:20px;border:0;background:#303236;color:#fff}.sp{flex:1}
+.hb{background:none;border:1px solid #4a4d53;border-radius:18px;padding:6px 14px;cursor:pointer}
+.wrap{display:flex;align-items:flex-start}nav{width:216px;flex:none;position:sticky;top:58px;height:calc(100vh - 58px);padding:12px;overflow:auto}
+nav a{display:block;padding:7px 14px;border-radius:18px;cursor:pointer}nav a.on{background:#2f4a7d}nav h4{margin:16px 14px 4px;font-size:11px;color:#9aa0a6;text-transform:uppercase}
+main{flex:1;min-width:0;padding:16px 22px 60px}h1{font-size:20px;margin:0 0 2px}.sub{color:#9aa0a6;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.tile{position:relative;margin:0;cursor:pointer}.pic{height:150px;border-radius:10px;position:relative;overflow:hidden}.pic::before{content:"";position:absolute;width:60px;height:60px;border-radius:50%;background:#fff5;top:22px;left:var(--x)}.pic::after{content:"";position:absolute;left:-10%;right:-10%;bottom:-40px;height:90px;border-radius:50% 50% 0 0;background:#0004}
+.dur{position:absolute;right:8px;bottom:8px;background:#000a;border-radius:4px;padding:0 6px;font-size:11px;pointer-events:none}
+figcaption{padding:5px 2px;font-size:13px}.more,.sel{display:none;position:absolute;top:8px;border:0;border-radius:50%;width:32px;height:32px;cursor:pointer;background:#000b;color:#fff}.more{right:8px}.sel{left:8px;background:#0008;border:2px solid #fff;width:26px;height:26px}
+.tile:hover .more,.tile:hover .sel,.tile.open .more,.tile.picked .sel,.picking .sel{display:block}.picked .sel{background:#4c8bf5}.picked .pic{outline:3px solid #4c8bf5}
+.menu{position:absolute;right:6px;top:42px;width:190px;background:#2b2d31;border:1px solid #45474d;border-radius:10px;padding:6px 0;z-index:4;box-shadow:0 12px 30px #0008}.menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 16px;cursor:pointer}.menu button:hover{background:#3a3d43}
+#selbar{display:none;position:fixed;left:0;right:0;top:0;height:58px;background:#2f4a7d;z-index:6;align-items:center;gap:14px;padding:0 22px}
+dialog{border:0;border-radius:14px;background:#2b2d31;color:#e8eaed;width:380px;padding:20px;box-shadow:0 24px 60px #000a}dialog::backdrop{background:#0009}
+dialog h3{margin:0 0 10px}#checks{max-height:230px;overflow:auto}#checks label{display:flex;gap:12px;padding:7px 2px;cursor:pointer}
+dialog input[type=text]{width:100%;padding:8px 10px;border-radius:7px;border:1px solid #5a5d63;background:#1d1e21;color:#fff;margin-bottom:8px}
+.acts{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}.go{background:#4c8bf5;border:0;border-radius:18px;padding:7px 20px;cursor:pointer}.link{background:none;border:0;color:#8ab4f8;cursor:pointer;padding:8px 0}
+#viewer{position:fixed;inset:0;background:#000e;z-index:7;display:flex;flex-direction:column;padding:16px 30px;gap:12px}#viewer[hidden]{display:none}#viewer .pic{flex:1;height:auto}.vb{display:flex;gap:10px;align-items:center}
+#toast{position:fixed;left:240px;bottom:20px;background:#e8eaed;color:#202125;padding:10px 16px;border-radius:8px;z-index:8}#toast:empty{display:none}
+</style></head><body>
+<header><b>&#9635; Shoebox</b><input id="q" placeholder="Search your photos" aria-label="Search your photos"><span class="sp"></span><button class="hb">Upload</button><button class="hb">&#9881;</button></header>
+<div id="selbar"><button class="hb" data-a="unpick" aria-label="Clear selection">&#10005;</button><b id="count"></b><span class="sp"></span><button class="hb" data-a="addsel">Add to album</button><button class="hb" data-a="trashsel">Move to trash</button></div>
+<div class="wrap"><nav id="nav"></nav><main id="main"></main></div>
+<dialog id="dlg" aria-label="Add to album"><h3>Add to album</h3><div id="checks"></div>
+<button class="link" data-a="new" id="newlink">+ Create new album</button><div id="newbox" hidden><input type="text" id="name" aria-label="Album name" placeholder="Album name"><button class="hb" data-a="create">Create</button></div>
+<div class="acts"><button class="hb" data-a="cancel">Cancel</button><button class="go" data-a="done">Done</button></div></dialog>
+<div id="viewer" hidden></div><div id="toast" role="status"></div>
+<script>
+const $ = (i) => document.getElementById(i);
+const names = ["Kitchen window","Birthday cake","Harbour at dawn","Muddy boots","Dog on the sofa","First snow","Garden gate","Paper lanterns","Old stone bridge","Bike by the wall","Sandcastle","Night train","Market flowers","Foggy field","Blue front door","Campfire","Lighthouse","Apple harvest","School play","Rainy street","Red canoe","Mountain hut","Sleeping cat","Fireworks"];
+const videos = {"Birthday cake":"0:42","Campfire":"1:15","School play":"3:08","Fireworks":"0:27"};
+const start = {"Family":["Birthday cake","School play","Sandcastle"],"Garden":["Garden gate","Apple harvest"],"Portfolio":["First snow","Night train"],"Summer trip":["Campfire","Mountain hut"]};
+const albums = JSON.parse(JSON.stringify(start)), trash = new Set(), picked = new Set();
+let view = "lib", album = "", menu = "", targets = [], checks = new Set();
+function save() {
+  const added = Object.entries(albums).map(([a, l]) => [a, l.filter((p) => !(start[a] || []).includes(p)).sort()]).filter(([a, l]) => l.length || !start[a]).map(([a, l]) => `${a}: ${l.join(", ") || "(empty)"}`).sort().join("; ") || "none";
+  const removed = Object.entries(start).flatMap(([a, l]) => l.filter((p) => !albums[a].includes(p)).map((p) => `${a}: ${p}`)).join("; ") || "none";
+  keep({added, removed, trashed: [...trash].sort().join(", ") || "none"});
+}
+const pic = (n) => `<div class="pic" role="img" aria-label="${n}" style="--x:${(names.indexOf(n) * 37) % 110 + 10}px;background:linear-gradient(${names.indexOf(n) * 53}deg,hsl(${names.indexOf(n) * 61 % 360} 45% 55%),hsl(${(names.indexOf(n) * 61 + 90) % 360} 40% 28%))">${videos[n] ? `<span class="dur">&#9654; ${videos[n]}</span>` : ""}</div>`;
+function draw() {
+  $("nav").innerHTML = `<a data-v="lib" class="${view === "lib" ? "on" : ""}">Library</a><a data-v="fav">Favourites</a><a data-v="vid" class="${view === "vid" ? "on" : ""}">Videos</a><h4>Albums</h4>${Object.keys(albums).map((a) => `<a data-album="${a}" class="${view === "album" && album === a ? "on" : ""}">${a.replace(/</g, "&lt;")}</a>`).join("")}<h4>Other</h4><a data-v="bin">Trash</a><p style="margin:14px;color:#9aa0a6;font-size:12px">6.4 GB of 15 GB used</p>`;
+  const q = $("q").value.toLowerCase();
+  const list = names.filter((n) => (view === "bin" ? trash.has(n) : !trash.has(n)) && (view !== "album" || albums[album].includes(n)) && (view !== "vid" || videos[n]) && view !== "fav" && n.toLowerCase().includes(q));
+  const title = {lib: "Library", fav: "Favourites", vid: "Videos", bin: "Trash", album}[view];
+  $("main").innerHTML = `<h1>${title.replace(/</g, "&lt;")}</h1><p class="sub">${list.length} items</p><div class="grid ${picked.size ? "picking" : ""}">${list.map((n) => `<figure class="tile ${picked.has(n) ? "picked" : ""} ${menu === n ? "open" : ""}" data-n="${n}">${pic(n)}<button class="sel" aria-label="Select ${n}">${picked.has(n) ? "&#10003;" : ""}</button><button class="more">&#8942;</button>${menu === n ? `<div class="menu" role="menu">${["Open","Add to album…","Add to favourites","Download","Move to trash"].map((m) => `<button role="menuitem">${m}</button>`).join("")}</div>` : ""}<figcaption>${n}</figcaption></figure>`).join("") || "<p>Nothing here yet.</p>"}</div>`;
+  $("selbar").style.display = picked.size ? "flex" : "none"; $("count").textContent = picked.size + " selected";
+}
+function drawChecks() { $("checks").innerHTML = Object.keys(albums).map((a) => `<label><input type="checkbox" value="${a.replace(/"/g, "&quot;")}" ${checks.has(a) ? "checked" : ""}><span>${a.replace(/</g, "&lt;")}</span></label>`).join(""); }
+function ask(list) {
+  targets = list; checks = new Set(Object.keys(albums).filter((a) => list.every((n) => albums[a].includes(n))));
+  drawChecks(); $("newbox").hidden = true; $("newlink").hidden = false; $("name").value = ""; $("dlg").showModal();
+}
+function show(n) { $("viewer").hidden = false; $("viewer").innerHTML = `<div class="vb"><button class="hb" data-a="close" aria-label="Back">&#8592;</button><b>${n}</b><span class="sp"></span><button class="hb" data-a="addone" data-n="${n}">Add to album</button><button class="hb" data-a="trashone" data-n="${n}">Move to trash</button></div>${pic(n)}`; }
+function bin(list) { list.forEach((n) => trash.add(n)); picked.clear(); save(); draw(); }
+$("checks").onchange = (e) => e.target.checked ? checks.add(e.target.value) : checks.delete(e.target.value);
+$("q").oninput = draw;
+document.addEventListener("click", (e) => {
+  const t = e.target, tile = t.closest(".tile"), a = t.dataset.a, had = menu;
+  if (t.dataset.v) { view = t.dataset.v; menu = ""; picked.clear(); draw(); scrollTo(0, 0); }
+  else if (t.dataset.album) { view = "album"; album = t.dataset.album; menu = ""; picked.clear(); draw(); scrollTo(0, 0); }
+  else if (tile) {
+    const n = tile.dataset.n;
+    if (t.classList.contains("more")) { menu = had === n ? "" : n; draw(); }
+    else if (t.classList.contains("sel")) { menu = ""; picked.has(n) ? picked.delete(n) : picked.add(n); draw(); }
+    else if (t.role === "menuitem") { menu = ""; draw(); if (t.textContent.startsWith("Add to album")) ask([n]); else if (t.textContent === "Open") show(n); else if (t.textContent === "Move to trash") bin([n]); }
+    else if (picked.size) { picked.has(n) ? picked.delete(n) : picked.add(n); draw(); }
+    else show(n);
+  } else if (had && !t.closest(".menu")) { menu = ""; draw(); }
+  if (a === "unpick") { picked.clear(); draw(); }
+  if (a === "addsel") ask([...picked]);
+  if (a === "trashsel") bin([...picked]);
+  if (a === "addone") ask([t.dataset.n]);
+  if (a === "trashone") { bin([t.dataset.n]); $("viewer").hidden = true; }
+  if (a === "close") $("viewer").hidden = true;
+  if (a === "new") { $("newbox").hidden = false; $("newlink").hidden = true; $("name").focus(); }
+  if (a === "create") { const n = $("name").value.trim(); if (!n) return $("name").focus(); albums[n] = albums[n] || []; checks.add(n); drawChecks(); $("newbox").hidden = true; $("newlink").hidden = false; $("name").value = ""; $("checks").scrollTop = 999; save(); draw(); }
+  if (a === "cancel") $("dlg").close();
+  if (a === "done") {
+    for (const al of Object.keys(albums)) { const all = targets.every((n) => albums[al].includes(n)); if (checks.has(al)) targets.forEach((n) => albums[al].includes(n) || albums[al].push(n)); else if (all) albums[al] = albums[al].filter((n) => !targets.includes(n)); }
+    $("dlg").close(); save(); picked.clear(); draw();
+    $("toast").textContent = "Albums updated"; setTimeout(() => $("toast").textContent = "", 3000);
+  }
+});
+addEventListener("keydown", (e) => { if (e.key !== "Escape") return; $("viewer").hidden = true; if (menu) { menu = ""; draw(); } });
+save(); draw();
+</script></body></html>

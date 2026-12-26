@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Shortlist - Tarnside Cabins</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div><div class="detail"><h1>Your shortlist</h1><div id="d"></div><p><a href="list.html">Browse all cabins</a></p></div>
+<script src="common.js"></script>
+<script>
+function draw() {
+  const d = document.getElementById("d"), notes = keep().notes || {}; d.innerHTML = saved().length ? "" : "<p>Nothing saved yet.</p>";
+  for (const [id, name, price, , shore, heat, , hue] of CABINS.filter((c) => saved().includes(c[0]))) {
+    d.insertAdjacentHTML("beforeend", `<div class="box" style="width:100%;margin-bottom:18px">${picture(hue, "pic")}<h3 style="margin:0"><a href="cabin.html?id=${id}">${name}</a></h3><p>${shore} - ${heat} - £${price} a night</p>
+      <label for="n-${id}">Note for ${name}</label><br><textarea id="n-${id}" rows="2" style="width:100%">${notes[id] || ""}</textarea><br><button class="btn" data-note="${id}">Save note</button> <button class="btn alt" data-drop="${id}">Remove from shortlist</button> <span id="ok-${id}"></span></div>`);
+  }
+}
+document.addEventListener("click", (e) => {
+  const d = e.target.dataset;
+  if (d.note) { const notes = keep().notes || {}; notes[d.note] = document.getElementById("n-" + d.note).value.trim(); keep({notes, note: Object.entries(notes).filter((x) => x[1]).map((x) => x.join(": ")).join(" | ") || "none"}); document.getElementById("ok-" + d.note).textContent = "Saved"; }
+  if (d.drop) { save(d.drop, false); draw(); }
+});
+draw();
+</script></body></html>

@@ -1,0 +1,11 @@
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 system-ui,sans-serif;color:#2a2620;background:#fbf9f3}button,textarea{font:inherit}button{cursor:pointer}a{color:#8a5a00}
+.top{display:flex;gap:20px;align-items:center;padding:10px 24px;background:#2f2818;color:#f5e7bd}.top b{font-size:18px;margin-right:auto}.top a{color:#f5e7bd;text-decoration:none}
+.layout{display:flex;gap:22px;padding:18px 24px;max-width:1180px;margin:auto;align-items:flex-start}main{flex:1;min-width:0}aside{width:270px;flex:none}
+.card{background:#fff;border:1px solid #ebe4d0;border-radius:11px;padding:14px 18px;margin-bottom:14px}.card h3{margin:0 0 6px}
+.les{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid #f1ecdd;text-decoration:none}.les *{pointer-events:none}
+.video{height:250px;border-radius:11px;background:radial-gradient(circle at 30% 40%,#e5b84a,#6b4d14 70%);display:flex;align-items:flex-end;padding:12px;gap:12px;color:#fff}
+.video button{border:0;border-radius:20px;padding:6px 16px;background:#fff}.bar{flex:1;height:5px;background:#fff6;margin-bottom:12px}
+.tabs button{border:0;background:none;padding:8px 14px;border-bottom:3px solid transparent}.tabs button.on{border-color:#c78d0e;font-weight:600}
+.ch{display:block;width:100%;text-align:left;border:0;border-radius:7px;background:none;padding:6px 8px}.ch.on{background:#fcefc7}
+.btn{background:#c78d0e;color:#231a02;border:0;border-radius:8px;padding:8px 18px;text-decoration:none;display:inline-block}.btn.alt{background:#fff;border:1px solid #cfc4a2}
+.q label{display:block;padding:5px 0}footer{padding:24px;color:#998;font-size:13px}

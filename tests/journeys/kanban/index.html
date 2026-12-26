@@ -1,0 +1,69 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Planboard - Spring launch</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,sans-serif;color:#172b4d;height:100vh;display:flex;flex-direction:column;background:#0b5a7a;overflow:hidden}
+button{font:inherit}button>*{pointer-events:none}
+header{display:flex;gap:16px;align-items:center;padding:9px 16px;background:#06384d;color:#fff}header b{font-size:17px}header input{padding:6px 10px;border:0;border-radius:6px;width:260px}.sp{flex:1}
+header button{background:#ffffff22;border:0;color:#fff;border-radius:6px;padding:6px 11px;cursor:pointer}
+.wrap{flex:1;display:flex;min-height:0}aside{width:210px;flex:none;background:#08455f;color:#dbeef5;padding:14px}aside h4{margin:12px 0 6px;font-size:11px;text-transform:uppercase;opacity:.7}aside div{padding:5px 8px;border-radius:6px}aside .on{background:#ffffff2b;font-weight:600}
+main{flex:1;display:flex;flex-direction:column;min-width:0}.title{display:flex;gap:10px;align-items:center;padding:10px 16px;color:#fff}.title h1{font-size:18px;margin:0 10px 0 0}
+.cols{flex:1;display:flex;gap:12px;padding:0 16px 14px;min-height:0;align-items:flex-start}
+.col{flex:1;min-width:0;max-width:310px;max-height:100%;display:flex;flex-direction:column;background:#eef1f5;border-radius:10px;padding:8px}
+.col h3{margin:2px 6px 8px;font-size:14px}.col h3 small{color:#6b778c;margin-left:6px}.list{overflow:auto;min-height:0}
+.card{background:#fff;border-radius:8px;padding:8px 10px;margin-bottom:8px;box-shadow:0 1px 2px #0003}
+.top{display:flex;justify-content:space-between;gap:6px}.more{border:0;background:none;cursor:pointer;border-radius:5px;padding:0 6px}.more:hover{background:#eef1f5}
+.meta{display:flex;justify-content:space-between;margin-top:6px;font-size:12px;color:#5e6c84}.chip{border-radius:4px;padding:1px 8px;color:#fff;font-weight:600}
+.add{border:0;background:none;text-align:left;padding:7px 8px;cursor:pointer;color:#44546f;border-radius:6px}.add:hover{background:#dfe3ea}
+.menu{position:fixed;background:#fff;border-radius:8px;box-shadow:0 8px 28px #0005;padding:6px 0;width:200px;z-index:6}.menu button{display:block;width:100%;border:0;background:none;text-align:left;padding:7px 14px;cursor:pointer}.menu button:hover{background:#eef1f5}
+dialog{border:0;border-radius:12px;width:430px;padding:20px;box-shadow:0 20px 60px #0007;overflow:visible}dialog::backdrop{background:#0006}
+dialog label{display:block;margin:12px 0 4px;font-weight:600;font-size:12px}dialog input,.dd{width:100%;padding:8px 10px;border:2px solid #dfe1e6;border-radius:6px;background:#fff;text-align:left;font:inherit}
+[role=listbox]{position:absolute;left:20px;right:20px;background:#fff;border:1px solid #ccd;border-radius:8px;box-shadow:0 8px 20px #0003;z-index:3}[role=listbox] div{padding:8px 12px;cursor:pointer}[role=listbox] div:hover{background:#e9f2ff}
+.acts{display:flex;gap:8px;margin-top:18px}.acts button{padding:8px 16px;border:0;border-radius:6px;cursor:pointer;background:#e4e7ed}.acts .go{background:#0c66e4;color:#fff}
+.x{position:absolute;right:12px;top:10px;border:0;background:none;cursor:pointer;font-size:16px}
+</style></head><body>
+<header><b>&#9638; Planboard</b><button>Workspaces &#9662;</button><button>Recent &#9662;</button><button>Templates &#9662;</button><span class="sp"></span><input id="q" placeholder="Search cards" aria-label="Search cards"><button aria-label="Notifications">&#9873;</button><button>&#63;</button></header>
+<div class="wrap"><aside><h4>Boards</h4><div class="on">Spring launch</div><div>Website refresh</div><div>Hiring</div><div>Office move</div><h4>Views</h4><div>Board</div><div>Calendar</div><div>Timeline</div><h4>Members (6)</h4><div>Rhea, Tom, Ana, Kofi, Lena, Sam</div></aside>
+<main><div class="title"><h1>Spring launch</h1><header style="background:none;padding:0"><button aria-label="Star board">&#9734;</button><button>Filter</button><button>Share</button><button>Automation</button></header></div><div class="cols" id="cols"></div></main></div>
+<dialog id="dlg" aria-labelledby="h"><button class="x" aria-label="Close" id="x">&#10005;</button><h3 id="h" style="margin:0"></h3>
+<label for="title">Title</label><input id="title" autocomplete="off">
+<label for="label">Label</label><button class="dd" id="label" aria-haspopup="listbox">Choose a label &#9662;</button><div role="listbox" id="opts" hidden></div>
+<label for="due">Due date</label><input type="date" id="due">
+<div class="acts"><button class="go" id="create">Create card</button><button id="cancel">Cancel</button></div></dialog>
+<script>
+const COLS = ["Backlog","To do","In progress","Done"], LABELS = {Marketing:"#c9372c", Engineering:"#0c66e4", Design:"#8f4cc4", Operations:"#1f845a"}, $ = (i) => document.getElementById(i);
+const cards = [["Collect customer quotes","Backlog","Marketing","2027-02-03"],["Price page wording","Backlog","Design","2027-02-10"],["Translate help articles","Backlog","Operations",""],["Archive old campaign files","Backlog","Operations",""],
+["Order stickers","To do","Operations","2027-01-20"],["Brief the photographer","To do","Marketing","2027-01-11"],["Dark mode icons","To do","Design","2027-01-27"],["Fix footer links","In progress","Engineering","2027-01-05"],["Landing page layout","In progress","Design","2027-01-13"],["Set up analytics events","In progress","Engineering","2027-01-09"],
+["Choose launch date","Done","Operations","2026-12-04"],["Draft announcement email","Done","Marketing","2026-12-12"]].map(([title, col, label, due]) => ({title, col, label, due, was: col}));
+let col = "", label = "", menu = null;
+function save() {
+  const fresh = cards.filter((c) => !c.was).map((c) => `${c.title} | ${c.col} | ${c.label} | ${c.due}`).sort().join("; ") || "none";
+  const moved = cards.filter((c) => c.was && c.col !== c.was).map((c) => `${c.title} > ${c.col}`).sort().join("; ") || "none";
+  keep({fresh, moved, removed: cards.filter((c) => c.col === "gone").map((c) => c.title).join("; ") || "none"});
+}
+const day = (d) => d ? new Date(d + "T12:00").toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}) : "No date";
+function draw() {
+  const q = $("q").value.toLowerCase(), tops = [...document.querySelectorAll(".list")].map((l) => l.scrollTop);
+  $("cols").innerHTML = COLS.map((name) => { const here = cards.filter((c) => c.col === name && c.title.toLowerCase().includes(q));
+    return `<section class="col" aria-label="${name}"><h3>${name}<small>${here.length}</small></h3><div class="list">${here.map((c) => `<div class="card"><div class="top"><span>${c.title.replace(/</g, "&lt;")}</span><button class="more" data-i="${cards.indexOf(c)}">&#8230;</button></div><div class="meta"><span class="chip" style="background:${LABELS[c.label] || "#888"}">${c.label || "No label"}</span><span>&#128339; ${day(c.due)}</span></div></div>`).join("")}</div><button class="add" data-col="${name}">+ Add card</button></section>`; }).join("");
+  document.querySelectorAll(".list").forEach((l, i) => l.scrollTop = tops[i] || 0);
+}
+function shut() { if (menu) menu.remove(); menu = null; }
+$("cols").onclick = (e) => {
+  const add = e.target.closest(".add"), more = e.target.closest(".more"); shut();
+  if (add) { col = add.dataset.col; label = ""; $("h").textContent = "New card in " + col; $("title").value = ""; $("due").value = ""; $("label").innerHTML = "Choose a label &#9662;"; $("opts").hidden = true; $("dlg").showModal(); $("title").focus(); }
+  if (more) {
+    const c = cards[more.dataset.i], r = more.getBoundingClientRect(); menu = document.createElement("div"); menu.className = "menu"; menu.setAttribute("role", "menu");
+    menu.innerHTML = ["Open card", "Edit labels", ...COLS.filter((n) => n !== c.col).map((n) => "Move to " + n), "Duplicate", "Delete"].map((t) => `<button role="menuitem">${t}</button>`).join("");
+    document.body.append(menu); menu.style.left = Math.min(r.left, innerWidth - 210) + "px"; menu.style.top = Math.min(r.bottom + 2, innerHeight - menu.offsetHeight - 6) + "px";
+    menu.onclick = (ev) => { const t = ev.target.textContent; if (t.startsWith("Move to ")) c.col = t.slice(8); else if (t === "Delete") c.col = "gone"; else if (t === "Duplicate") cards.push({...c, was: ""}); shut(); save(); draw(); };
+  }
+};
+document.addEventListener("click", (e) => { if (menu && !menu.contains(e.target) && !e.target.closest(".more")) shut(); if (!e.target.closest("#label")) $("opts").hidden = true; });
+$("label").onclick = () => { const o = $("opts"); o.hidden = !o.hidden; o.style.top = $("label").offsetTop + $("label").offsetHeight + 2 + "px"; o.innerHTML = Object.keys(LABELS).map((n) => `<div role="option" aria-selected="${n === label}">${n}</div>`).join(""); };
+$("opts").onclick = (e) => { if (e.target.role === "option") { label = e.target.textContent; $("label").innerHTML = label + " &#9662;"; } };
+$("create").onclick = () => { const title = $("title").value.trim(); if (!title) return $("title").focus(); cards.push({title, col, label, due: $("due").value, was: ""}); save(); draw(); $("dlg").close(); const l = document.querySelector(`[aria-label="${col}"] .list`); l.scrollTop = l.scrollHeight; };
+$("cancel").onclick = $("x").onclick = () => $("dlg").close();
+$("q").oninput = draw;
+addEventListener("keydown", (e) => { if (e.key === "Escape") shut(); });
+save(); draw();
+</script></body></html>

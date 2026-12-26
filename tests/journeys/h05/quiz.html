@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Quiz - Hive School</title><script src="/journey.js"></script><link rel="stylesheet" href="site.css"></head><body>
+<div id="head"></div>
+<div class="layout"><main><p><a href="index.html">&larr; Back to course</a></p><h2 id="t"></h2><p>Three questions. Your first score is the one on your record.</p><div id="qs"></div><button class="btn" id="go">Submit answers</button> <b id="res"></b></main>
+<aside><div class="card"><h3>Before you submit</h3>You may look back at any lesson; your ticks are kept.</div></aside></div>
+<script src="common.js"></script>
+<script>
+const m = +(new URLSearchParams(location.search).get("m") || 1);
+// question, choices, index of the right one
+const Q = {1: [["Who lays the eggs?",["The queen","The drones"],0],["Where is the honey usually stored?",["Above the brood","Below the floor"],0],["How many queens does a colony normally have?",["One","Ten"],0]],
+  2: [["In swarm season, how often should you inspect?",["Every 14 days","Every 7 days","Once a month"],1],["Where do swarm cells usually hang?",["In the centre of a frame","Along the bottom edge of the comb","Near the entrance"],1],["In an artificial swarm, where does the old queen go?",["It stays with the brood, a few metres away","In a new box on the original site","With the nurse bees, into the shed"],1]],
+  3: [["When do you feed syrup?",["Before cold nights","In midwinter"],0],["How do you check stores in winter?",["Lift one side to feel the weight","Take every frame out"],0],["What keeps mice out?",["A mouse guard","An open door"],0]]}[m];
+const $ = (s) => document.querySelector(s); document.title = MODULES[m - 1][1] + " quiz - Hive School"; $("#t").textContent = MODULES[m - 1][1] + " quiz";
+const kept = JSON.parse(sessionStorage.getItem("q" + m) || "{}");
+$("#qs").innerHTML = Q.map(([q, opts], i) => `<fieldset class="card q"><legend><b>${i + 1}. ${q}</b></legend>${opts.map((o, k) => `<label><input type="radio" name="q${i}" value="${k}" ${kept["q" + i] == k ? "checked" : ""}> ${o}</label>`).join("")}</fieldset>`).join("");
+document.addEventListener("change", (e) => { kept[e.target.name] = e.target.value; sessionStorage.setItem("q" + m, JSON.stringify(kept)); });
+$("#go").addEventListener("click", () => {
+  if (Object.keys(kept).length < 3) { $("#res").textContent = "Answer all three first."; return; }
+  const n = Q.filter((q, i) => +kept["q" + i] === q[2]).length, before = keep().tries || [];
+  before.push("m" + m); keep({tries: before, attempts: before.join(","), score: keep().score === "none" ? n + "/3" : keep().score + "," + n + "/3"});
+  $("#res").textContent = `You got ${n} of 3. ` + (n === 3 ? "Passed." : "Look back at the lessons."); $("#go").textContent = "Retake quiz";
+});
+</script></body></html>

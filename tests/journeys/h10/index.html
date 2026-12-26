@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rootstock veg boxes</title>
+<script src="/journey.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;color:#23301f;background:#f5f4ec;padding-bottom:70px}button,textarea,input{font:inherit}button{cursor:pointer}
+header{position:sticky;top:0;background:#33572c;color:#fff;padding:11px 16px;display:flex;justify-content:space-between;align-items:center;z-index:2}header b{font-size:18px}
+main{padding:12px 14px}.card{background:#fff;border-radius:14px;padding:13px 15px;margin-bottom:11px;box-shadow:0 1px 3px #0001}
+.week{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0}.week *{pointer-events:none}
+.item{display:flex;align-items:center;gap:11px;padding:8px 0;border-bottom:1px solid #eee}.dot{width:34px;height:34px;border-radius:50%;flex:none}.item span{flex:1}[data-pick] *{pointer-events:none}
+.btn{background:#33572c;color:#fff;border:0;border-radius:10px;padding:10px 18px}.small{background:#eef2e6;border:0;border-radius:8px;padding:6px 14px}.wide{width:100%;margin-top:8px}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #ddd;display:flex}nav button{flex:1;border:0;background:none;padding:13px 0;color:#667}nav button.on{color:#33572c;font-weight:700}
+.sheet{position:fixed;inset:0;background:#0007;display:flex;align-items:flex-end;z-index:3}.sheet>div{background:#fff;width:100%;border-radius:18px 18px 0 0;padding:16px;max-height:80vh;overflow:auto}
+.promo{background:#fbe7b5}textarea{width:100%;border:1px solid #bbc4b0;border-radius:9px;padding:9px}
+</style></head><body>
+<header><b>Rootstock</b><button class="small" aria-label="Basket">&#129530; 0</button></header><main id="main"></main><nav id="nav"></nav><div id="sheet"></div>
+<script>
+const weeks = [["w1","Next week","Tuesday 5 January","Medium box"],["w2","In two weeks","Tuesday 12 January","Medium box"],["w3","In three weeks","Tuesday 19 January","Medium box"],["w4","In four weeks","Tuesday 26 January","Small box"]];
+const base = {w1:["Potatoes","Carrots","Beetroot","Kale","Onions"], w2:["Potatoes","Parsnips","Beetroot","Savoy cabbage","Onions","Apples"], w3:["Potatoes","Squash","Chard","Carrots"], w4:["Potatoes","Swede","Onions"]};
+const others = ["Celeriac","Red cabbage","Leeks","Spring greens","Jerusalem artichokes","Turnips","Mushrooms"];
+let skipped = [], swaps = [], page = "This week", week = null, swap = null, pick = null, ask = false, note = "Ring the bell twice", said = "";
+keep({skipped:"none", swaps:"none", note, paused:"no", extras:"none"});
+const $ = (s) => document.querySelector(s), hue = (s) => [...s].reduce((a, c) => a + c.charCodeAt(0) * 7, 0) % 360;
+const dot = (s) => `<i class="dot" style="background:radial-gradient(circle at 35% 35%,hsl(${hue(s)} 45% 72%),hsl(${hue(s)} 45% 40%))"></i>`;
+const items = (w) => base[w].map((x) => { const s = swaps.find((y) => y.startsWith(w + ":" + x + ">")); return s ? s.split(">")[1] : x; });
+function draw() {
+  $("#nav").innerHTML = ["This week","Deliveries","Recipes","Account"].map((p) => `<button data-page="${p}" class="${p===page?"on":""}">${p}</button>`).join("");
+  const m = $("#main");
+  if (page === "This week") m.innerHTML = `<div class="card promo"><b>Add a box of clementines</b><br>£5.50, this week only<br><button class="small" data-extra="clementines">Add to box</button></div>
+    <div class="card"><b>Arriving Tuesday 29 December</b><br>Packed on Monday at the farm.${["Potatoes","Sprouts","Red cabbage","Carrots"].map((x) => `<div class="item">${dot(x)}<span>${x}</span></div>`).join("")}<p>It is too late to change this box.</p></div>
+    <div class="card"><b>From the field</b><br>The frost has sweetened the parsnips. Gloves weather for the pickers.</div>`;
+  else if (page === "Deliveries" && !week) m.innerHTML = `<h3 style="margin:4px 0 12px">Coming up</h3>` + weeks.map((w) => `<button class="card week" data-week="${w[0]}" aria-label="${w[1]}, ${w[2]}"><span><b>${w[1]}</b><br>${w[2]}<br>${skipped.includes(w[0]) ? "Skipped" : w[3]}</span><span>&rsaquo;</span></button>`).join("") + `<div class="card">Changes close on the Friday before each delivery.</div>`;
+  else if (page === "Deliveries") { const w = weeks.find((x) => x[0] === week), off = skipped.includes(week);
+    m.innerHTML = `<button class="small" data-back>&lsaquo; Back</button><h3 style="margin:10px 0 2px">${w[1]}</h3><p style="margin:0 0 10px">${w[2]} - ${w[3]}</p>` + (off ? `<div class="card">This delivery is skipped. You will not be charged.<br><button class="small wide" data-unskip>Undo skip</button></div>`
+      : `<div class="card">${items(week).map((x) => `<div class="item">${dot(x)}<span>${x}</span><button class="small" data-swap="${x}" aria-label="Swap ${x}">Swap</button></div>`).join("")}</div><button class="btn wide" data-skip>Skip this week</button>`); }
+  else if (page === "Recipes") m.innerHTML = ["Roast squash soup","Kale and potato cakes","Beetroot and apple slaw","Leek gratin"].map((r) => `<div class="card"><b>${r}</b><br>35 minutes, serves four</div>`).join("");
+  else m.innerHTML = `<div class="card"><b>Delivery</b><br>7 Alder Close<br>Tuesdays, 7 am to 1 pm</div><div class="card"><label for="note">Delivery note</label><textarea id="note" rows="3">${note}</textarea><button class="btn wide" data-save>Save note</button><p>${said}</p></div><div class="card">Going away for a while?<br><button class="small" data-pause>Pause subscription</button></div>`;
+  $("#sheet").innerHTML = ask ? `<div class="sheet"><div role="dialog" aria-label="Skip"><b>Skip this delivery?</b><p>${weeks.find((x) => x[0] === week)[2]}</p><button class="btn wide" data-yes>Yes, skip it</button><button class="small wide" data-close>Keep it</button></div></div>`
+    : !swap ? "" : `<div class="sheet"><div role="dialog" aria-label="Swap"><b>Swap ${swap} for...</b>${others.map((x) => `<div class="item" data-pick="${x}" style="cursor:pointer">${dot(x)}<span>${x}</span>${pick === x ? "&#10003;" : ""}</div>`).join("")}<button class="btn wide" data-confirm ${pick ? "" : "disabled"}>Confirm swap</button><button class="small wide" data-close>Close</button></div></div>`;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button,[data-pick]"); if (!b) return; const d = b.dataset, top = $("#sheet > div > div")?.scrollTop;
+  if (d.page) { page = d.page; week = null; said = ""; scrollTo(0, 0); }
+  else if (d.week) { week = d.week; scrollTo(0, 0); }
+  else if ("back" in d) week = null;
+  else if ("skip" in d) ask = true;
+  else if ("yes" in d) { skipped.push(week); ask = false; keep({skipped: [...skipped].sort().join(",")}); }
+  else if ("unskip" in d) { skipped = skipped.filter((x) => x !== week); keep({skipped: skipped.join(",") || "none"}); }
+  else if (d.swap) { swap = d.swap; pick = null; }
+  else if (d.pick) pick = d.pick;
+  else if ("confirm" in d) { const orig = base[week][items(week).indexOf(swap)]; swaps = swaps.filter((s) => !s.startsWith(week + ":" + orig + ">")); if (orig !== pick) swaps.push(`${week}:${orig}>${pick}`); swap = null; keep({swaps: [...swaps].sort().join(",") || "none"}); }
+  else if ("close" in d) { swap = null; ask = false; }
+  else if ("save" in d) { note = $("#note").value.trim(); said = "Saved."; keep({note}); }
+  else if ("pause" in d) { keep({paused: "yes"}); b.textContent = "Paused"; return; }
+  else if (d.extra) { keep({extras: d.extra}); b.textContent = "Added"; return; }
+  else return;
+  draw(); if (d.pick && $("#sheet > div")) $("#sheet > div").scrollTop = top || 0;
+});
+draw();
+</script></body></html>

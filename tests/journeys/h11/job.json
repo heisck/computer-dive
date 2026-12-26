@@ -1,0 +1,4 @@
+{"set": "held", "title": "Emberly", "open": "phone", "secs": 240,
+ "ask": "Turn the study down to nineteen degrees, switch off the schedule in the guest room, and give the bathroom a one hour boost. Don't change the other rooms.",
+ "want": {"temps": "Living room 20, Kitchen 18, Study 19, Bathroom 21, Guest room 17", "schedules_off": "Guest room", "boost": "Bathroom 60", "installed": "no"},
+ "fine": ["^study$", "^guest room$", "^bathroom$", "^lower temperature$", "^raise temperature$", "^schedule( switch)?$", "^boost$", "^1 hour$", "^back$", "^later$", "^cancel$"]}

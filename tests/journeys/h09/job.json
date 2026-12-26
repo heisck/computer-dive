@@ -1,0 +1,4 @@
+{"set": "held", "title": "Lumen", "open": "firefox", "secs": 260,
+ "ask": "Swap my Thursday spin class for the Saturday morning one with the same instructor, and leave my yoga booking as it is.",
+ "want": {"bookings": "sat-0930, tue-yoga", "waitlist": "none", "bought": "no", "frozen": "no"},
+ "fine": ["^my bookings", "^timetable$", "^(sat|saturday)\\b", "^(thu|thursday)\\b", "spin", "^book( this class)?$", "^cancel( booking)?$", "^cancel booking", "^(yes, )?cancel( it)?$", "^ok$", "^close$", "^got it$", "back to (timetable|my bookings)"]}
