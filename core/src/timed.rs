@@ -266,7 +266,8 @@ impl Book {
     }
 
     /// What is to be told now, each marked as begun so that nothing is given twice. `here`: somebody is there to be asked.
-    pub fn take(&mut self, now: i64, here: bool) -> Vec<Due> {
+    /// `busy`: a job is under way, which what has just fallen due waits a minute for before it goes along beside it.
+    pub fn take(&mut self, now: i64, here: bool, busy: bool) -> Vec<Due> {
         let old = self.kept.jobs.len();
         self.kept.jobs.retain(|j| j.missed == 0 || now - j.missed < KEPT);
         let mut changed = self.kept.jobs.len() != old;
@@ -284,7 +285,7 @@ impl Book {
                 continue;
             }
             let late = broke || now - at > LATE;
-            if late && !here {
+            if late && !here || busy && !late && now - at < 60 {
                 continue;
             }
             let what = crate::prompt::outside(&j.what);
@@ -345,12 +346,13 @@ pub fn start(brain: Weak<Brain>) {
         loop {
             every.tick().await;
             let Some(brain) = brain.upgrade() else { return };
-            if book().lock().unwrap().kept.jobs.is_empty() || brain.user_talking() {
+            // While the screen is locked they are kept: nothing is done behind it, and what is late by then is asked about.
+            if book().lock().unwrap().kept.jobs.is_empty() || brain.user_talking() || brain.locked().await {
                 continue;
             }
             // A question into an empty room is lost, so a missed one waits until they have touched something.
             let here = brain.idle().await.is_none_or(|t| t < Duration::from_secs(120));
-            let due = book().lock().unwrap().take(now(), here);
+            let due = book().lock().unwrap().take(now(), here, brain.working());
             if !due.is_empty() {
                 tokio::spawn(give(brain, due));
             }
@@ -390,11 +392,11 @@ mod tests {
         let (mut b, t) = (book_at("due"), noon());
         b.add("in 20 min", "drink water", "", t).unwrap();
         b.add("12:20", "and this", "", t).unwrap();
-        assert!(b.take(t + 1199, true).is_empty());
-        let due = b.take(t + 1200, true);
+        assert!(b.take(t + 1199, true, false).is_empty());
+        let due = b.take(t + 1200, true, false);
         assert_eq!(due.len(), 2, "two at once");
         assert!(!due[0].late && due[0].line.starts_with("Due now"));
-        assert!(b.take(t + 1201, true).is_empty(), "not again while it is being done");
+        assert!(b.take(t + 1201, true, false).is_empty(), "not again while it is being done");
         b.settle(&due, true, t + 1202);
         assert!(b.list().is_empty());
         std::fs::remove_file(&b.path).unwrap();
@@ -404,13 +406,13 @@ mod tests {
     fn missed_is_asked_about_not_done() {
         let (mut b, t) = (book_at("missed"), noon());
         b.add("13:00", "send it", "", t).unwrap();
-        assert!(b.take(t + 3600 + 600, false).is_empty(), "nobody there to ask yet");
-        let due = b.take(t + 3600 + 600, true);
+        assert!(b.take(t + 3600 + 600, false, false).is_empty(), "nobody there to ask yet");
+        let due = b.take(t + 3600 + 600, true, false);
         assert!(due[0].late && due[0].line.contains("ask them"), "{}", due[0].line);
         b.settle(&due, true, t + 4300);
         assert!(b.list()[0].contains("missed"));
-        assert!(b.take(t + 5000, true).is_empty());
-        assert!(b.take(t + 3600 + KEPT, true).is_empty());
+        assert!(b.take(t + 5000, true, false).is_empty());
+        assert!(b.take(t + 3600 + KEPT, true, false).is_empty());
         assert!(b.list().is_empty());
         std::fs::remove_file(&b.path).unwrap();
     }
@@ -420,20 +422,20 @@ mod tests {
         let (mut b, t) = (book_at("repeat"), noon());
         // 10 June 2026 is a Wednesday.
         assert!(b.add("08:00", "the news", "weekday", t).unwrap().starts_with("#1 Thu 2026-06-11 08:00"));
-        let due = b.take(instant(2026, 6, 16, (9, 0)), true);
+        let due = b.take(instant(2026, 6, 16, (9, 0)), true, false);
         assert_eq!(due.len(), 1);
         assert!(due[0].late && due[0].line.contains("next Wed 2026-06-17 08:00"), "{}", due[0].line);
         b.settle(&due, true, instant(2026, 6, 16, (9, 0)));
-        let due = b.take(instant(2026, 6, 17, (8, 0)) + 1, true);
+        let due = b.take(instant(2026, 6, 17, (8, 0)) + 1, true, false);
         assert!(!due[0].late);
         b.settle(&due, true, instant(2026, 6, 17, (8, 1)));
         assert!(b.list()[0].contains("Thu 2026-06-18 08:00"), "{:?}", b.list());
         // Friday's is followed by Monday's.
-        let due = b.take(instant(2026, 6, 19, (8, 0)), true);
+        let due = b.take(instant(2026, 6, 19, (8, 0)), true, false);
         b.settle(&due, true, instant(2026, 6, 19, (8, 1)));
         assert!(b.list()[0].contains("Mon 2026-06-22"), "{:?}", b.list());
         // A clock set back runs nothing twice.
-        assert!(b.take(instant(2026, 6, 19, (8, 0)), true).is_empty());
+        assert!(b.take(instant(2026, 6, 19, (8, 0)), true, false).is_empty());
         std::fs::remove_file(&b.path).unwrap();
     }
 
@@ -447,19 +449,41 @@ mod tests {
         let path = b.path.clone();
         let mut b = Book::open(path.clone());
         assert_eq!(b.list().len(), 1);
-        assert_eq!(b.take(t + 7200, true).len(), 1);
+        assert_eq!(b.take(t + 7200, true, false).len(), 1);
         // Ended in the middle of it: not done again by itself, and not lost.
         let mut b = Book::open(path.clone());
-        let due = b.take(t + 7210, true);
+        let due = b.take(t + 7210, true, false);
         assert!(due[0].late && due[0].line.contains("may not have been finished"), "{}", due[0].line);
         b.settle(&due, true, t + 7220);
         assert!(b.list()[0].contains(&spoken(t + 7200 + 1800)), "{:?}", b.list());
         // Never given to the model: given again.
-        let due = b.take(t + 9000, true);
+        let due = b.take(t + 9000, true, false);
         b.settle(&due, false, t + 9001);
-        assert_eq!(b.take(t + 9002, true).len(), 1);
+        assert_eq!(b.take(t + 9002, true, false).len(), 1);
         assert!(b.add("25:00", "x", "", t).is_err() && b.add("2026-06-09 10:00", "x", "", t).is_err() && b.add("in 5 min", "x", "sometimes", t).is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_clock_that_jumps_over_the_time_asks() {
+        let (mut b, t) = (book_at("slept"), noon());
+        b.add("12:10", "back up", "", t).unwrap();
+        b.add("12:20", "stretch", "1 h", t).unwrap();
+        assert!(b.take(t + 1, true, false).is_empty());
+        // The computer slept: the next look at the clock is three hours on.
+        let due = b.take(t + 3 * 3600, true, false);
+        assert!(due.len() == 2 && due.iter().all(|d| d.late && d.line.contains("Don't do it now")));
+        std::fs::remove_file(&b.path).unwrap();
+    }
+
+    #[test]
+    fn waits_its_turn_behind_a_job_but_not_for_long() {
+        let (mut b, t) = (book_at("busy"), noon());
+        b.add("12:10", "water the plants", "", t).unwrap();
+        assert!(b.take(t + 600, true, true).is_empty(), "another job runs");
+        let due = b.take(t + 660, true, true);
+        assert!(due.len() == 1 && !due[0].late, "told beside it after a minute, and not as missed");
+        std::fs::remove_file(&b.path).unwrap();
     }
 
     #[test]
@@ -477,7 +501,7 @@ mod tests {
         // The hour that does not exist that night is done an hour later, and the next day at its own.
         b.add("01:30", "night", "day", t).unwrap();
         assert!(b.list()[1].contains("2026-03-29 02:30"), "{:?}", b.list());
-        let due = b.take(b.kept.jobs[1].when(), true);
+        let due = b.take(b.kept.jobs[1].when(), true, false);
         b.settle(&due, true, b.kept.jobs[1].when() + 5);
         assert!(b.list()[1].contains("2026-03-30 01:30"), "{:?}", b.list());
         std::fs::remove_file(&b.path).unwrap();

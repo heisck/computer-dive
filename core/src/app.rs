@@ -193,11 +193,26 @@ fn stays(a: &Value) -> bool {
         "drag" | "hover" | "scroll" => true,
         "type" | "paste" => a["enter"] != true,
         "key" => {
-            let k = [s(a, "text"), s(a, "on")].into_iter().find(|k| !k.is_empty()).unwrap_or_default().to_lowercase();
+            let k = chord(a).to_lowercase();
             !["alt", "super", "meta", "enter", "return", "space", "print"].iter().any(|x| k.split('+').any(|p| p.trim() == *x))
         }
         _ => false,
     }
+}
+
+/// The chord of a `key` action.
+fn chord(a: &Value) -> &str {
+    [s(a, "text"), s(a, "on")].into_iter().find(|k| !k.is_empty()).unwrap_or_default()
+}
+
+fn pastes(a: &Value) -> bool {
+    // Control with v, or Shift with Insert.
+    crate::keys::parse(chord(a)).is_ok_and(|k| k.mods & 2 != 0 && matches!(k.sym, 0x56 | 0x76) || k.mods & 8 != 0 && k.sym == 0xff63)
+}
+
+/// How long the old content waits where it can't be seen that a paste has arrived. Tests wait less.
+fn unseen_keep() -> Duration {
+    Duration::from_secs(std::env::var("DIVE_PASTE_KEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
 }
 
 /// Whether `now` shows that `text` went into a field that held `was`: it is there once more than before, going by how it begins and ends.
@@ -1404,6 +1419,10 @@ impl App {
             self.went.store(0, Ordering::SeqCst);
             if unnamed || matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "drag" | "back" | "forward") {
                 self.known_front().await?;
+            }
+            // What is pressed may paste: that is to find what the user had copied, not the last text that went by the clipboard.
+            if (matches!(s(a, "do"), "click" | "press") || s(a, "do") == "key" && pastes(a)) && let Some(d) = &self.desk {
+                d.put_back(false).await;
             }
             let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
             if let Some(p) = at {
@@ -2812,7 +2831,7 @@ impl App {
                 _ => None,
             };
             // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
-            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 10 })).await?;
+            d.write(text, terminal, if was.is_some() { Duration::from_secs(20) } else { unseen_keep() }).await?;
             let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
             let end = Instant::now() + Duration::from_millis(1000);
             while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {

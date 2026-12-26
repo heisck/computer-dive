@@ -1,11 +1,11 @@
 """Desktop apps: unnamed buttons, sliders, long windows, waiting, reading, windows behind, text the keyboard hasn't got, Electron. No model: apps.py [electron]"""
-import re, threading
+import json, re, threading
 from lib import *
 bad = 0; out = {}
 def check(name, ok, said=""):
     global bad; bad += not ok; print("ok  " if ok else "FAIL", name, "|", str(said)[:400].replace("\n", " / "), flush=True)
-def window(title):
-    p = subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/window.py"), title], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); out[title] = []
+def window(title, *slow):
+    p = subprocess.Popen(["/usr/bin/python3", "-u", str(REPO / "tests/pages/window.py"), title, *slow], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); out[title] = []
     threading.Thread(target=lambda: [out[title].append(l.strip()) for l in p.stdout], daemon=True).start(); return p
 def said(title, what, limit=2):
     end = time.time() + limit
@@ -23,8 +23,11 @@ if "electron" in sys.argv:
     seen = c.look()["r"]; check("an Electron app can be read", len(re.findall(r'\bd\d+ \w+ "', seen)) >= 8, (x, seen))
     x = r({"do": "click", "on": "New File..."}); time.sleep(1.2); check("and used", x[0][0] and c.look()["r"] != seen, (x, c.look()["r"]))
     c.close(); subprocess.run(["pkill", "-f", d + "/code"]); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
-a = window("First Things"); end = time.time() + 8   # in the first two seconds the browser still takes itself for the window in front
-while time.time() < end and "First Things" not in c.look()["r"]: c.act({"do": "window", "op": "raise", "on": "First Things"}); time.sleep(.3)
+a = window("First Things"); end = time.time() + 20
+# A new window is not taken to the front before it is drawn, which takes seconds on a busy computer. Until Dive's own raise has worked, the work
+# is still in the browser to it: a look from outside does not move it.
+while not c.act({"do": "window", "op": "raise", "on": "First Things"})[0]["ok"] and time.time() < end: time.sleep(.3)
+while time.time() < end and "First Things" not in c.look()["r"]: time.sleep(.3)
 seen = c.look()["r"]
 check("a button with only a picture has a name", 'button "Move to Trash"' in seen, seen)
 check("sliders show where they are", re.search(r'slider "Brightness" = "0 \(0 to 100\)"', seen), re.findall(r".*(?:Brightness|Copies).*", seen))
@@ -34,12 +37,18 @@ x = r({"do": "click", "on": "Start"}, {"do": "wait", "text": "Export finished"})
 x = r({"do": "hover", "on": "Hover here"}); check("hover", said("First Things", "hovered"), x)
 x = r({"do": "read", "on": "Row 117"}); check("reading finds what isn't in view", x[0][0] and "Row 117" in x[0][1] or "Row 117" in c.look()["r"], x)
 x = r({"do": "click", "on": "Copy mine", "double": True}); time.sleep(.2)
-s = "Café ✓ naïve — 東京\nsecond line"; r({"do": "click", "on": "640,325"})
+# The field that hides from readers, by its place in the window, wherever that is on this screen.
+o = subprocess.run(["gdbus", "call", "--session", "--dest", "org.computerdive.Shell", "--object-path", "/org/computerdive/Shell", "--method", "org.computerdive.Shell.GetWindows"], capture_output=True, text=True).stdout
+w = next(w for w in json.loads(o[o.index("["):o.rindex("]") + 1]) if w["title"] == "First Things")
+s = "Café ✓ naïve — 東京\nsecond line"; r({"do": "click", "on": f"{w['x'] + 350},{w['y'] + 189}"})
 x = r({"do": "type", "on": "", "text": s}); check("text the keyboard hasn't got", said("First Things", repr(s)), (x, out["First Things"][-2:]))
 time.sleep(.3); x = r({"do": "click", "on": "Show clipboard", "double": True}); check("and the user's clipboard is as it was", said("First Things", "the user's own words"), (x, out["First Things"][-1:]))
 b = window("Second Things"); time.sleep(1.6); c.act({"do": "window", "op": "raise", "on": "Second Things"}); time.sleep(.3); out["Second Things"].clear(); out["First Things"].clear()
 seen = c.ask({"t": "look", "window": "First Things"})[0]["r"]; n = re.search(r'(d\d+) button "Move to Trash"', seen); check("a window behind can be read", n and "behind" in seen.split("\n")[0], seen)
 x = r({"do": "click", "on": n[1] if n else "?"}); front = c.look()["r"].split("\n")[0]
 check("and comes to the front to be used", said("First Things", "trash") and "First Things" in front and "trash" not in out["Second Things"], (x, front))
-for p in (a, b): p.terminate()
+d = window("Third Things", "1.5"); time.sleep(.4)
+while not (x := r({"do": "window", "op": "raise", "on": "Third Things"}))[0][0] and "no window" in x[0][1]: time.sleep(.1)
+y = r({"do": "click", "on": "move to trash"}); check("a window that is slow to be drawn is raised, and can be pressed at once", x[0][0] and y[0][0] and said("Third Things", "trash"), (x, y))
+for p in (a, b, d): p.terminate()
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

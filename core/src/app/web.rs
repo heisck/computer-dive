@@ -292,7 +292,7 @@ impl App {
         if !a.gets(&bar, a11y::FOCUSED).await || !self.has_keys(window).await {
             return Ok(false);
         }
-        d.write(url, false, Duration::from_secs(10)).await?;
+        d.write(url, false, unseen_keep()).await?;
         // Or what it guesses the rest to be goes along.
         d.key("Delete").await?;
         if !self.has_keys(window).await {
