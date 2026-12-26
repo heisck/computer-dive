@@ -86,7 +86,7 @@
       if (typeof what === "number") return void host("sleep", { ms: what, rest: guessed() });
       if (typeof what !== "function") return act({ do: "wait", text: String(what), ms });
       for (const end = Date.now() + (ms ?? 10000); ;) {
-        let v; try { v = what(); } catch (e) { if (!words(e).startsWith("the page went away")) throw e; }     // on its way to the next page
+        let v; try { v = what(); } catch (e) { if (!/^(the page went away|that tab was closed)/.test(words(e))) throw e; }     // to the next page, or a window that closed itself
         if (v) { host("met"); return v; }
         if (Date.now() > end) throw new Error(`still not so after ${ms ?? 10000} ms`);
         host("sleep", { ms: 40 });

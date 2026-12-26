@@ -252,6 +252,8 @@ pub struct Moved {
     pub far: f64,
     /// When it last moved.
     pub since: Instant,
+    /// The same with what moves by itself counted too: a wait is over only after a sign that says to wait, though a look isn't held up by one.
+    pub stirs: Instant,
     /// The same with what the eye hardly sees: the end of a fade, after which the rest may come.
     pub faint: Instant,
 }
@@ -281,10 +283,10 @@ impl Watch {
             s.acts();
             s.busy()
         };
-        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, faint: began });
+        let (tx, now) = watch::channel(Moved { busy: already.share(), waits: false, far: 0.0, since: began, stirs: began, faint: began });
         let (f, mut seq) = (Arc::downgrade(f), f.seq.clone());
         let task = tokio::spawn(async move {
-            let (mut px, mut last, mut close) = (vec![], before.clone(), before.clone());
+            let (mut px, mut last, mut any, mut close) = (vec![], before.clone(), before.clone(), before.clone());
             // Looking costs a little of the processor, and what comes much later isn't from this action.
             while began.elapsed() < Duration::from_secs(30) {
                 seq.mark_unchanged();
@@ -301,6 +303,10 @@ impl Watch {
                     if now.stirred(8, &last, &ours, &busy) > SAME {
                         m.since = Instant::now();
                         last = now.clone();
+                    }
+                    if now.stirred(8, &any, &ours, &Squares::default()) > SAME {
+                        m.stirs = Instant::now();
+                        any = now.clone();
                     }
                     if now.stirred(1, &close, &ours, &busy) > SAME {
                         m.faint = Instant::now();
@@ -338,7 +344,7 @@ impl Watch {
         loop {
             let m = self.now();
             let quiet = if m.far > NEW { 180 } else { 600 };
-            if m.far > SAME && m.since.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
+            if m.far > SAME && m.stirs.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(12)).await;

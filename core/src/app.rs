@@ -3375,6 +3375,8 @@ impl App {
         let rest = async {
             let quiet = match done {
                 _ if !guess => return std::future::pending().await,
+                // A command left running says nothing on the screen of how far it is.
+                Some("start") | None if !self.commands.lock().unwrap().is_empty() => return std::future::pending().await,
                 // So long a wait is for a job: over only once it has been seen at work and then done.
                 _ if max > LONG_WAIT => return self.worked().await,
                 Some("click" | "press" | "key" | "open" | "back" | "forward" | "tab" | "scroll" | "hover" | "drag") => 150,
@@ -3422,7 +3424,7 @@ impl App {
             self.desk.as_ref().inspect(|d| d.needed());
             let m = v.now();
             let quiet = if m.far > crate::change::NEW { 180 } else { 600 };
-            if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= Duration::from_millis(quiet) {
+            if (!new || m.far > crate::change::NEW / 10.0) && m.stirs.elapsed() >= Duration::from_millis(quiet) {
                 return;
             }
             // The capture may be begun anew, as it is just after its first start.
@@ -3437,17 +3439,17 @@ impl App {
     /// What never moves says nothing of how far a job is, and what never stops isn't over.
     async fn worked(&self) {
         let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
-        let (mut at, mut run) = (v.now().since, None::<(Instant, Instant)>);
+        let (mut at, mut run) = (v.now().stirs, None::<(Instant, Instant)>);
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             if !v.lives() {
                 // It only follows for a while.
                 let Some(again) = self.watching(None).await else { return std::future::pending().await };
-                at = again.now().since;
+                at = again.now().stirs;
                 v = again;
             }
-            let moved = v.now().since;
+            let moved = v.now().stirs;
             if moved != at {
                 at = moved;
                 run = Some(run.filter(|r| moved - r.1 < Duration::from_secs(1)).map_or((moved, moved), |r| (r.0, moved)));
@@ -3879,6 +3881,10 @@ impl App {
                     let mut group = group;
                     loop {
                         let over = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                        // The command can be over before the last of what it printed has been read.
+                        if over.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(200), &mut reader).await;
+                        }
                         let mut all = text.lock().unwrap().clone();
                         if let Ok(r) = &over {
                             group.2 = false;
