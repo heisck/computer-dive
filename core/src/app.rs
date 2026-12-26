@@ -23,7 +23,7 @@ pub enum Place {
 /// Between two clicks that follow each other: a frame, so that a page can draw the one before the next.
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
-const ARRIVE: Duration = Duration::from_millis(70 + 30);
+const ARRIVE: Duration = Duration::from_millis(70 + 5);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
