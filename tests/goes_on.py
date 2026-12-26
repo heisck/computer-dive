@@ -14,9 +14,10 @@ def until(f, limit=10):
 def tell(text): c.ui_send({"t": "text", "text": text})
 c = Core("--no-ui", "--no-voice", env={"DIVE_WEB": "", "DIVE_LEARN": "off", "FAKE_CLAUDE": str(fake), "PATH": f"{fake}:{os.environ['PATH']}"})
 p = other("chrome-read", (REPO / "tests/pages/states.html").as_uri()); title("Settings of the workshop"); time.sleep(4)
-tell("please do the long one of them"); until(steps); time.sleep(1); t = time.time(); n = len(steps()); tell("and make sure it is the blue one")
+tell("please do the long one of them"); until(lambda: any("long one" in a["last"] for a in lines("ask"))); time.sleep(1); t = time.time(); n = len(steps()); tell("and make sure it is the blue one")
 until(lambda: len(steps()) > n, 4); s = steps(); check(len(s) > n and time.time() - t < 3, f"it is told while the program runs: {time.time() - t:.1f} s"); check(any(x["pictures"] for x in s[n:]), "with a picture:", [x["pictures"] for x in s])
-until(lambda: any("blue one" in a["last"] for a in lines("ask"))); a = next((a for a in lines("ask") if "blue one" in a["last"]), {}); check(a.get("picture", 0) > 1000, "and what they said comes with one:", a.get("picture")); time.sleep(7)
+time.sleep(.5); tell("and be quick about it")  # it has left its program to it
+until(lambda: any("quick about" in a["last"] for a in lines("ask")), 3); a = next((a for a in lines("ask") if "quick about" in a["last"]), {}); check(a.get("picture", 0) > 1000, "and what they say while it leaves its program to it comes with one:", a.get("picture")); time.sleep(7)
 again = lambda: [a for a in lines("ask") if "failed for a moment" in a["last"]]
 tell("please do the unlucky one"); check(until(again), "a request the service failed on is asked again by itself"); check(again() and "the unlucky one" in again()[0]["last"], "with what they wanted"); time.sleep(4); n = len(again()); check(n == 1, "and once it has worked, not once more:", n)
 tell("please do the other one"); time.sleep(1); tell("please do the new one"); time.sleep(5); check(len(again()) == n, "but not when they have said something new:", len(again()) - n)

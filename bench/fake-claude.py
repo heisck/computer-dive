@@ -28,13 +28,16 @@ def start():
     n = {k: sum(x[1] for x in talk if x[0] == k) for k in ("text", "image")}; pictures = sum(x[0] == "image" for x in talk)
     note(sent="step", text=n["text"], image=n["image"], pictures=pictures, whole=system + n["text"] + n["image"])
     event({"type": "message_start", "message": {"usage": {"input_tokens": (system + n["text"]) // 4 + 1000 * pictures}}})
-for line in sys.stdin:
+later = []  # what came while a program was still being waited for
+while line := later.pop(0) if later else sys.stdin.readline():
     m = json.loads(line)
     if m["type"] == "control_request": out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}}); continue
     if m["type"] != "user": continue
     content = m["message"]["content"]
     if content == "/clear": talk = []; note(sent="clear"); out({"type": "result", "subtype": "success", "is_error": False, "result": "", "usage": {}}); continue
     said = content if isinstance(content, str) else content[0]["text"]; talk += parts(content)
+    if said.startswith("Doing: "):  # the listener's question: yes, that is meant for us
+        event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "go"}}); out({"type": "result", "subtype": "success", "is_error": False, "result": "go", "usage": {}, "duration_ms": 1}); continue
     note(sent="ask", letters=len(said), picture=sum(n for k, n in parts(content) if k == "image"), said=said[:200], last=said[-20000:])
     out({"type": "system", "subtype": "init"}); start()
     code = next((c for a, c in asks.items() if a in said), None)
@@ -47,6 +50,6 @@ for line in sys.stdin:
         if not os.environ.get("FAKE_EAGER"): time.sleep(.05)  # the real one is some time about it, too
         r = rpc("tools/call", {"name": "go", "arguments": {"code": code}, "_meta": {"claudecode/toolUseId": tool}}); talk += parts(r.get("content") or [])
         out({"type": "control_request", "request_id": tool, "request": {"subtype": "hook_callback", "callback_id": "over", "input": {}}})
-        while (a := json.loads(sys.stdin.readline())).get("type") != "control_response": pass
+        while (a := json.loads(got := sys.stdin.readline())).get("type") != "control_response": later.append(got)
         if a["response"].get("response", {}).get("continue") is not False: start()
     out({"type": "result", "subtype": "success", "is_error": False, "result": "-", "usage": {}, "duration_ms": 1})
