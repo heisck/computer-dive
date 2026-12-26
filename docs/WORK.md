@@ -26,6 +26,13 @@ Rules for all of it
 | B3 | It can't press buttons in its own panels: its clicks pass through. | It can press them by name; clicks by position still go to what lies underneath. |
 | B4 | A job for a certain time lived in a running program and was lost. | Kept on disk, not in its memory. It runs once at its time. If that has passed while it was off, it says so when it is back and asks whether to do it now. It can be listed and taken back. |
 
+### Result (B)
+- **B1** (`tests/clipboard.py`, 36 of 36). Cause: the old content went back 60 ms after *any* transfer. Now it goes back from the side: once the text is seen in the field, else 20 s after the key (a field that can be read) or 10 s (one that can't, which the answer says); not at all if something else was copied meanwhile. 0 to 2000 ms busy, with a history, three in a row: right text each time (before: the old one, 40 of 40 at 300 ms). With a clipboard-reading GNOME extension, at load 30 to 50: 35 of 36, the three in a row once came short within 8 s (not seen again in two runs that allowed 20 s; cause not found). Open limit: an app that can't be read and is busy for over 10 s still gets the old text; if Dive ends inside those seconds the old content is lost.
+- **B2** (`tests/cancel.py`). The next program starts 4 to 7 ms after `cancel()` (game, one that never yields, wait, wait for text, page script, command, loop), a long drag lets go after 9 ms (before: a 20 s game program ran on). "screen capture failed": the main checkout's `core/target/release/dive` is older than its `eyes/dive_eyes.py`, which ends silently without an input pipe; rebuild it before comparing. The error now says how the helper ended. A long drag through the extension needs the new extension (next login).
+- **B3** (`tests/own_panels.py`, also at 125 %). Widgets and the recording panel send their controls with their bounds; they are listed as `p1 button "…"` and `click` presses them by number or name; clicks by place pass through as before. A name an app has too means our own while the panel is up.
+- **B4** (`tests/timed.py` with the stand-in model, `timed.rs` unit tests with the clock given). `later()`/`unplan()`, kept in `timed.json` in the data folder.
+- **Not checked**: no run with the real model (the shared allowance was low); a job falling due while another is running; a real suspend or locked screen. Dive has to be on and the computer awake at the time (it does not wake it). `tests/reflex.py` "clicking as fast as it goes" failed at load 15 to 25 (161 and 248 of 300), and as much with the build before these changes (185): to be run again on a quiet machine.
+
 ## C. Programs that fail
 119 of 2,420 failed; 71 of them through our code (4 corrected before). The table of causes is in the section "Causes" below.
 | | What is wrong | Done when |
@@ -76,6 +83,10 @@ A budget of 100, `disabled` and an effort `minimal` are refused by the service (
 | high | 1154 | 2656, 2936 | 4648 (11342), 5734 (14870) | 104 |
 
 So more effort is no better here and slower. Whether the third line holds in whole jobs on a real desktop is measured below.
+## E. Thinking
+Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
+To compare on real jobs, short ones and ones that need thought: low as now, low with the shortest thinking, medium, high.
+**The rule:** the short one is kept if it is quicker and at most 4 to 5 points less often right.
 
 ## F. Voice
 | | What is wrong | Done when |
@@ -104,5 +115,6 @@ Asked for on the 25th in the evening: everything around the model in millisecond
 - **On the laptop:** everything with a desktop, and the Rust builds. `scripts/turn.sh desk|build|alone CMD` takes turns, so that tests run side by side without upsetting each other's times. Each piece of work has its own worktree and its own `core/target`.
 - **On Google Colab (2 cores, no GPU):** long work on numbers and sound. A copy of Fedora 45 stands there with the same tools as the laptop. Its two cores are slow for builds (the first took 42 minutes beside the voice work; all 83 of the core's own tests passed there), and it refuses what GNOME needs to run at a usable speed (over 90 seconds just to start), so desktop tests stay here.
 - **Never on Colab:** session logs, the user's voice, sign-ins.
+To be filled in once it stands.
 
 ## Found on the way
