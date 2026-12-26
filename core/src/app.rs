@@ -24,6 +24,8 @@ pub enum Place {
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
 const ARRIVE: Duration = Duration::from_millis(70 + 5);
+/// How long a click by place waits to hear what is there when it doesn't wait for the cursor either.
+const ASKING: Duration = Duration::from_millis(15);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -40,6 +42,7 @@ impl Cursor {
     fn send(&mut self, x: f64, y: f64, now: Instant) {
         // Where it is, or is on its way to, there is nothing more to see.
         if self.to.is_some_and(|t| (t.0 - x).hypot(t.1 - y) < 24.0) {
+            self.to = Some((x, y));
             return;
         }
         self.run = if self.left.is_some_and(|t| now - t < RUN) { self.run + 1 } else { 0 };
@@ -73,6 +76,10 @@ pub struct App {
     commands: Mutex<HashSet<i32>>,
     /// The real pointer and keyboard can only do one thing at a time.
     hands: tokio::sync::Mutex<()>,
+    /// The reflex program that plays, also between the model's programs.
+    play: Mutex<Option<Play>>,
+    /// How the last one went, until the model is told.
+    pub strip: Mutex<Option<reflex::Strip>>,
     scenes: Mutex<HashMap<String, (String, Vec<String>)>>,
     hosts: Mutex<HashSet<String>>,
     names: Mutex<Vec<String>>,
@@ -554,6 +561,8 @@ impl App {
             stopped: Notify::new(),
             commands: Default::default(),
             hands: Default::default(),
+            play: Default::default(),
+            strip: Default::default(),
             scenes: Default::default(),
             hosts: Default::default(),
             ours: Default::default(),
@@ -1140,7 +1149,8 @@ impl App {
     }
 
     /// Presses places one after the other, as fast as an app can take them.
-    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
+    /// `tell`: says what the one place is on, looked up while the cursor flies.
+    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32, tell: bool) -> Result<String> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         let _h = self.hands.lock().await;
         if let Some(&(x, y)) = places.first() {
@@ -1149,9 +1159,11 @@ impl App {
         // To tell afterwards whether they did anything.
         let _ = d.frames().await;
         self.clear_way(places).await;
-        let page = self.arm(places.len() as u32 * count).await;
+        let asked = async { if tell { self.at_place(places[0]).await } else { (String::new(), places[0]) } };
+        let (page, (note, first)) = tokio::join!(self.arm(places.len() as u32 * count), asked);
         self.arrive().await;
         for (i, &(x, y)) in places.iter().enumerate() {
+            let (x, y) = if i == 0 { first } else { (x, y) };
             if i == 0 || i + 1 == places.len() {
                 let now = self.glance();
                 let mut p = self.pressed.lock().unwrap();
@@ -1168,7 +1180,7 @@ impl App {
             }
         }
         Self::felt(page).await;
-        Ok(())
+        Ok(note)
     }
 
     /// Drags like `press_all` clicks. On its own, so a halt can't leave the button held down; it is over in a moment.
@@ -1411,6 +1423,10 @@ impl App {
         stop.as_mut().enable();
         let work = async {
             self.hold.free().await;
+            // Two can't have the mouse and keyboard.
+            if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && let Some(p) = self.end_play() {
+                p.end().await;
+            }
             let unnamed = s(a, "do") == "window" && s(a, "on").is_empty();
             if unnamed || matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "scroll" | "drag" | "hover" | "tab" | "back" | "forward" | "media" | "wait" | "read") {
                 self.back_to_work().await;
@@ -1702,7 +1718,7 @@ impl App {
                 let all: Vec<String> = a["many"].as_array().into_iter().flatten().map(|t| on(&json!({"on": t}))).collect();
                 let places: Vec<_> = all.iter().map_while(|t| self.point(t)).collect();
                 if places.len() == all.len() && self.desk.is_some() && !self.careful {
-                    self.press_all(&places, button, count).await?;
+                    self.press_all(&places, button, count, false).await?;
                     return Ok(format!("clicked {} places", all.len()));
                 }
                 let mut did = vec![];
@@ -1843,7 +1859,11 @@ impl App {
                 self.set_place(Place::Web);
                 let t = b.active()?.target;
                 let end = Instant::now() + Duration::from_millis(wait);
-                let v = b.script(&t, text, end).await?;
+                let v = match b.script(&t, text, end).await {
+                    // It closed before the script could begin.
+                    Err(e) if e.to_string() == crate::cdp::GONE => b.script(&b.active()?.target, text, end).await?,
+                    v => v?,
+                };
                 let out = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
                 *self.returned.lock().unwrap() = v.clone();
                 Ok(if v.is_null() { "script ran".into() } else { format!("script returned: {}", crate::prompt::outside(&out.chars().take(4000).collect::<String>())) })
@@ -2280,8 +2300,17 @@ impl App {
     }
 
     /// What is at a place that is about to be clicked, to be told with the click, and where to click: a small control that the place only just
-    /// misses is what was meant. Costs a question or two, and nothing is said where nothing is known, as of a canvas.
-    async fn at_place(&self, x: f64, y: f64) -> (String, (f64, f64)) {
+    /// misses is what was meant. The click isn't held up for it: nothing is said by an app that is slow to answer, nor where nothing is known, as of a canvas.
+    async fn at_place(&self, at: (f64, f64)) -> (String, (f64, f64)) {
+        let lands = self.pointer.lock().unwrap().lands;
+        let until = lands.unwrap_or_else(Instant::now).max(Instant::now() + ASKING);
+        tokio::time::timeout_at(until.into(), self.on_what(at)).await.unwrap_or_else(|_| {
+            crate::mark("untold");
+            (String::new(), at)
+        })
+    }
+
+    async fn on_what(&self, (x, y): (f64, f64)) -> (String, (f64, f64)) {
         let unknown = (String::new(), (x, y));
         let window = self.went.load(Ordering::SeqCst);
         let ours = match self.browser_ready() {
@@ -2316,14 +2345,15 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
-            let (note, at) = self.at_place(x, y).await;
-            if self.desk.is_some() {
-                self.press_all(&[at], button, count).await?;
+            let note = if self.desk.is_some() {
+                self.press_all(&[(x, y)], button, count, true).await?
             } else {
-                self.cursor(at.0, at.1, "click");
+                self.cursor(x, y, "click");
+                let (note, at) = self.at_place((x, y)).await;
                 self.arrive().await;
                 self.browser().await?.click(at.0, at.1, button, count).await?;
-            }
+                note
+            };
             return Ok(format!("clicked {x:.0},{y:.0}{note}"));
         }
         if on.is_empty() {
@@ -2964,7 +2994,7 @@ impl App {
     async fn felt(page: Option<Arc<Browser>>) {
         if let Some(b) = page {
             // The press may have opened another page, and then there is nothing to wait for.
-            let _ = tokio::time::timeout(Duration::from_millis(300), b.eval("__dive.felt()")).await;
+            let _ = tokio::time::timeout(Duration::from_millis(400), b.eval("__dive.felt()")).await;
         }
     }
 
@@ -3296,6 +3326,10 @@ impl App {
         }
         // Without an action since, the screen is only followed while it is being read.
         let view = self.view.lock().unwrap().clone().filter(|v| v.lives()).or_else(|| self.watch());
+        if std::env::var_os("DIVE_DEBUG").is_some() {
+            // For bench/kinds.py: what still moves after the look.
+            tokio::spawn({ let v = view.clone(); async move { tokio::time::sleep(Duration::from_secs(5)).await; drop(v) } });
+        }
         let (Some(v), Some(a), true) = (view, &self.a11y, ahead || self.here().await == Place::Desk) else {
             self.settle().await;
             let seen = self.look(who, false, max).await;
@@ -3445,17 +3479,18 @@ impl App {
     /// What never moves says nothing of how far a job is, and what never stops isn't over.
     async fn worked(&self) {
         let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
-        let (mut at, mut run) = (v.now().since, None::<(Instant, Instant)>);
+        let (mut at, mut run) = (v.now().any, None::<(Instant, Instant)>);
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             if !v.lives() {
                 // It only follows for a while.
                 let Some(again) = self.watching(None).await else { return std::future::pending().await };
-                at = again.now().since;
+                at = again.now().any;
                 v = again;
             }
-            let moved = v.now().since;
+            // A sign that turns while the job is on moves by itself: here that counts.
+            let moved = v.now().any;
             if moved != at {
                 at = moved;
                 run = Some(run.filter(|r| moved - r.1 < Duration::from_secs(1)).map_or((moved, moved), |r| (r.0, moved)));
@@ -3720,13 +3755,17 @@ impl App {
             drop(self.ready.drawing.lock().await);
         }
         let have = self.ready.large.lock().unwrap().clone().filter(|s| self.same(&s.then, FRESH));
-        let s = match have {
-            Some(s) => s,
-            None => self.shoot(f, self.wide(), self.kind()).await?,
+        let shot = async {
+            match have {
+                Some(s) => Ok(s),
+                None => self.shoot(f, self.wide(), self.kind()).await,
+            }
         };
+        let (s, moving) = tokio::join!(shot, self.motion());
+        let s = s?;
         crate::mark("encoded");
         self.given(&s.view);
-        Ok((s.view.told(), s.picture.to_vec()))
+        Ok((s.view.told() + &moving.map_or(String::new(), |m| format!("; {m}")), s.picture.to_vec()))
     }
 
     /// As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
@@ -3777,6 +3816,24 @@ impl App {
         })
         .await??;
         Ok((format!("the screen as it came to be, left to right, then the row below: {}; for looking only, places are not to be read off it", when.join(", ")), picture))
+    }
+
+    /// How the last reflex program went, below the picture there is, if there is one: places in that stay where they are.
+    pub async fn with_strip(&self, picture: Option<Result<(String, Vec<u8>)>>) -> Option<Result<(String, Vec<u8>)>> {
+        let Some(s) = self.strip.lock().unwrap().take() else { return picture };
+        let (told, over) = match picture {
+            Some(Ok((n, p))) => (format!("{n}\nbelow it, {}", s.told), Some(p)),
+            _ => (s.told.clone(), None),
+        };
+        let kind = self.kind();
+        let made = tokio::task::spawn_blocking(move || {
+            let (rgb, w, h) = match over.as_ref().map(|p| picture::below(p, (&s.rgb, s.w, s.h))) {
+                Some(all) => all.ok_or_else(|| anyhow!("no picture"))?,
+                None => (s.rgb, s.w, s.h),
+            };
+            kind.encode(&rgb, w as u32, h as u32)
+        });
+        Some(made.await.map_err(Into::into).and_then(|r| r).map(|p| (told, p)))
     }
 
     /// The same as a file any program opens.
@@ -3919,21 +3976,115 @@ impl App {
         Some([g(0)?, g(1)?, g(2)?, g(3)?])
     }
 
-    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, quit: Arc<AtomicBool>) -> Result<String> {
+    /// Runs a program on every frame, in the place of the one that plays, if one does. Gives back how it went: at its end, or `tell` seconds on, and then it plays on.
+    pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, tell: Option<f32>, quit: Arc<AtomicBool>) -> Result<String> {
         self.confirm("Let a program use the mouse and keyboard".into(), &format!("up to {seconds} s")).await?;
-        let epoch = self.epoch.load(Ordering::SeqCst);
         let d = self.desk.clone().ok_or_else(|| anyhow!("reflexes need the desktop"))?;
-        let area = match area {
-            Some(a) => Some(a),
-            None => self.play_area().await,
+        let (done, told) = tokio::sync::oneshot::channel();
+        let order = reflex::Order { code: code.into(), seconds: seconds.clamp(1.0, 600.0), tell: tell.map(|t| t.max(0.5)), quit, done };
+        let last = self.play.lock().unwrap().take();
+        let mut before = None;
+        let kept = match last {
+            Some(p) if p.over.borrow().is_none() && (area.is_none() || area == p.area) => Some(p),
+            Some(p) => {
+                before = p.over.borrow().clone().flatten();
+                p.end().await;
+                None
+            }
+            None => None,
         };
-        if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
-            // Keys must reach the page, not the address bar.
-            b.focus_page().await?;
+        let play = match kept {
+            Some(p) => p,
+            None => {
+                let area = match area {
+                    Some(a) => Some(a),
+                    None => self.play_area().await,
+                };
+                if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
+                    // Keys must reach the page, not the address bar.
+                    b.focus_page().await?;
+                }
+                let me = self.me.upgrade().ok_or_else(|| anyhow!("closed"))?;
+                let ((orders, get), (tell, over), quit) = (std::sync::mpsc::channel(), watch::channel(None), Arc::new(AtomicBool::new(false)));
+                let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
+                tokio::spawn(async move {
+                    let _h = me.hands.lock().await;
+                    let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
+                    tell.send_replace(Some(how));
+                });
+                Play { orders, quit, over, area }
+            }
+        };
+        let sent = play.orders.send(order).is_ok();
+        *self.play.lock().unwrap() = Some(play);
+        let Some((r, strip)) = (if sent { told.await.ok() } else { None }) else { bail!("the program before it ended just now; run it again") };
+        *self.strip.lock().unwrap() = strip;
+        let mut r = serde_json::to_value(r?)?;
+        if let Some(b) = before {
+            r["before"] = format!("the one before it had ended: {b}").into();
         }
-        let _h = self.hands.lock().await;
-        let r = reflex::run(d, code.into(), area, seconds.clamp(1.0, 600.0), (self.epoch.clone(), epoch), quit).await?;
-        Ok(serde_json::to_string(&r)?)
+        Ok(r.to_string())
+    }
+
+    /// Ends the program that plays; gives back what to wait for until it has let go of the keyboard and mouse.
+    pub fn end_play(&self) -> Option<Play> {
+        let p = self.play.lock().unwrap().take()?;
+        p.quit.store(true, Ordering::Relaxed);
+        Some(p)
+    }
+
+    /// What moves on the screen just now and where to, in a line; None if nothing does.
+    async fn motion(&self) -> Option<String> {
+        let d = self.desk.as_ref()?;
+        let f = d.frames_now()?;
+        let busy = self.rested(&f) < Duration::from_millis(110) || self.stir.lock().unwrap().busy().share() > 0.0;
+        if !busy {
+            return None;
+        }
+        let ours = self.avoid();
+        let dense = d.dense();
+        let mut was = vec![];
+        let (w, h, at) = f.latest(&mut was);
+        let mut seq = f.seq.clone();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // On a busy computer the next frame may take a while.
+        seq.mark_unchanged();
+        let _ = tokio::time::timeout(Duration::from_millis(100), seq.changed()).await;
+        tokio::task::spawn_blocking(move || {
+            let mut is = vec![];
+            let (w2, h2, then) = f.latest(&mut is);
+            let secs = then.saturating_sub(at) as f64 / 1e6;
+            let all = crate::looks::moving(crate::looks::Px { px: &was, w, h }, crate::looks::Px { px: &is, w: w2, h: h2 }, secs);
+            let lines: Vec<String> = all.into_iter().map(|(b, to)| (b.map(|v| v as f64 / dense), to)).filter(|(b, _)| !ours.iter().any(|o| b[0] + b[2] > o[0] && b[0] < o[0] + o[2] && b[1] + b[3] > o[1] && b[1] < o[1] + o[3])).map(|(b, to)| {
+                let how = match to {
+                    Some((x, y)) => {
+                        let part = |v: f64, a: &str, b: &str| if v.abs() / dense < 10.0 { None } else { Some(format!("{:.0} px/s {}", v.abs() / dense, if v < 0.0 { a } else { b })) };
+                        [part(x, "left", "right"), part(y, "up", "down")].into_iter().flatten().collect::<Vec<_>>().join(" and ")
+                    }
+                    None => "changing where it is".into(),
+                };
+                format!("{:.0}×{:.0} at {:.0},{:.0}: {how}", b[2], b[3], b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+            }).collect();
+            (!lines.is_empty()).then(|| format!("moving as it was taken (size, middle): {}", lines.join("; ")))
+        })
+        .await
+        .ok()?
+    }
+}
+
+/// A reflex program that plays.
+pub struct Play {
+    orders: std::sync::mpsc::Sender<reflex::Order>,
+    quit: Arc<AtomicBool>,
+    /// Set once it has ended, with why if nobody was told.
+    over: watch::Receiver<Option<Option<String>>>,
+    area: Option<[i32; 4]>,
+}
+
+impl Play {
+    pub async fn end(mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.over.wait_for(|o| o.is_some())).await;
     }
 }
 
@@ -4085,6 +4236,8 @@ mod tests {
         // The same place again, or nearly: it is there.
         c.send(105.0, 98.0, t + ms(2000));
         assert_eq!(c.lands, Some(t + super::ARRIVE));
+        // And that is where it is now: the next act there does not take it to have been elsewhere.
+        assert_eq!(c.to, Some((105.0, 98.0)));
         let run: Vec<bool> = (1..7).map(|i| {
             c.send(100.0 * f64::from(i) + 200.0, 100.0, t + ms(3000 + 110 * i as u64));
             c.lands.is_some()

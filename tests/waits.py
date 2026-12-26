@@ -34,7 +34,7 @@ for name, code in [
     ("in a helper", "const later = (ms) => wait(ms); later(5000)"),
 ]:
     fresh(); go(coming(2500))  # late enough that a slow look on a loaded machine still comes before it
-    r, took = go(code); check(name, took, 0.3, 3.8); check("  and what it waited for is there", float("Arrived at last" in r), 1, 1)
+    r, took = go(code); check(name, took, 0.3, 3.8); check("  and what it waited for is there", float("Arrived at last" in r), 1, 1); "Arrived at last" in r or print(r[:1500])
 
 fresh()
 _, took = go('click("Subscribe"); say("there"); wait(3000)'); check("words said in between", took, 0, 1.5)

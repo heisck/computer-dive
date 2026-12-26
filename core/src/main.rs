@@ -17,6 +17,7 @@ mod intake;
 mod keys;
 mod learned;
 mod live;
+mod looks;
 mod matching;
 mod mcp;
 mod paths;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """From a statement of a program to its act having arrived in the app, for every kind of act, and how much of that is ours. No model.
 OTHER=/path/to/old/dive SCALE=1.25 SIZE=1920x1080 scripts/headless.sh python3 bench/after.py ROUNDS [quiet|busy] [own|gtk|chrome|firefox] [ACT ...]
-busy: as many loops as there are processors run beside it. All in ms since the statement asked for it, median/p95: place known, cursor there, the app has it, the next statement goes on."""
+KEEP=folder: what was measured, for more than one run together. busy: as many loops as there are processors run beside it. All in ms since the statement asked for it, median/p95: place known, cursor there, the app has it, the next statement goes on."""
 import sys, pathlib; bench = pathlib.Path(__file__).resolve().parent; sys.path.insert(0, str(bench.parent / "tests"))
 rounds, args = int(sys.argv[1]), sys.argv[2:]; sys.argv = sys.argv[:1]
 from chain import *
@@ -79,7 +79,6 @@ def one(kind, which, load):
             # Far enough from each other not to be a run, which the cursor doesn't hold up.
             r = go(ready + "for (const f of [" + ", ".join(f"() => {code(k)}" for k in range(rounds)) + "]) { sleep(320); f(); }" + (" window('raise', 'acts page')" if name in ("window", "open") else " tab('acts page')" if name == "tab" else "")); time.sleep(.25)
             if "FAILED" in r: print(f"FAIL {load} {kind} {which} {name}:", r[r.index("FAILED"):][:300], flush=True)
-            if d := os.environ.get("KEEP"): shutil.copy(run / "marks", f"{d}/{load}-{kind}-{which}-{name.replace(' ', '-')}")
             err.flush(); marks = [(int(t) / 1e6, m) for t, m in re.findall(r"^mark (\d+) (asked|served|found|there)$", (run / "marks").read_text(errors="replace"), re.M)]
             calls, now = [], None
             for t, m in marks:
@@ -99,4 +98,5 @@ for kind in where:
     for load in loads:
         for which in bins: one(kind, which, load)
     [p.terminate() for p in ps]; time.sleep(.5)
+if d := os.environ.get("KEEP"): pathlib.Path(d, f"{time.time():.0f}.json").write_text(json.dumps([[*k, v, lost[k]] for k, v in rows.items()]))
 bad = [k for k, v in lost.items() if v and k[3] == "new"]; print("ALL PASSED" if not bad else f"FAILED {bad}"); sys.exit(bool(bad))

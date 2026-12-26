@@ -67,10 +67,11 @@ pub fn system(own: bool) -> String {
     p
 }
 
-/// The font families here that can write English, without the many made for one other script.
+/// The font families here that can write English, without the many made for one other script and the old Type 1 ones, which
+/// our windows can't draw.
 fn fonts() -> Vec<String> {
-    let out = std::process::Command::new("fc-list").args([":lang=en", "family"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let mut all: Vec<String> = out.lines().filter_map(|l| l.split(',').next()).map(|f| f.trim().to_string()).collect();
+    let out = std::process::Command::new("fc-list").args(["-f", "%{family[0]}\t%{fontformat}\n", ":lang=en"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut all: Vec<String> = out.lines().filter_map(|l| l.split_once('\t')).filter(|(_, kind)| *kind != "Type 1").map(|(f, _)| f.trim().to_string()).collect();
     all.retain(|f| !f.is_empty() && !f.starts_with('.') && !["Noto Sans ", "Noto Serif "].iter().any(|n| f.starts_with(n)));
     all.sort();
     all.dedup();
@@ -107,7 +108,7 @@ when(sound, () => {…}) – does that at once every time it is heard from now o
 listen(rule, {until}) – what the user asks about when you are to listen to them: 'only what begins with number one'; '' for as usual. It ends when you are closed; until: 'quiet' ends it with the video, music or call it was asked for, 'always' keeps it even after you have been closed, only if they say that it is to be for good: \"from now on\" is about now and needs no `until`. called(name) – a name they give you\n\
 speech('on' | 'off') – your words are spoken as well, for when they ask you to talk or to stop talking; voice(name) – whose voice, 'mine' for their own; without a name, which there are. clone() – a panel where they record their own voice for it\n\
 widget(id, html, {title, x, y, w, h}) – a small interactive panel of your own on the screen, in free space unless you give x and y; html null closes it\n\
-reflex((s, io, mem) => {…}, {seconds, area, mem}) → report. Runs on every frame, for what moves faster than your turns, and only sees colours. Of your program it knows nothing but what you put in `mem`. Places are those of the screen, as everywhere: the play area (`area`, or the page's canvas) is s.x s.y s.w s.h; s.t (ms since it began), s.px(x, y) → '#rrggbb', s.find('#rrggbb', {tol, in: [x, y, w, h], min}) → biggest {x, y, w, h, cx, cy, n} or null, s.all(…), s.moved({…}); \
+reflex((s, io, mem) => {…}, {seconds, tell, area, mem}) → report, and you are shown its last seconds in pictures, so ask for none. Runs on every frame, for what moves faster than your turns. With `tell: 6` it reports after 6 s and plays on while you look; your next reflex() takes its place between two frames, with its `mem`; reflex(null) ends it. Of your program it knows nothing but what you put in `mem`. Places are those of the screen, as everywhere: the play area (`area`, or the page's canvas) is s.x s.y s.w s.h; s.t (ms since it began), s.px(x, y) → '#rrggbb', s.find('#rrggbb', {tol, in: [x, y, w, h], min}) → biggest {x, y, w, h, cx, cy, n} or null, s.all(…), s.moved({…}); s.cut([x, y, w, h]) → a thing by its looks, to give to find or all in place of a colour (keep it in `mem`; n is then how alike it is, in percent, and `min` the least, else 65); \
 io.down(key) up tap move(x, y) click(x, y) press() release() log(x) stop(why); `mem` is kept between frames (`tol` about 30, pictures shift colours a little)";
 
 pub fn tools() -> serde_json::Value {

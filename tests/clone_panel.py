@@ -38,7 +38,7 @@ def read_aloud(clip):
     press("record"); state("recording"); time.sleep(.5); sh("paplay", "--device=room", clip); time.sleep(.3); return press("stop")
 def answered(t): return until(lambda: next(((at - t, m) for at, m in shown if at > t and m["t"] == "clone"), None), 60)
 load = lambda: "load " + open("/proc/loadavg").read().split()[0]
-press("open"); check("the panel opens", state("ready"))
+c.ask({"t": "go", "code": "clone()"}); check("a program opens the panel, as the model does when asked to", state("ready"))
 t = read_aloud(some[0]); took, m = answered(t); check("a reading with some noise behind it is good", m["state"] == "recorded", m["why"], f"{took:.2f} s after the press, {load()}")
 t = press("use"); check("it becomes their voice", state("done"), f"{time.time() - t:.1f} s")
 check("kept: the recording, what was made of it, and that it was cleaned", sorted(p.name for p in data.iterdir()) == ["mine.clean", "mine.mtv", "mine.wav"], sorted(p.name for p in data.iterdir()))
