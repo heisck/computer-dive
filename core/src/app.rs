@@ -4001,12 +4001,13 @@ impl App {
         Ok(format!("exit {}\n{t}", status.code().unwrap_or(-1)))
     }
 
-    /// The play area for a reflex: the page's own area in the browser, else the whole screen.
+    /// The play area for a reflex: the page's own area in the browser, else the whole screen. Without the page's first row: a bar of the browser's
+    /// above it can draw its edge there, a line as wide as the window that is found before anything of the game.
     pub async fn play_area(&self) -> Option<[i32; 4]> {
         if self.here().await != Place::Web {
             return None;
         }
-        let v = self.browser_ready()?.eval("(()=>{const c=[...document.querySelectorAll('canvas')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];const o=__dive.origin();const r=c&&c.clientWidth>200?c.getBoundingClientRect():{x:0,y:0,width:innerWidth,height:innerHeight};return [r.x+o[0],r.y+o[1],r.width,r.height]})()").await.ok()?;
+        let v = self.browser_ready()?.eval("(()=>{const c=[...document.querySelectorAll('canvas')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];const o=__dive.origin();const r=c&&c.clientWidth>200?c.getBoundingClientRect():{x:0,y:0,width:innerWidth,height:innerHeight};const t=r.y<1?1:0;return [r.x+o[0],r.y+o[1]+t,r.width,r.height-t]})()").await.ok()?;
         let g = |i: usize| v[i].as_f64().map(|f| f.round() as i32);
         Some([g(0)?, g(1)?, g(2)?, g(3)?])
     }
