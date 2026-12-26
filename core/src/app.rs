@@ -1835,7 +1835,9 @@ impl App {
                 }
                 let end = Instant::now() + Duration::from_millis(wait);
                 if self.here().await == Place::Desk {
-                    while !self.desk_has(q).await {
+                    // The user may go elsewhere while it waits: it is still this window that it is to come up in.
+                    let mine = front(&self.windows().await).cloned();
+                    while !self.desk_has(q, mine.as_ref()).await {
                         if self.up(end, wait) {
                             bail!("\"{q}\" did not appear");
                         }
@@ -2502,13 +2504,22 @@ impl App {
     }
 
     /// Whether the window in use says `q`: what shows first, and only where that doesn't, the whole of its page.
-    async fn desk_has(&self, q: &str) -> bool {
-        let Some(a) = self.looked().await else { return false };
+    /// Where the user went to another window of theirs since `mine` was in front: that one.
+    async fn desk_has(&self, q: &str, mine: Option<&Value>) -> bool {
+        let Some(a) = self.a11y.as_ref() else { return false };
+        let mut all = self.others().await;
+        let known = |w: &Value| self.bench.lock().unwrap().as_ref().is_some_and(|b| w["id"].as_u64().is_some_and(|id| b.all.contains(&id)));
+        if let Some(m) = mine && front(&all).is_some_and(|w| w["pid"] != m["pid"] && known(w)) && all.iter().any(|w| w["id"] == m["id"]) {
+            all.iter_mut().for_each(|w| w["focused"] = json!(w["id"] == m["id"]));
+        }
+        if a.look(&all, None).await.is_err() {
+            return false;
+        }
         // By what click goes by, or the very words: else it is said to be there and then isn't found.
         let words = matching::norm(q);
         let has = |t: &str| matching::norm(t).contains(&words);
         let title = |w: &Value| w["focused"] == true && w["title"].as_str().is_some_and(has);
-        a.sought(q, false).map_or(true, |n| n.is_some()) || self.others().await.iter().any(title) || a.find_words(q, false).is_some() || a.read(q).lines().any(has) || Self::on_page(a, q).await.is_some_and(|t| has(&t))
+        a.sought(q, false).map_or(true, |n| n.is_some()) || all.iter().any(title) || a.find_words(q, false).is_some() || a.read(q).lines().any(has) || Self::on_page(a, q).await.is_some_and(|t| has(&t))
     }
 
     /// Clicks every control of that name in the window in use, down to the end of its page.
