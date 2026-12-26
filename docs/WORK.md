@@ -101,8 +101,13 @@ cleans the recording while it is read, before the checks and the learning; what 
 cleaned: copy floor at 20 to 5 dB -43..-32 / -61..-59 dB, likeness 0.69..0.57 / 0.70..0.64, echo -31 / -47 dB, without noise 0.74 / 0.73; words wrong 1 / 0 of 2,668.
 Wait after the last word on the laptop 0.07 to 0.16 s (nothing else of ours running). Noise about as loud as the voice is refused with the same line as before. A
 voice learnt before is cleaned once, the old recording kept as `mine.before.wav`. Held by `voice/tests/test_speak.py` and `tests/clone_panel.py`.
-Not done: picking the cleanest stretch of a reading, since the model needs exactly the words of the whole sentence.
-Open: a real microphone in a real room; `tests/talk_to_me.py` (uses the subscription).
+Settled: **no stretch of the reading is picked out.** After cleaning, the copy's floor at 20 to 5 dB (-59 to -61 dB) is that of a reading without noise (-58), so
+there is no background left for a better stretch to lose, and a part of the sentence would need its words cut to match. **A real microphone in a real room:** public
+recordings made with an iPad and an iPhone in an office, a conference room and a living room, 19 learnt both ways: background in the recording -30 -> -69 dB, in the copy
+-28 -> -35, likeness of the copy 0.59 -> 0.62, none refused, 3 and 3 words of 285 wrong. A studio recording gives -49 dB and 0.71: the room's echo stays, noise is what
+is taken out. The user's own microphone and voice were not touched. **`tests/talk_to_me.py`** needs the real model and was not run: this work changed nothing the model
+is told or calls, and the call it makes to open the panel, `clone()`, is now made in `tests/clone_panel.py`. On the joined version: `voice/tests` 187 of 187,
+`tests/clone_panel.py` and `tests/own_voice.py` (load 10 to 18; at 40 its last two interruptions were not heard) all passed.
 
 ## G. Every step from the screen to the act
 Asked for on the 25th in the evening: everything around the model in milliseconds, always the same, on a busy laptop too, and from the picture to the act within a second where the model allows it. It goes on until the job is done.
