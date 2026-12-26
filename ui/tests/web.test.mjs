@@ -103,6 +103,8 @@ const backdrop = () => {
   document.body.prepend(d);
 };
 
+// Three parts that share no page, side by side: most of the time is waiting for things to move.
+await Promise.all([(async () => {
 const overlay = await open('overlay.html', 1280, 800);
 const answer = await open('answer.html', 1280, 800);
 await overlay.evaluate(backdrop);
@@ -478,7 +480,7 @@ await test('cursor: a fast flight leaves a streak along its way that fades, a sh
   assert.equal((await fly(200, 300)).length, 0);
   await page.close();
 });
-
+})(), (async () => {
 // ---- answers that race each other, and what must stop by itself
 const fresh = async () => {
   const page = await open('answer.html', 1280, 800);
@@ -624,7 +626,7 @@ await test('cursor: sent somewhere while it is on its way home, it goes there an
   assert.deepEqual(await where(), [300, 600]);
   await page.close();
 });
-
+})(), (async () => {
 const panel = await open('panel.html', 360, 132);
 await panel.evaluate(() => {
   document.documentElement.style.background = '#e9e6e3';
@@ -686,6 +688,14 @@ await test('bead: what it is after stands under it while it works, and moves not
   await send(panel, { t: 'goal', text: '' });
   assert.ok(await goal.isHidden());
   await send(panel, { t: 'state', mode: 'idle' });
+});
+await test('your own voice: its buttons are reported where they end up, not where they are while the panel unfolds', async () => {
+  await send(panel, { t: 'clone', state: 'ready', text: 'Read me.', have: false });
+  const told = (await sent(panel)).filter((m) => m.t === 'bounds').at(-1).controls.find((c) => c.id === 'clone-rec').rect;
+  await panel.waitForTimeout(500);
+  const box = await panel.locator('#clone-rec').boundingBox();
+  assert.ok(box && Math.hypot(told[0] - box.x, told[1] - box.y) < 2 && Math.abs(told[2] - box.width) < 2, JSON.stringify({ told, box }));
+  await send(panel, { t: 'clone', state: '' });
 });
 await test('bead: idle does nothing at all', async () => {
   await panel.mouse.move(0, 131);
@@ -786,6 +796,7 @@ await test('bead: a click opens the field; microphone and quit are there', async
   await panel.waitForTimeout(400);
   assert.ok((await messages()).some((m) => m.t === 'quit'));
 });
+})()]);
 
 await test('no page errors', () => assert.deepEqual(errors, []));
 await browser.close();

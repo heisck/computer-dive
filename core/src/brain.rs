@@ -289,6 +289,13 @@ impl Brain {
         *self.app.talking.borrow()
     }
 
+    pub async fn locked(&self) -> bool {
+        const SAVER: &str = "org.gnome.ScreenSaver";
+        let Some(d) = &self.app.desk else { return false };
+        let r = d.bus.call_method(Some(SAVER), "/org/gnome/ScreenSaver", Some(SAVER), "GetActive", &()).await;
+        r.is_ok_and(|m| m.body().deserialize().unwrap_or(false))
+    }
+
     /// How long they have not touched keyboard and mouse, where that can be told.
     pub async fn idle(&self) -> Option<std::time::Duration> {
         self.app.desk.as_ref()?.idle().await
@@ -1120,6 +1127,7 @@ impl Brain {
         if let Some(secs) = past {
             picture = Some(self.app.past(secs).await);
         }
+        let picture = self.app.with_strip(picture).await;
         if self.moved_on(epoch) {
             return self.finish(&m, true);
         }
@@ -1176,6 +1184,8 @@ impl Brain {
         self.thought();
         self.app.unheard.send_replace(false);
         self.app.unwatch();
+        self.app.end_play();
+        self.app.strip.lock().unwrap().take();
         self.hints.lock().unwrap().clear();
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
         if halted && self.again.load(Ordering::SeqCst) {
@@ -1339,15 +1349,14 @@ impl Brain {
         d.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
         *d.acted.lock().unwrap() = Some("start".into());
         let so_far = d.clone();
-        if !d.aside {
-            self.running.lock().unwrap().push(d.clone());
-        }
+        self.running.lock().unwrap().push(d.clone());
         tokio::spawn(async move {
             let first = me.fed(&mut rx, epoch).await;
             if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| c.trim_start().starts_with("cancel(")) {
                 for r in me.running.lock().unwrap().iter().take_while(|r| !Arc::ptr_eq(r, &d)) {
                     r.end();
                 }
+                me.app.end_play();
                 if let Some(desk) = &me.app.desk {
                     desk.cut();
                 }
@@ -1659,7 +1668,13 @@ impl Brain {
                 self.app.show(v);
                 Value::Null
             }
-            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32, d.quit.clone()).await?.into(),
+            "reflex" if a["code"].is_null() => {
+                if let Some(p) = self.app.end_play() {
+                    p.end().await;
+                }
+                Value::Null
+            }
+            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32, a["tell"].as_f64().map(|t| t as f32), d.quit.clone()).await?.into(),
             "room" => self.app.rooms().await?,
             "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
             "listen" => {
@@ -1891,10 +1906,13 @@ with just the answer. A new program waits for this one to end, unless its first 
         if let Some(secs) = past {
             picture = Some(self.app.past(secs).await);
         }
-        if picture.is_none() && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
+        // How a play went says more than how the screen is after it.
+        let strip = self.app.strip.lock().unwrap().is_some();
+        if picture.is_none() && !strip && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
             self.app.still().await;
             picture = Some(self.app.screenshot(shot.flatten()).await);
         }
+        let picture = self.app.with_strip(picture).await;
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
         crate::mark("result");
         let Some(picture) = picture else { return Ok(Out::Text(text)) };

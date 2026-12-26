@@ -56,4 +56,4 @@ for j in sorted(jobs, key=lambda j: (j["name"], j["way"])):
 print("\nPER BRAIN")
 for w in turns:
     g = [j for j in jobs if j["way"] == w and j.get("said")]; secs = [float(m[1]) for j in g if (m := re.match(r"([\d.]+) s", j["said"].get("comes to an end", (0, ""))[1]))]
-    print(f"{w:36} right {sum(bool(j['said'].get('done right', (0,))[0]) for j in g)} of {len(g)}, jobs with a failed program {sum(bool(j['failed']) for j in g)}, turns a job {statistics.mean([len(j['turns']) for j in g] or [0]):.1f}, job {statistics.median(secs or [0]):.1f} s (sum {sum(secs):.0f}), {sum(j['usd'] for j in g) * 100:.1f} c")
+    print(f"{w:36} right {sum(bool(j['said'].get('done right', (0,))[0]) for j in g)} of {len(g)}, jobs with a failed program {sum(bool(j['failed']) for j in g)}, turns a job {statistics.mean([len(j['turns']) for j in g] or [0]):.1f}, pictures asked for {sum('picture(' in t['code'] for j in g for t in j['turns'])}, job {statistics.median(secs or [0]):.1f} s (p95 {q(secs, .95):.1f}, sum {sum(secs):.0f}), {sum(j['usd'] for j in g) * 100:.1f} c")

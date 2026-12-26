@@ -15,7 +15,7 @@
   const unhinted = (name) => {
     const m = /^([\s\S]*)\(([^(]*)\)[\s\u200e-\u202f]*$/.exec(name);
     const bare = m?.[1].replace(/[\s\u200e-\u202f]+$/, "");
-    return bare?.trim() && !norm(m[2]).split(" ").some((w) => BEYOND.has(w)) ? bare : null;
+    return m && bare?.trim() && !norm(m[2]).split(" ").some((w) => BEYOND.has(w)) ? bare : null;
   };
   /** Both as norm() gives them. */
   const raw = (q, n) => {

@@ -303,6 +303,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), crate::system::swift_way(&d.bus, false)).await;
     }
     let _ = std::fs::remove_file(&sock);
+    if let Some(d) = &app.desk {
+        d.end_paste().await;
+    }
     Ok(())
 }
 
@@ -571,7 +574,7 @@ impl Hub {
             }
             ("ctl", "reflex") => {
                 let area = m["area"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|f| f as i32)).collect::<Option<Vec<_>>>()).and_then(|v| v.try_into().ok());
-                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32, Default::default()).await;
+                let r = self.app.reflex(m["code"].as_str().unwrap_or_default(), area, m["seconds"].as_f64().unwrap_or(10.0) as f32, None, Default::default()).await;
                 let _ = tx.send(json!({"ok": r.is_ok(), "r": r.unwrap_or_else(|e| format!("{e:#}"))}));
                 let _ = tx.send(json!({"t": "end"}));
             }

@@ -68,7 +68,8 @@
     erase: (id) => { host("erase", { id }); },
     widget: (id, html, o) => { host("widget", { ...o, id, html }); },
     reflex: (fn, o) => {
-      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; const mem = ${JSON.stringify(o?.mem ?? {})}, play = ${fn}; function frame(s, io) { log ??= io.log; return play(s, io, mem); }` : fn });
+      if (fn === null) return host("reflex", { code: null });
+      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; globalThis.mem = { ...globalThis.__mem, ...${JSON.stringify(o?.mem ?? {})} }; const play = ${fn}; function frame(s, io) { log ??= io.log; return play(s, io, globalThis.mem); }` : fn });
       // What came of it, to take apart; put in a text it reads as it came.
       try { const r = JSON.parse(got); return r && typeof r === "object" ? Object.defineProperty(r, "toString", { value: () => got }) : got; } catch { return got; }
     },
@@ -86,7 +87,7 @@
       if (typeof what === "number") return void host("sleep", { ms: what, rest: guessed() });
       if (typeof what !== "function") return act({ do: "wait", text: String(what), ms });
       for (const end = Date.now() + (ms ?? 10000); ;) {
-        let v; try { v = what(); } catch (e) { if (!/^(the page went away|that tab was closed)/.test(words(e))) throw e; }     // to the next page, or a window that closed itself
+        let v; try { v = what(); } catch (e) { if (!words(e).startsWith("the page went away")) throw e; }     // on its way to the next page
         if (v) { host("met"); return v; }
         if (Date.now() > end) throw new Error(`still not so after ${ms ?? 10000} ms`);
         host("sleep", { ms: 40 });
@@ -132,6 +133,7 @@
     toString() { return this.all.map((p) => p.map((x) => encodeURIComponent(x).replace(/%20/g, "+")).join("=")).join("&"); }
   }
   class URL {
+    protocol = ""; host = ""; hostname = ""; port = ""; pathname = ""; hash = "";
     constructor(url, base) {
       let s = String(url).trim();
       if (!/^[a-z][\w+.-]*:/i.test(s)) {
@@ -139,7 +141,7 @@
         const b = new URL(base), dir = b.pathname.slice(0, b.pathname.lastIndexOf("/") + 1);
         s = s.startsWith("//") ? b.protocol + s : s.startsWith("/") ? b.origin + s : s.startsWith("?") ? b.origin + b.pathname + s : s.startsWith("#") ? b.origin + b.pathname + b.search + s : b.origin + dir + s;
       }
-      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^\/?#@]*)@)?([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
+      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^/?#@]*)@)?([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
       if (!m) throw new TypeError(`"${s.slice(0, 80)}" is not an address`);
       const [, protocol, user = "", host = "", path, search = "", hash = ""] = m, port = /:(\d*)$/.exec(host)?.[1] ?? "";
       const out = [];

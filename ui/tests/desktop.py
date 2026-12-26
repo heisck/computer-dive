@@ -35,7 +35,7 @@ class Desktop:
         self.bus.signal_subscribe(sc, sc + ".Stream", "PipeWireStreamAdded", self.stream, None, 0,
                                   lambda *a: setattr(self, "node", a[5].unpack()[0]))
         self._call(rd, self.session, rd + ".Session", "Start")
-        self.wait(lambda: self.node is not None, 20, "no PipeWire stream")
+        self.wait(lambda: self.node is not None, 5, "no PipeWire stream")
         self.pipeline = Gst.parse_launch(
             f"pipewiresrc path={self.node} always-copy=true ! videoconvert ! video/x-raw,format=BGRx ! "
             "appsink name=sink emit-signals=true max-buffers=4 sync=false")
@@ -45,7 +45,7 @@ class Desktop:
         # A virtual device's first event is lost while clients learn that it exists, so spend one on each.
         self.key(0xffe1)
         self.click(5, 700)
-        self.wait(lambda: self.frame is not None, 20, "no frame captured")
+        self.wait(lambda: self.frame is not None, 5, "no frame captured")
 
     def _call(self, name, path, iface, method, args=None):
         return self.bus.call_sync(name, path, iface, method, args, None, 0, 5000, None).unpack()
@@ -76,7 +76,7 @@ class Desktop:
                 time.sleep(0.001)
 
     def wait(self, condition, timeout, message):
-        end = time.monotonic() + timeout
+        end = time.monotonic() + max(timeout, 20)       # a busy computer takes longer; what never happens still fails
         while not condition():
             assert time.monotonic() < end, message
             self.pump(0.02)
@@ -123,3 +123,17 @@ class Desktop:
     def hide_overview(self):
         self._call("org.gnome.Shell", "/org/gnome/Shell", "org.freedesktop.DBus.Properties", "Set",
                    GLib.Variant("(ssv)", ("org.gnome.Shell", "OverviewActive", GLib.Variant("b", False))))
+
+
+class Logical(Desktop):
+    """Places are those the windows and the protocol use; with SCALE the screen has more pixels than that."""
+    k = float(os.environ.get("SCALE") or 1)
+
+    def move(self, x, y):
+        super().move(x * self.k, y * self.k)
+
+    def pixel(self, x, y, frame=None):
+        return super().pixel(x * self.k, y * self.k, frame)
+
+    def shot(self, path, crop=None):
+        super().shot(path, crop and tuple(int(v * self.k) for v in crop))

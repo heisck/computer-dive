@@ -4,16 +4,28 @@
 <h1>What comes after</h1><p><button onclick="go()">Go</button> <a href="#a">Help</a> <a href="#b">Orders</a> <input placeholder="Search"></p>
 <div id="out">nothing yet</div><div id="side"></div><ul id="list"></ul>
 <script>
-// after.html?KIND: what a click on Go brings. Something beside it may move all the time.
+// after.html?KIND: what a click on Go brings. Something beside it may move all the time. A number after a kind: so many ms later (answer800, pictures500, skeleton800).
+// When it was clicked, when the answer was drawn and when the last of it was, goes to /times once all of it is over.
 const kind = location.search.slice(1) || "at-once", out = document.getElementById("out"), side = document.getElementById("side"); let n = 0; document.title = "after " + kind;
 document.getElementById("list").innerHTML = Array.from({length: 14}, (_, i) => `<li>Order ${1000 + i} for <a href="#o${i}">customer ${i + 1}</a>, paid, ${i * 3 + 2} kg</li>`).join("");
-const answer = (k, more = "") => { out.style.background = k % 2 ? "#fd8" : "#8df"; out.textContent = "answer number " + k + more; };
+const late = Number(kind.match(/\d+$/)?.[0]), what = kind.replace(/\d+$/, ""); let at = null;
+const drawn = (name) => requestAnimationFrame(() => requestAnimationFrame(() => { if (at) { at[name] ??= Date.now(); at.last = Date.now(); } }));
+const begun = () => { at = {click: Date.now()}; if (location.protocol == "http:" && !location.search.includes("&")) setTimeout(() => fetch("/times?" + JSON.stringify(at)), 1700 + (late || 0)); };
+const answer = (k, more = "") => { out.style.background = k % 2 ? "#fd8" : "#8df"; out.textContent = "answer number " + k + more; drawn("need"); };
 function film(w, h) { const c = document.createElement("canvas"); c.width = w; c.height = h; side.append(c); const g = c.getContext("2d"); let t = 0;
   (function draw() { t++; for (let y = 0; y < h; y += 20) for (let x = 0; x < w; x += 20) { g.fillStyle = `hsl(${(x + y + t * 4) % 360} 60% ${40 + (x * y + t) % 30}%)`; g.fillRect(x, y, 20, 20); } requestAnimationFrame(draw); })(); }
 if (kind == "spinner") side.innerHTML = '<div class="spin"></div>';
 if (kind == "film") film(640, 360);
 if (kind == "game") film(1400, 760);
-function go() { const k = ++n;
+if (kind == "carousel") { side.innerHTML = '<div style="width:500px;height:300px;overflow:hidden"><div id="belt" style="display:flex;transition:transform .4s">' + ["#c44", "#4a4", "#44c"].map((c, i) => `<div style="flex:0 0 500px;height:300px;background:${c};color:#fff;font-size:40px">Offer ${i + 1}</div>`).join("") + "</div></div>"; let i = 0; setInterval(() => belt.style.transform = `translateX(-${++i % 3 * 500}px)`, 1500); }
+if (kind == "lazy") { out.remove(); document.body.insertAdjacentHTML("beforeend", Array.from({length: 40}, (_, i) => `<div style="height:260px"><img loading="lazy" src="/picture?400&${i}" width="300" height="200"><p>${i == 2 ? "answer number 1" : "Thing " + (i + 1)}</p></div>`).join(""));
+  addEventListener("scroll", () => { if (!at) { begun(); drawn("need"); addEventListener("load", () => drawn("last"), true); } }); }
+const pictures = (k) => { out.insertAdjacentHTML("beforeend", "<br>" + [1, 2, 3].map((i) => `<img src="/picture?${late}&${k}${i}" width="180" height="120" onload="drawn('last')">`).join(" ")); };
+function go() { const k = ++n; begun();
+  if (what == "answer") return fetch("/in?" + late + "&" + k).finally(() => answer(k));
+  if (what == "pictures") return answer(k), pictures(k);
+  if (what == "skeleton") { out.innerHTML = '<style>@keyframes g{50%{opacity:.4}}.bone{height:40px;margin:12px;background:#ccc;animation:g 1s infinite}</style>' + '<div class="bone"></div>'.repeat(3); return fetch("/in?" + late + "&" + k).finally(() => answer(k)); }
+  if (what == "grows") { out.textContent = ""; for (let i = 0; i < 8; i++) setTimeout(() => { out.insertAdjacentHTML("beforeend", `<div style="font-size:16px">${i ? "row " + i : "answer number " + k}</div>`); drawn("need"); }, i * 120); return; }
   if (kind == "idle") return;
   if (kind == "fade") { out.style.transition = "background .4s"; out.style.background = k % 2 ? "#f88" : "#8f8"; setTimeout(() => out.textContent = "answer number " + k, 400); }
   else if (kind == "pieces") { answer(k); for (let i = 1; i < 5; i++) setTimeout(() => answer(k, " part 2 3 4 5".slice(0, 5 + i * 2)), i * 90); }

@@ -399,14 +399,16 @@ async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
     let title: String = was["title"].as_str().unwrap_or_default().chars().take(50).collect();
     let which = format!("{} (\"{title}\")", was["app"].as_str().unwrap_or("the window"));
     let shape = |w: &Value| ["x", "y", "w", "h", "workspace", "minimized"].map(|k| w[k].clone());
-    let end = Instant::now() + Duration::from_millis(if op == "close" { 3000 } else { 800 });
+    // A new window is not taken to the front before it is drawn, which takes a busy computer a while.
+    let end = Instant::now() + Duration::from_millis(if matches!(op, "close" | "raise") { 3000 } else { 800 });
     while Instant::now() < end {
         // Without our extension there is nothing to go by.
         let Ok(all) = d.windows().await else { return Ok(format!("{op} {which}; whether it did can't be told here")) };
         let done = match (op, all.iter().find(|w| w["id"] == was["id"])) {
             ("close", now) => now.is_none(),
             (_, None) => bail!("{which} is gone"),
-            ("minimize", Some(w)) => w["minimized"] == true,
+            // Another one gets the keyboard a moment later.
+            ("minimize", Some(w)) => w["minimized"] == true && (w["focused"] != true || end - Instant::now() < Duration::from_millis(600)),
             ("raise", Some(w)) => w["focused"] == true,
             (_, Some(w)) => shape(w) != shape(was),
         };
