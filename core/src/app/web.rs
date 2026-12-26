@@ -49,6 +49,12 @@ fn blank(url: &str) -> bool {
     url.is_empty() || ["about:blank", "about:newtab", "about:home", "about:privatebrowsing"].contains(&url) || url.starts_with("chrome://new-tab") || url.starts_with("chrome://newtab")
 }
 
+/// Whether the browser's field for the address holds just this one, or doesn't tell. Some leave out how it begins.
+fn holds(field: &str, url: &str) -> bool {
+    let plain = |u: &str| bare(u.trim().trim_start_matches("https://").trim_start_matches("http://")).to_string();
+    field.is_empty() || plain(field) == plain(url)
+}
+
 /// Firefox keeps the address it could not load; only the title tells.
 fn failed(url: &str, title: &str) -> bool {
     title == "Problem loading page" || url.starts_with("chrome-error:") || url.starts_with("about:neterror") || url.starts_with("about:certerror")
@@ -193,7 +199,7 @@ impl App {
         let patience = Duration::from_secs(if mine.is_empty() { 20 } else { 10 });
         // A new tab, or the one that is being sent elsewhere: not one that was there and does something by itself.
         let ours = |p: &a11y::Page| same || known.is_empty() || p.front().is_some_and(|t| !known.contains(t));
-        let (mut raised, mut mute, mut asked, mut broken, mut coming) = (0, None::<Instant>, Instant::now(), None::<Instant>, None::<Instant>);
+        let (mut raised, mut mute, mut asked, mut broken, mut coming, mut nameless) = (0, None::<Instant>, Instant::now(), None::<Instant>, None::<Instant>, None::<Instant>);
         loop {
             tokio::time::sleep(Duration::from_millis(20)).await;
             let now = self.windows().await;
@@ -218,6 +224,13 @@ impl App {
                             }
                             *self.tab.lock().unwrap() = p.front().cloned();
                             bail!("{host} did not load: {title}");
+                        }
+                        // The page that was there may only have changed its own address. And until it is called something the tab goes by its address: whether
+                        // it failed isn't known yet.
+                        let old = was.as_ref().is_some_and(|w| w.0 == p.at) && bare(&p.url) != bare(url);
+                        let unnamed = title.is_empty() || bare(&p.url).starts_with(bare(title));
+                        if old && began.elapsed() < Duration::from_millis(1500) || unnamed && nameless.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(400) {
+                            continue;
                         }
                         *self.tab.lock().unwrap() = p.front().cloned();
                         self.seen_tab(&p);
@@ -289,15 +302,29 @@ impl App {
         if !self.has_keys(window).await {
             return Ok(false);
         }
-        d.key("ctrl+l").await?;
-        if !a.gets(&bar, a11y::FOCUSED).await || !self.has_keys(window).await {
-            return Ok(false);
-        }
-        d.write(url, false, unseen_keep()).await?;
-        // Or what it guesses the rest to be goes along.
-        d.key("Delete").await?;
-        if !self.has_keys(window).await {
-            return Ok(false);
+        // A page that changes its address in that very moment has it written anew, and ours stands beside it: then once more.
+        for last in [false, true] {
+            d.key("ctrl+l").await?;
+            if !a.gets(&bar, a11y::FOCUSED).await || !self.has_keys(window).await {
+                return Ok(false);
+            }
+            d.write(url, false, unseen_keep()).await?;
+            // Or what it guesses the rest to be goes along.
+            d.key("Delete").await?;
+            let end = Instant::now() + Duration::from_secs(1);
+            while !holds(&a.held(&bar).await, url) && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if !self.has_keys(window).await {
+                return Ok(false);
+            }
+            if Instant::now() < end {
+                break;
+            }
+            if last {
+                d.key("Escape").await?;
+                return Ok(false);
+            }
         }
         d.key("Enter").await?;
         Ok(true)
