@@ -252,7 +252,7 @@ pub struct Moved {
     pub far: f64,
     /// When it last moved.
     pub since: Instant,
-    /// The same with what moves by itself.
+    /// The same with what moves by itself: a wait is over only after a sign that says to wait, though a look isn't held up by one.
     pub any: Instant,
     /// The same as `since` with what the eye hardly sees: the end of a fade, after which the rest may come.
     pub faint: Instant,
@@ -347,7 +347,7 @@ impl Watch {
         loop {
             let m = self.now();
             let quiet = if m.far > NEW { 180 } else { 600 };
-            if m.far > SAME && m.since.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
+            if m.far > SAME && m.any.max(done).elapsed() >= Duration::from_millis(quiet) || !self.lives() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(12)).await;

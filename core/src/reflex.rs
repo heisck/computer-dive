@@ -180,6 +180,9 @@ const EACH: Duration = Duration::from_millis(100);
 const KEPT: usize = 50;
 /// How long before the last movement those are from that are shown, in ms.
 const BACK: [f64; 6] = [3500.0, 2200.0, 1300.0, 700.0, 300.0, 0.0];
+/// So long clicks and keys may change nothing, in ms, before it is told.
+const IN_VAIN: f64 = 5000.0;
+const VAIN: &str = "for 5 s nothing has changed, whatever it pressed";
 
 /// What is needed to tell how it went without another look.
 #[derive(Default)]
@@ -191,6 +194,8 @@ struct Past {
     /// Only what was new: after the end of a game nothing more comes, and the seconds before it stay.
     pics: VecDeque<(f64, Vec<u8>)>,
     did: VecDeque<(f64, String, u32)>,
+    /// Clicks and keys since anything was new: when the first was, and how many.
+    vain: Option<(f64, u32)>,
 }
 
 impl Past {
@@ -219,6 +224,7 @@ impl Past {
         }
         (self.step, self.size) = (step, (w, h));
         if !same {
+            self.vain = None;
             self.pics.push_back((at, rgb));
             if self.pics.len() > KEPT {
                 self.pics.pop_front();
@@ -226,7 +232,15 @@ impl Past {
         }
     }
 
+    /// Whether it clicks and presses keys and nothing comes of it: the game is over, or waits for something else. One that only waits does nothing.
+    fn in_vain(&self, at: f64) -> bool {
+        self.vain.is_some_and(|(first, n)| n >= 5 && at - first > IN_VAIN)
+    }
+
     fn act(&mut self, at: f64, what: String) {
+        if !what.starts_with("move") {
+            self.vain = Some(self.vain.map_or((at, 1), |v| (v.0, v.1 + 1)));
+        }
         // Moving on, or the same again, is one thing.
         let kind = |w: &str| w.split(' ').next().unwrap_or_default().to_string();
         match self.did.back_mut().filter(|d| d.1 == what || what.starts_with("move") && kind(&d.1) == "move") {
@@ -552,8 +566,13 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
                     if since.elapsed().as_secs_f32() > order.seconds {
                         return Ok(Next::Over("time is up".into()));
                     }
-                    if order.tell.is_some_and(|n| since.elapsed().as_secs_f32() > n) && let Some(d) = done.take() {
-                        let _ = d.send((Ok(report("it plays on".into(), &mut costs, &memory(&ctx))), t.past.borrow().strip()));
+                    let vain = t.past.borrow().in_vain(t.at.get());
+                    if (vain || order.tell.is_some_and(|n| since.elapsed().as_secs_f32() > n)) && let Some(d) = done.take() {
+                        let how = if vain { format!("{VAIN}; it plays on") } else { "it plays on".into() };
+                        let _ = d.send((Ok(report(how, &mut costs, &memory(&ctx))), t.past.borrow().strip()));
+                        t.past.borrow_mut().vain = None;
+                    } else if vain {
+                        return Ok(Next::Over(VAIN.into()));
                     }
                     if let Ok(o) = orders.try_recv() {
                         return Ok(Next::Other(o));

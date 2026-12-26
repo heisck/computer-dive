@@ -27,11 +27,11 @@ gap = float(next((x[4:] for x in clips if x.startswith("gap=")), 1.2 if model ==
 joined = os.path.join(os.environ["XDG_RUNTIME_DIR"], "joined.wav")
 with wave.open(joined, "wb") as o:
     for n in names:
-        with wave.open(str(REPO / f"voice/tests/clips/{n}.wav")) as w:
+        with wave.open(str(local(f"voice/tests/clips/{n}.wav"))) as w:
             if n == names[0]: o.setparams(w.getparams())
             o.writeframes(w.readframes(w.getnframes())); o.writeframes(bytes(int(w.getframerate() * gap) * w.getsampwidth() * w.getnchannels()))
 print("clips:", names, flush=True)
-p = subprocess.run([REPO / "stt/.venv/bin/python", REPO / "voice/dive_voice.py", "--wav", joined], env=env, capture_output=True, text=True, timeout=100)
+p = subprocess.run([local("stt/.venv/bin/python"), REPO / "voice/dive_voice.py", "--wav", joined], env=env, capture_output=True, text=True, timeout=100)
 if p.returncode: print(p.stderr[-600:])
 busy = lambda: c.ask({"t": "busy"})[0]["busy"]; end = time.time() + 12
 while busy() and time.time() < end: time.sleep(.05)

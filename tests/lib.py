@@ -3,6 +3,10 @@ import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time
 REPO = pathlib.Path(__file__).resolve().parent.parent
 BIN = pathlib.Path(os.environ.get("DIVE_BIN") or REPO / "core/target" / os.environ.get("DIVE_BUILD", "release") / "dive")
 FIXTURE = (REPO / "tests/fixture.html").as_uri()
+def local(path):
+    """Something git leaves out, such as the venv or the recordings: a worktree has none of its own, so the main checkout's serve."""
+    if (REPO / path).exists(): return REPO / path
+    return pathlib.Path(subprocess.check_output(["git", "-C", REPO, "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()).parent / path
 
 class Core:
     def __init__(self, *args, url="about:blank", env=None):

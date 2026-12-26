@@ -36,6 +36,11 @@ for name, code in [
     fresh(); go(coming(2500))  # late enough that a slow look on a loaded machine still comes before it
     r, took = go(code); check(name, took, 0.3, 3.8); check("  and what it waited for is there", float("Arrived at last" in r), 1, 1); "Arrived at last" in r or print(r[:1500])
 
+# A sign that goes round until the thing is there is waited out, though it soon counts as moving by itself.
+for name, code in [("a sign that goes round after a click", 'click("Subscribe"); wait(5000)'), ("and as the first statement", "wait(5000)")]:
+    fresh(); go(coming(4000, busy=3900))
+    r, took = go(code + '; log("there:", page(() => !!document.querySelector("h1.late")))'); check(name, float("there: true" in r), 1, 1); check("  and the wait ends once it is", took, 0.3, 4.9)
+
 fresh()
 _, took = go('click("Subscribe"); say("there"); wait(3000)'); check("words said in between", took, 0, 1.5)
 go(coming(600))
@@ -50,6 +55,11 @@ _, took = go("pace()"); check("and a loop in a function of its own, from its sec
 # Over 5 s: only what was seen at work for a while and then stayed done.
 go(coming(3500, busy=3400))
 r, took = go('click("Subscribe"); wait(20000)'); check("a long wait for a job seen to end", took, 5.5, 9.5); check("  and its result is there", float("Arrived at last" in r), 1, 1)
+# A caret that blinks all along is no work: the job is still seen to end.
+go("""page(() => { const c = document.body.appendChild(document.createElement("div")); c.id = "caret"; c.style.cssText = "position:fixed;left:40px;bottom:40px;width:2px;height:24px;background:#000"; window.blink = setInterval(() => c.style.opacity ^= 1, 500); })""")
+fresh(); go(coming(3500, busy=3400))
+_, took = go('click("Subscribe"); wait(20000)'); check("so is one beside a blinking caret", took, 5.5, 9.5)
+go('page(() => { clearInterval(window.blink); document.querySelector("#caret").remove(); })')
 fresh(); go(coming(600))
 _, took = go('click("Subscribe"); wait(7000)'); check("not for one change, however large", took, 7, 8.5)
 fresh(); go(coming(1200, busy=1100))
