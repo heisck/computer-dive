@@ -91,6 +91,11 @@ export class Hand {
     _late = [];
     /** The time that the motion bears which `_pose` last put there. */
     _stood = 0;
+    /** Until GNOME has been through that motion, and what says so; when it was put there. @type {Promise<any> | null} */
+    _landing = null;
+    /** @type {(() => void) | null} */
+    _landed = null;
+    _putAt = 0;
     /** When we last pressed one. @type {number[]} */
     _pressed = [];
     /** When we last let go of a button. */
@@ -233,8 +238,17 @@ export class Hand {
             return;
         this._posed = true;
         this._stood = there.get_time_us();
+        this._landing = new Promise(done => {
+            const landed = this._landed = () => {
+                if (this._landed === landed)
+                    this._landed = null;
+                done(null);
+            };
+            sleep(LOST_MS).then(landed);
+        });
         this._watching();
         there.put();
+        this._putAt = now();
     }
 
     /** GNOME learns again where the pointer is. */
@@ -248,7 +262,7 @@ export class Hand {
      * right moment, and once each time.
      */
     _watching() {
-        if (!this._trip && !this._down && !this._lifting && !this._posed && !this._kept.length && !this._late.length) {
+        if (!this._trip && !this._down && !this._lifting && !this._posed && !this._landed && !this._kept.length && !this._late.length) {
             if (this._watch)
                 this._idle.remove_watch(this._watch);
             this._watch = 0;
@@ -273,6 +287,9 @@ export class Hand {
             const [x, y] = event.get_coords();
             if (this._through && event.get_time_us() >= this._through.at)
                 this._through.done();
+            // One made after it was put there comes after it, or in its stead: GNOME makes one of motions that follow each other.
+            if (event.get_time_us() === this._stood || event.get_time_us() > this._putAt)
+                this._landed?.();
             if (event.get_time_us() === this._stood) {
                 // Only what `_pose` put there, which may come when the next trip has begun: nobody has moved.
                 this._posed = true;
@@ -530,8 +547,9 @@ export class Hand {
 
     /** Returns once nothing else is under way. */
     async _turn() {
-        while (this._busy)
-            await (this._over ?? sleep(3));
+        // A copy still on its way would come between our next motion and its press, and send X11 apps on by the whole distance.
+        while (this._busy || this._landed)
+            await (this._busy ? this._over ?? sleep(3) : this._landing);
         await this._settle();
     }
 
@@ -754,6 +772,7 @@ export class Hand {
         if (this._device && this._down)
             this._back();
         this._arrived();
+        this._landed?.();
         this._posed = false;
         this._kept = [];
         this._late = [];
