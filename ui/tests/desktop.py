@@ -45,7 +45,12 @@ class Desktop:
         # A virtual device's first event is lost while clients learn that it exists, so spend one on each.
         self.key(0xffe1)
         self.click(5, 700)
-        self.wait(lambda: self.frame is not None, 5, "no frame captured")
+        # A picture only comes when something changes, and what changed before the stream was ready is not told of again.
+        for i in range(10):
+            if self.frame is None:
+                self.move(6 + i, 700)
+                self.pump(2 if i else 1)
+        assert self.frame is not None, "no frame captured"
 
     def _call(self, name, path, iface, method, args=None):
         return self.bus.call_sync(name, path, iface, method, args, None, 0, 5000, None).unpack()
