@@ -28,13 +28,17 @@ def start():
     n = {k: sum(x[1] for x in talk if x[0] == k) for k in ("text", "image")}; pictures = sum(x[0] == "image" for x in talk)
     note(sent="step", text=n["text"], image=n["image"], pictures=pictures, whole=system + n["text"] + n["image"])
     event({"type": "message_start", "message": {"usage": {"input_tokens": (system + n["text"]) // 4 + 1000 * pictures}}})
-for line in sys.stdin:
+later = []
+while line := later.pop(0) if later else sys.stdin.readline():
     m = json.loads(line)
     if m["type"] == "control_request": out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}}); continue
     if m["type"] != "user": continue
     content = m["message"]["content"]
     if content == "/clear": talk = []; note(sent="clear"); out({"type": "result", "subtype": "success", "is_error": False, "result": "", "usage": {}}); continue
-    said = content if isinstance(content, str) else content[0]["text"]; talk += parts(content)
+    said = content if isinstance(content, str) else content[0]["text"]
+    # The listener always finds that it is for us; without a verdict from it, typed words would wait for one.
+    if said.startswith("Doing: "): event({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "you"}}); out({"type": "result", "subtype": "success", "is_error": False, "result": "you", "usage": {}, "duration_ms": 1}); continue
+    talk += parts(content)
     note(sent="ask", letters=len(said), picture=sum(n for k, n in parts(content) if k == "image"), said=said[:200], last=said[-20000:])
     out({"type": "system", "subtype": "init"}); start()
     code = next((c for a, c in asks.items() if a in said), None)
@@ -47,6 +51,6 @@ for line in sys.stdin:
         if not os.environ.get("FAKE_EAGER"): time.sleep(.05)  # the real one is some time about it, too
         r = rpc("tools/call", {"name": "go", "arguments": {"code": code}, "_meta": {"claudecode/toolUseId": tool}}); talk += parts(r.get("content") or [])
         out({"type": "control_request", "request_id": tool, "request": {"subtype": "hook_callback", "callback_id": "over", "input": {}}})
-        while (a := json.loads(sys.stdin.readline())).get("type") != "control_response": pass
+        while (a := json.loads(l := sys.stdin.readline())).get("type") != "control_response": later.append(l)  # said meanwhile
         if a["response"].get("response", {}).get("continue") is not False: start()
     out({"type": "result", "subtype": "success", "is_error": False, "result": "-", "usage": {}, "duration_ms": 1})
