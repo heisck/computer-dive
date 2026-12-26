@@ -180,23 +180,15 @@
     return found.filter((el) => { const n = name(el); return n ? !twice(el, n, set) : TEXTY.has(role(el)); })
       .map((el) => ({ id: String(idOf(el)), role: role(el), name: name(el), value: clean(value(el), 60), state: state(el).join(", "), to: el.href || undefined }));
   };
-  const norm = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const norm = (s) => __match.norm((s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""));
   const HINT = { button: ["button", "summary", "tab", "menuitem"], link: ["link"], box: ["textbox", "searchbox", "combobox"], field: ["textbox", "searchbox", "combobox"], bar: ["searchbox", "textbox", "combobox"], input: ["textbox", "searchbox", "combobox"], tab: ["tab"], checkbox: ["checkbox", "switch"], menu: ["button", "menuitem", "combobox"], video: ["link"], icon: ["button", "link"], option: ["option", "menuitem", "radio"] };
   const ORD = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1, "1st": 0, "2nd": 1, "3rd": 2, top: 0 };
   // Scores how well an element fits "Subscribe", "search box", "first video"... 0 means no.
-  const BEYOND = new Set("all later everything forever permanently anyway selected others without not no dont and as never always out".split(" "));
-  const FINAL = new Set("delete remove discard erase clear reset send pay buy purchase order submit publish post follow unfollow block report merge format empty revoke deactivate uninstall transfer withdraw".split(" "));
-  const SENT = new Set("message email reply comment form".split(" "));
-  const score = (q, hint, n, r) => {
+  /** matching.js, and what only a page can tell: the kind asked for, and that a thing of no kind is less likely meant. `said`: the name as written. */
+  const score = (q, hint, said, r) => {
     if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
-    if (!n) return 0;
-    if (n === q) return 100 + (hint ? HINT[hint].includes(r) ? 12 : -8 : 0) - (r === "item" ? 6 : 0);
-    // As matching.rs: more in a name than was asked can mean something else, and what can't be taken back goes by its whole name.
-    const asked = q.split(" "), beyond = n.split(" ").filter((b) => !asked.includes(b) && !asked.includes(b.replace(/e?s$/, "")));
-    if (beyond.some((b) => BEYOND.has(b)) || asked.length === 1 && FINAL.has(q) && !beyond.every((b) => b === "now" || /^(send|post|submit)$/.test(q) && SENT.has(b))) return 0;
-    let s = n.startsWith(q + " ") ? 84 : (" " + n + " ").includes(" " + q + " ") ? 74 : 0;
-    if (!s) { const w = q.split(" "), nw = n.split(" "); const hit = w.filter((a) => nw.some((b) => a === b || (a.length > 3 && b.startsWith(a)) || (b.length > 4 && a.startsWith(b)))).length; if (hit === w.length) s = 64; else if (w.length > 2 && hit / w.length >= 0.7) s = 50; }
-    if (s && s < 100) s -= Math.min(10, (n.length - q.length) / 12);
+    const bare = __match.unhinted(said);
+    let s = Math.max(__match.raw(q, norm(said)), bare === null ? 0 : __match.raw(q, norm(bare)) - 1);
     if (s && hint) s += HINT[hint].includes(r) ? 12 : -8;
     if (s && r === "item") s -= 6;
     return s;
@@ -230,8 +222,6 @@
     }
     return hand;
   };
-  /** A name without how many there are of something, as matching.rs has it. */
-  const countless = (n) => norm(String(n).toLowerCase().replace(/\(\d+\+?\)|\b\d+\+? (new|unread|more|notifications?|messages?)\b/g, "$1"));
   /** What a click at a point lands on. `frame`: the window's place on the screen, of which the point then is one; `x`, `y` of the answer: where to click. */
   const under = (x, y, frame) => {
     let [dx, dy] = [0, 0];
@@ -274,13 +264,13 @@
     for (const all of [false, true]) {
       for (const { el, b } of collect(all)) {
         if (all && onScreen(b)) continue;
-        const r = role(el), n = norm(name(el));
+        const r = role(el), said = name(el), n = norm(said);
         if (field && !TEXTY.has(r)) continue;
-        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, n, r), score(p.q, p.hint, n, r));
+        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, said, r), score(p.q, p.hint, said, r));
         if (p.q === "search" && r === "searchbox") s = Math.max(s, 90);
         if (!s) continue;
         if (!all && !hittable(el, b)) s -= 25;
-        cands.push({ el, b, s, r });
+        cands.push({ el, b, s, r, said });
       }
       if (cands.some((c) => c.s >= 50) || (cands.length && !p.q)) break;
     }
@@ -291,12 +281,19 @@
       return c ? { el: c.el, s: c.s, n: 1 } : null; }
     // Its words have changed since it was seen: what stands where it stood, if it still is the same thing but for a count.
     if (!cands.some((c) => c.s >= 45) && !field) for (const w of was.values()) {
-      if (w[2] === undefined || score(p.full, null, w[1], w[0]) < 84) continue;
+      if (w[2] === undefined || score(p.full, null, w[4], w[0]) < 84) continue;
       const el = control(deep(w[2], w[3]));
-      if (el && role(el) === w[0] && countless(w[4]) && countless(name(el)) === countless(w[4])) return { el, s: 100, n: 1 };
+      if (el && role(el) === w[0] && __match.countless(w[4]) && __match.countless(name(el)) === __match.countless(w[4])) return { el, s: 100, n: 1 };
     }
     cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
-    const best = cands[0]; const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
+    const best = cands[0];
+    // Two that score alike under different names: pressing either could be wrong.
+    if (best.s >= 45 && best.s < 90) {
+      const near = cands.filter((c) => c.s > best.s - 3 && c.said && (c === best || !c.el.contains(best.el) && !best.el.contains(c.el) && !(c.el.href && c.el.href === best.el.href)));
+      const { ties } = __match.best(45, near.map((c) => [c.s, c.said, c]));
+      if (ties) return { ties };
+    }
+    const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
     return { el: best.el, s: best.s, n };
   };
   const topBox = (el) => { let [x, y, w, h] = box(el, 0, 0); for (let win = el.ownerDocument.defaultView; win !== window && win.frameElement; win = win.parent) { const r = win.frameElement.getBoundingClientRect(); x += r.x; y += r.y; } return [x, y, w, h]; };
@@ -320,8 +317,8 @@
     if (t?.localName === "iframe") { let from = ""; try { from = new URL(/** @type {any} */ (t).src).host; } catch { /* no address */ } return clean(/** @type {any} */ (t).title || (from ? "a frame from " + from : "a frame"), 60); }
     return clean((t && (t.ariaLabel || t.querySelector?.("h1,h2,h3")?.textContent || /** @type {HTMLElement} */ (t).innerText)) || "something else", 60);
   };
-  const target = (on, opt) => { const f = find(on, opt); return f?.gone ? { gone: true } : f ? describe(f, opt?.still) : null; };
-  const nearest = (on) => { const w = norm(on).split(" "); return collect(false).map(({ el }) => name(el)).filter(Boolean).map((n) => [w.filter((x) => norm(n).includes(x.slice(0, 4))).length, n]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]); };
+  const target = (on, opt) => { const f = find(on, opt); return f?.gone || f?.ties ? f : f ? describe(f, opt?.still) : null; };
+  const nearest = (on) => __match.nearest(on, collect(false).map(({ el }) => name(el)));
   // Resolves as soon as fn() gives something, checking on every DOM change and at least every 50 ms.
   /** `more`: this much longer while the page itself is still loading, as it does on a slow line. */
   const until = (fn, ms, more = 0) => new Promise((res) => {
@@ -335,7 +332,7 @@
   });
   const waitTarget = async (on, ms, opt) => (await until(() => { const t = target(on, opt); return t && !t.gone && !t.covered && !t.disabled && t.s >= 45 ? t : null; }, ms, ms < 2000 ? 0 : 8000)) || late(on, opt);
   // Time is up: say what is in the way, never settle for something that only half fits.
-  const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
+  const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.ties || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
   // What the page calls out by itself, each thing once: "Message sent", "Choose a date first".
   const told = new WeakMap();
   const alerts = () => {

@@ -841,6 +841,10 @@ impl Desktop {
         }
         let above = |i: &Item, what: u32| up(i).find(|p| p.7 == what).map(|p| p.0.clone());
         // A cell or an entry of a list with something in it is only that.
+        // A field inside a field of the same name is one field, as editable parts of a page come.
+        let fields: HashSet<&Ref> = picked.iter().filter(|p| p.1 == "textbox").map(|p| &p.0.0).collect();
+        let outer: HashSet<Ref> = picked.iter().filter(|p| p.1 == "textbox").flat_map(|p| up(p.0).take(4).filter(|q| q.6 == p.0.6 && fields.contains(&q.0)).map(|q| q.0.clone())).collect();
+        picked.retain(|p| !outer.contains(&p.0.0));
         let filled: HashSet<Ref> = picked.iter().filter(|p| p.1 != "picture").flat_map(|p| up(p.0).filter(|q| matches!(role(q.7, false), "cell" | "listitem")).map(|q| q.0.clone()).collect::<Vec<_>>()).collect();
         picked.retain(|p| !matches!(p.1, "cell" | "listitem") || !filled.contains(&p.0.0) || p.0.7 == CELL && bits(&p.0.9) >> SELECTED & 1 == 1);
         // A menu's button is a button with another in it, which is the one that says whether it is open.

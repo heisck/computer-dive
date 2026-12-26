@@ -1780,6 +1780,9 @@ impl App {
         if v["gone"] == true {
             bail!("{on} is no longer on the page");
         }
+        if let Some(names) = v["ties"].as_array() {
+            bail!("\"{on}\" could be any of: {}; say which", names.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | "));
+        }
         if v["none"] == true || v.is_null() {
             let near: Vec<&str> = v["near"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             bail!("no \"{on}\" on the page{}", if near.is_empty() { String::new() } else { format!("; closest: {}", near.join(" | ")) });
