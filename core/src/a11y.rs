@@ -19,8 +19,8 @@ type Extents = (i32, i32, i32, i32);
 const ACC: &str = "org.a11y.atspi.Accessible";
 const ACTIVE: u32 = 1;
 pub const CHECKED: u32 = 4;
-const EDITABLE: u32 = 7;
-const EXPANDED: u32 = 10;
+pub const EDITABLE: u32 = 7;
+pub const EXPANDED: u32 = 10;
 const FOCUSABLE: u32 = 11;
 pub const FOCUSED: u32 = 12;
 const PRESSED: u32 = 20;
@@ -29,6 +29,7 @@ const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 const BUSY: u32 = 3;
 const EXPANDABLE: u32 = 9;
+const HAS_POPUP: u32 = 42;
 const MODAL: u32 = 16;
 const SELECTABLE: u32 = 22;
 const PARTLY: u32 = 32;
@@ -42,11 +43,15 @@ const PAGE: u32 = 95;
 const SECTION: u32 = 85;
 const LINK: u32 = 88;
 const LABEL: u32 = 29;
+/// The relation of a control to its label.
+const LABELLED_BY: u32 = 2;
 const COMBO: u32 = 11;
 const HEADING: u32 = 83;
 const ROW: u32 = 90;
 const TABLE: u32 = 55;
 const PARAGRAPH: u32 = 73;
+/// A field for a date or a time.
+const DATED: u32 = 12;
 /// What browsers, and apps with a browser in them, say they are built with.
 const BROWSERS: [&str; 2] = ["Chromium", "Gecko"];
 /// Questions that wait for an answer at the same time. An app answers one after the other, and what has to wait too long is given up.
@@ -55,6 +60,8 @@ const AT_ONCE: usize = 64;
 const ROWS: [u32; 4] = [ROW, 32, 91, 109];
 /// What lies on top of the rest, and what is told with its name when it has one.
 const BOXES: [u32; 2] = [2, 16];
+/// What has rows: list, table, tree, tree table, list box.
+const LISTS: [u32; 5] = [31, 55, 65, 66, 98];
 const GROUPS: [u32; 19] = [2, 16, 28, 31, 33, 38, 39, 41, 55, 63, 65, SECTION, 87, 98, 99, 101, 102, 109, 110];
 /// Drawings, pictures and films.
 const PICTURES: [u32; 5] = [6, 18, 27, 80, 107];
@@ -81,6 +88,14 @@ struct Sheet {
 }
 
 type Cells = Vec<(Ref, String)>;
+
+/// A date or a time as it is put together: what it is in, its parts with what they say, all that is in it, and what it comes to.
+struct Moment<'a> {
+    at: Ref,
+    parts: Vec<(Ref, Part, String)>,
+    all: Vec<Ref>,
+    node: Option<(&'a Item, &'static str, String)>,
+}
 
 /// What LibreOffice calls itself.
 const OFFICE: &str = "soffice";
@@ -119,6 +134,10 @@ pub struct Node {
     pub web: bool,
     /// The browser's own, around the page. What is in the page comes first.
     pub rim: bool,
+    /// Something that lies on top covers it, so a click on it would meet that.
+    pub under: bool,
+    /// What a date or a time is made of, in the order it stands: its fields, and which part each is.
+    pub parts: Vec<(Ref, Part)>,
     /// Its box as the app told it, and how many of the app's pixels there were to one of ours: to find it again once it has moved.
     raw: (i32, i32, i32, i32),
     scale: f64,
@@ -129,9 +148,62 @@ impl Node {
         self.states >> s & 1 == 1
     }
 
+    /// A button that says it opens something, such as a list to choose from.
+    pub fn opens(&self) -> bool {
+        matches!(self.role, "button" | "toggle") && (self.has(EXPANDABLE) || self.has(HAS_POPUP))
+    }
+
     fn holds(&self, x: f64, y: f64) -> bool {
         self.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])
     }
+}
+
+/// The parts of a date and of a time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    /// Morning or afternoon.
+    Half,
+}
+
+impl Part {
+    /// Told by how far it goes, whatever language it is named in. Firefox doesn't say that, but has names; its hours never say how far they go.
+    fn of(role: &str, name: &str, value: &str) -> Option<Part> {
+        let ends = value.rsplit_once('(').and_then(|v| v.1.trim_end_matches(')').split_once(" to ")).and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)));
+        let n = name.to_lowercase();
+        Some(match ends {
+            _ if n.starts_with("am/pm") => Part::Half,
+            Some((_, hi)) if hi >= 9999.0 => Part::Year,
+            Some((_, hi)) if (28.0..32.0).contains(&hi) => Part::Day,
+            Some((_, 59.0)) => Part::Minute,
+            Some((_, 23.0)) => Part::Hour,
+            Some((_, 2.0)) => Part::Half,
+            Some((_, 12.0)) if n.starts_with("hour") => Part::Hour,
+            Some((_, 12.0)) => Part::Month,
+            _ if role != "spinner" => return None,
+            _ => [("year", Part::Year), ("month", Part::Month), ("day", Part::Day), ("hour", Part::Hour), ("minute", Part::Minute)].into_iter().find(|w| n.starts_with(w.0))?.1,
+        })
+    }
+}
+
+/// What a date or a time comes to, as it is given: `2027-01-31`, `14:30`, or both; empty as long as a part is missing. And what it is.
+fn moment(parts: &[(Part, String)]) -> Option<(&'static str, String)> {
+    let has = |p: Part| parts.iter().find(|x| x.0 == p).map(|x| x.1.as_str());
+    let number = |p: Part| has(p).and_then(|v| v.split(' ').next()?.parse::<u32>().ok());
+    let date = has(Part::Year).and(has(Part::Month)).and(has(Part::Day)).is_some();
+    let time = has(Part::Hour).and(has(Part::Minute)).is_some();
+    let what = match (date, time) { (true, true) => "datetime", (true, _) => "date", (_, true) => "time", _ => return None };
+    let day = match (number(Part::Year), number(Part::Month), number(Part::Day)) { (Some(y @ 1..), Some(m @ 1..), Some(d @ 1..)) => Some(format!("{y:04}-{m:02}-{d:02}")), _ => None };
+    let clock = number(Part::Hour).zip(number(Part::Minute)).and_then(|(h, m)| match has(Part::Half) {
+        None => Some((h, m)),
+        // An empty one says 0 of 1 to 2, or "--".
+        Some(v) => match v.split(' ').next()? { "1" | "AM" => Some((h % 12, m)), "2" | "PM" => Some((h % 12 + 12, m)), _ => None },
+    }).map(|(h, m)| format!("{h:02}:{m:02}"));
+    Some((what, match what { "date" => day, "time" => clock, _ => day.zip(clock).map(|(d, c)| format!("{d}T{c}")) }.unwrap_or_default()))
 }
 
 /// A window as it was read, with all that is needed to find its controls again.
@@ -142,6 +214,7 @@ pub struct Look {
     words: Vec<Node>,
     gaps: Vec<[f64; 4]>,
     stood: (Option<Value>, Option<[f64; 4]>),
+    over: Option<String>,
 }
 
 impl Look {
@@ -216,6 +289,8 @@ pub struct Desktop {
     page: Mutex<Page>,
     /// Where that window stood then, and the part of it the page showed in.
     stood: Mutex<(Option<Value>, Option<[f64; 4]>)>,
+    /// What lies on top of the rest in it, by its name.
+    over: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -267,7 +342,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), had: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { over: Default::default(), own: Default::default(), had: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -364,29 +439,38 @@ impl Desktop {
         }
     }
 
-    /// The three fields of a date that `n` is one of, as they stand on the screen, each with what it is: 0 the year, 1 the month, 2 the day. Told by how far
-    /// they go, whatever language they are named in.
-    pub fn date_parts(&self, n: &Node) -> Option<Vec<(Node, usize)>> {
-        let l = self.last.lock().unwrap();
-        let what = |n: &Node| {
-            let hi: f64 = n.value.rsplit_once(" to ")?.1.trim_end_matches(')').parse().ok()?;
-            (n.role == "spinner").then_some(if hi == 12.0 { 1 } else if (28.0..32.0).contains(&hi) { 2 } else if hi >= 9999.0 { 0 } else { return None })
-        };
-        let at = l.iter().position(|x| x.id == n.id)?;
-        (at.saturating_sub(2)..=at).filter_map(|i| l.get(i..i + 3)).find_map(|p| {
-            let kinds: Vec<usize> = p.iter().filter_map(what).collect();
-            (kinds.len() == 3 && (0..3).all(|k| kinds.contains(&k))).then(|| p.iter().cloned().zip(kinds).collect())
-        })
+    /// The date or time field that `n` is a part of.
+    pub fn whole_of(&self, n: &Node) -> Option<Node> {
+        self.last.lock().unwrap().iter().find(|w| w.parts.iter().any(|p| p.0 == n.at)).cloned()
     }
 
-    /// A part of the one date that goes by this name, where its day, month and year each go by it as well as the others.
-    pub fn date_field(&self, on: &str) -> Option<Node> {
-        let mut fit: Vec<(f32, Node)> = self.last.lock().unwrap().iter().filter(|n| n.role != "button").map(|n| (matching::score(on, &n.name, n.role), n.clone())).filter(|n| n.0 >= 45.0).collect();
-        fit.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let top = fit.first()?.0;
-        fit.retain(|n| n.0 > top - 3.0);
-        let parts = self.date_parts(&fit[0].1)?;
-        fit.iter().all(|n| parts.iter().any(|p| p.0.id == n.1.id)).then(|| fit.swap_remove(0).1)
+    /// Whether a part of a date or time gets to `v` within half a second. Whether it is morning can also stand there as a word.
+    pub async fn part_is(&self, at: &Ref, part: Part, v: u32) -> bool {
+        let end = Instant::now() + Duration::from_millis(500);
+        loop {
+            let (now, text) = tokio::join!(self.number(at, "CurrentValue"), self.held(at));
+            // 0 is also what an empty one says.
+            let half = part == Part::Half && text.trim() == ["AM", "PM"][v as usize - 1];
+            if now.is_some_and(|n| n > 0.0 && n == v as f64) || text.trim().parse() == Ok(v) || half || v == 0 && now == Some(0.0) && text.is_empty() {
+                return true;
+            }
+            if Instant::now() > end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    /// The words that a control says it is labelled by.
+    async fn label(&self, at: &Ref) -> Option<String> {
+        let all = self.call::<_, Vec<(u32, Vec<Ref>)>>(at, ACC, "GetRelationSet", &()).await.ok()?;
+        let by = all.into_iter().find(|r| r.0 == LABELLED_BY)?.1.into_iter().next()?;
+        Some(self.name(&by).await.trim_end_matches(':').to_string()).filter(|l| !l.is_empty())
+    }
+
+    /// Gives the keyboard to a part of a date or time.
+    pub async fn focus_part(&self, at: &Ref) -> bool {
+        self.call::<_, bool>(at, "org.a11y.atspi.Component", "GrabFocus", &()).await.unwrap_or(false)
     }
 
     /// Any window by its app's name or its title, the one in use or not.
@@ -553,6 +637,8 @@ impl Desktop {
         let cache: Ref = (app.0.clone(), OwnedObjectPath::try_from("/org/a11y/atspi/cache").unwrap());
         // LibreOffice would tell of every entry of its shut menus, two thousand things; asking only for what shows takes a fraction of the time.
         let office = self.name(app).await == OFFICE;
+        // GTK 4 goes on telling of rows and popups that are gone, and not of those that came in their place.
+        let gtk = self.kit(app).await.eq_ignore_ascii_case("gtk");
         let known: Vec<Item> = if office { vec![] } else { self.call(&cache, "org.a11y.atspi.Cache", "GetItems", &()).await.unwrap_or_default() };
         let mut below: HashMap<&Ref, Vec<&Item>> = HashMap::new();
         for i in known.iter().filter(|i| i.0 != i.2) {
@@ -574,7 +660,7 @@ impl Desktop {
                     vec![]
                 } else {
                     match below.get(at) {
-                        Some(k) if item.4 >= 0 && k.len() >= item.4 as usize => {
+                        Some(k) if item.4 >= 0 && (k.len() == item.4 as usize && !(gtk && LISTS.contains(&item.7)) || !gtk && k.len() > item.4 as usize) => {
                             // They are in no order there, but each knows its place.
                             let mut k = k.clone();
                             k.sort_by_key(|i| i.3);
@@ -805,6 +891,7 @@ impl Desktop {
         }
         self.page.lock().unwrap().clone_from(&l.window.page);
         self.stood.lock().unwrap().clone_from(&l.stood);
+        self.over.lock().unwrap().clone_from(&l.over);
         self.last.lock().unwrap().clone_from(&l.nodes);
         self.words.lock().unwrap().clone_from(&l.words);
         self.gaps.lock().unwrap().clone_from(&l.gaps);
@@ -850,12 +937,15 @@ impl Desktop {
             false
         };
         // A control inside another control with the same name (the label in a button) is noise.
+        // But not the words in a row of a list that also has a control: the row itself isn't told of then.
+        let mixed: HashSet<&Ref> = items.iter().filter(|i| bits(&i.9) >> SHOWING & 1 == 1 && !["", "text", "listitem", "cell", "progress"].contains(&role(i.7, false)))
+            .filter_map(|i| std::iter::successors(by.get(&i.2), |p| by.get(&p.2).filter(|q| q.0 != p.0)).take(6).find(|q| role(q.7, false) == "listitem")).map(|q| &q.0).collect();
         let labelled_parent = |i: &Item| {
             let mut p = &i.2;
             for _ in 0..4 {
                 let Some(q) = by.get(p) else { return false };
                 if !["", "text"].contains(&role(q.7, false)) {
-                    return i.6.is_empty() || q.6.is_empty() || q.6.contains(&i.6);
+                    return !mixed.contains(&q.0) && (i.6.is_empty() || q.6.is_empty() || q.6.contains(&i.6));
                 }
                 p = &q.2;
             }
@@ -888,6 +978,9 @@ impl Desktop {
                 (s >> SHOWING & 1 == 1 && !r.is_empty() && inside(&i.0) && (r != "text" || words()) && (r != "listitem" || !crate::scene::mark(&i.6))).then_some((i, r))
             })
             .collect();
+        // A menu without a name is told of by what is in it.
+        let menus: HashSet<Ref> = picked.iter().filter(|p| p.1 == "menuitem").flat_map(|p| up(p.0).take(4).filter(|q| q.6.is_empty() && role(q.7, false) == "menu").map(|q| q.0.clone())).collect();
+        picked.retain(|p| !menus.contains(&p.0.0));
         picked.sort_by_key(|p| order.get(&p.0.0).copied().unwrap_or(usize::MAX));
         // A drop-down that is shut shows only what is chosen in it.
         let shut = |i: &Item| up(i).take(8).find(|q| q.7 == COMBO).filter(|q| bits(&q.9) >> EXPANDED & 1 == 0).map(|q| q.0.clone());
@@ -961,7 +1054,10 @@ impl Desktop {
         let drops: Vec<&Item> = picked.iter().filter(|p| p.0.7 == COMBO && above(p.0, PAGE).is_some()).map(|p| p.0).take(8).collect();
         let places: Vec<Ref> = picked.iter().map(|p| p.0.0.clone()).collect();
         let options = join_all(drops.iter().map(|i| self.options(&i.0)));
-        let (boxes, whole, (url, (tabs, tab), screens), options) = tokio::join!(self.each(&places, |i| self.extents(i.clone())), self.extents(frame.clone()), about, options);
+        // Qt's go by what is chosen in them; what they are for is in the words beside them.
+        let labels = join_all(picked.iter().filter(|p| p.0.7 == COMBO && kit == "Qt" && !p.0.6.is_empty()).take(12).map(|p| async { Some((p.0.0.clone(), self.label(&p.0.0).await?)) }));
+        let (boxes, whole, (url, (tabs, tab), screens), options, labels) = tokio::join!(self.each(&places, |i| self.extents(i.clone())), self.extents(frame.clone()), about, options, labels);
+        let labels: HashMap<Ref, String> = labels.into_iter().flatten().collect();
         let sheet_now = match &grid { Some(g) => self.sheet(g).await, None => None };
         let options: HashMap<Ref, (String, Vec<String>)> = drops.iter().map(|i| i.0.clone()).zip(options).collect();
         let busy = page.is_some_and(|p| bits(&p.9) >> BUSY & 1 == 1);
@@ -972,6 +1068,11 @@ impl Desktop {
             // Some count from the edge of their shadow, which GNOME leaves out.
             let shadow = |at: i32, size: i32, seen: f64| if at > 0 { at as f64 } else if (2.0..=120.0).contains(&(size as f64 - seen)) { ((size as f64 - seen) / 2.0).floor() } else { 0.0 };
             let f = whole.unwrap_or_default();
+            // Qt counts from below the title bar and inside the border, which it draws itself.
+            let (side, both) = (wide - f.2 as f64, high - f.3 as f64);
+            if kit == "Qt" && (0.0..12.0).contains(&side) && (1.0..80.0).contains(&both) {
+                return (x + side / 2.0, y + both - side / 2.0);
+            }
             (x - shadow(f.0, f.2, wide), y - shadow(f.1, f.3, high))
         });
         // Chromium counts what is in a page in the screen's own pixels, so on a scaled screen the page ends below its window.
@@ -999,6 +1100,11 @@ impl Desktop {
                     let (v, lo, hi) = tokio::join!(self.number(&i.0, "CurrentValue"), self.number(&i.0, "MinimumValue"), self.number(&i.0, "MaximumValue"));
                     match (v, lo, hi) {
                         (Some(v), Some(lo), Some(hi)) if hi > lo && hi < 1e9 => format!("{v} ({lo} to {hi})"),
+                        // Firefox has the parts of a date and of a time at 0 whatever is in them; only their text says it.
+                        (Some(0.0), ..) if *r == "spinner" => {
+                            let t = self.held(&i.0).await;
+                            t.trim().parse::<u32>().map_or(if t.is_empty() { "0".into() } else { String::new() }, |n| n.to_string())
+                        }
                         (Some(v), ..) => v.to_string(),
                         _ => String::new(),
                     }
@@ -1007,6 +1113,53 @@ impl Desktop {
             }
         }))
         .await;
+        // What lies on top, and all that it covers: its own box, or that of what is drawn around it to keep the rest from being used.
+        let on_top = |q: &Item| BOXES.contains(&q.7) || bits(&q.9) >> MODAL & 1 == 1;
+        let over = picked.iter().rev().find_map(|p| up(p.0).take_while(|q| q.0 != frame && q.7 != PAGE).find(|q| on_top(q)));
+        let covers: Vec<(Ref, Extents)> = match over {
+            Some(o) => {
+                let all: Vec<Ref> = std::iter::once(o).chain(up(o).take_while(|q| q.0 != frame && q.7 != PAGE).take(4)).map(|q| q.0.clone()).collect();
+                let boxes = self.each(&all, |r| self.extents(r.clone())).await;
+                all.into_iter().zip(boxes).filter_map(|(r, b)| Some((r, b?))).collect()
+            }
+            None => vec![],
+        };
+        let shuts = over.is_some_and(|o| bits(&o.9) >> MODAL & 1 == 1);
+        let under = |i: &Item, b: Extents| {
+            let (x, y) = (b.0 + b.2 / 2, b.1 + b.3 / 2);
+            !covers.is_empty() && i.0 != covers[0].0 && !up(i).any(|q| q.0 == covers[0].0) && over.is_some_and(|o| above(i, PAGE) == above(o, PAGE))
+                && (shuts || covers.iter().any(|(r, c)| x >= c.0 && x < c.0 + c.2 && y >= c.1 && y < c.1 + c.3 && !up(i).any(|q| q.0 == *r)))
+        };
+        let over = over.map(|o| clip(&o.6, 60));
+        // A date or a time comes as a field for each of its parts: told as one, and filled in as one.
+        let mut whole_of: HashMap<Ref, usize> = HashMap::new();
+        let mut moments: Vec<Moment> = vec![];
+        for (n, (i, r)) in picked.iter().enumerate() {
+            if !matches!(*r, "spinner" | "textbox" | "button") {
+                continue;
+            }
+            let Some(q) = up(i).take(6).find(|q| q.7 == DATED || GROUPS.contains(&q.7) && !q.6.is_empty()) else { continue };
+            let part = Part::of(r, &i.6, &values[n]);
+            if let Some(m) = moments.iter_mut().find(|m| m.at == q.0) {
+                m.parts.extend(part.map(|p| (i.0.clone(), p, values[n].clone())));
+                m.all.push(i.0.clone());
+            } else {
+                moments.push(Moment { at: q.0.clone(), parts: part.map(|p| (i.0.clone(), p, values[n].clone())).into_iter().collect(), all: vec![i.0.clone()], node: None });
+            }
+        }
+        for m in &mut moments {
+            // Nothing else is in it, but for a button that opens a calendar.
+            let q = by[&m.at];
+            let bare = picked.iter().filter(|p| !m.all.contains(&p.0.0) && p.1 != "text" && up(p.0).take(6).any(|q| q.0 == m.at)).count() == 0;
+            let fields = m.all.iter().filter(|r| by[*r].7 != 43).count();
+            m.node = moment(&m.parts.iter().map(|p| (p.1, p.2.clone())).collect::<Vec<_>>()).filter(|_| bare && fields == m.parts.len()).map(|(what, value)| (q, what, value));
+        }
+        moments.retain(|m| m.node.is_some());
+        for (n, m) in moments.iter().enumerate() {
+            whole_of.extend(m.all.iter().map(|r| (r.clone(), n)));
+        }
+        let boxes_of = self.each(&moments, |m| self.extents(m.at.clone())).await;
+        let mut told_of: HashSet<usize> = HashSet::new();
         let (mut nodes, mut text, mut flat) = (vec![], vec![], vec![]);
         let mut ids = self.ids.lock().unwrap();
         let mut pieces: Vec<Piece> = vec![];
@@ -1084,7 +1237,7 @@ impl Desktop {
                 let line = format!("({kind}{at}{}{t})", if t.is_empty() { "" } else { " " });
                 flat.push(format!("- {line}"));
                 pieces.push(piece(i, b, line, &t, What::Words));
-                words.push(Node { id: 0, at: i.0.clone(), name: if t.is_empty() { kind.into() } else { t }, role: kind, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: a, password: false, behind, web: false, rim: around, raw: b, scale: scale(i) });
+                words.push(Node { id: 0, at: i.0.clone(), name: if t.is_empty() { kind.into() } else { t }, role: kind, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: a, password: false, behind, web: false, rim: around, under: under(i, b), parts: vec![], raw: b, scale: scale(i) });
                 continue;
             }
             if r == "progress" {
@@ -1107,7 +1260,7 @@ impl Desktop {
                     if !around {
                         pieces.push(piece(i, b, t.clone(), &t, if heading { What::Heading } else { What::Words }));
                     }
-                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, raw: b, scale: scale(i) });
+                    words.push(Node { id: 0, at: i.0.clone(), name: t, role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: around, under: under(i, b), parts: vec![], raw: b, scale: scale(i) });
                 }
                 continue;
             }
@@ -1118,7 +1271,7 @@ impl Desktop {
                 if t.is_empty() || bits(&i.9) & (1 << FOCUSABLE | 1 << SELECTABLE | 1 << SELECTED) == 0 {
                     if !t.is_empty() {
                         flat.push(format!("- {t}"));
-                        words.push(Node { id: 0, at: i.0.clone(), name: t.clone(), role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: false, raw: b, scale: scale(i) });
+                        words.push(Node { id: 0, at: i.0.clone(), name: t.clone(), role: r, value: String::new(), states: bits(&i.9) | 1 << SENSITIVE, area: place(i, b), password: false, behind, web: false, rim: false, under: under(i, b), parts: vec![], raw: b, scale: scale(i) });
                     } else if i.7 == CELL && above(i, ROW).is_some() {
                         empty.push(place(i, b));
                     }
@@ -1139,7 +1292,7 @@ impl Desktop {
                 continue;
             }
             let id = number(&mut ids, &i.0);
-            let n = Node {
+            let mut n = Node {
                 id,
                 at: i.0.clone(),
                 name,
@@ -1152,6 +1305,8 @@ impl Desktop {
                 behind,
                 web: web(i, place(i, b)),
                 rim: around,
+                under: under(i, b),
+                parts: vec![],
                 raw: b,
                 scale: scale(i),
             };
@@ -1161,10 +1316,31 @@ impl Desktop {
                 nodes.push(n);
                 continue;
             }
+            if let Some(l) = labels.get(&i.0) {
+                n.value = std::mem::replace(&mut n.name, clip(l, 200));
+            }
             let (known, choice) = options.get(&i.0).cloned().unwrap_or_default();
+            if let Some(&m) = whole_of.get(&i.0) {
+                nodes.push(n);
+                if told_of.insert(m) {
+                    let (moment, b) = (&moments[m], boxes_of[m].unwrap_or(b));
+                    let Some((q, what, value)) = &moment.node else { continue };
+                    let id = number(&mut ids, &q.0);
+                    let name = [q.6.clone(), q.8.clone()].into_iter().map(|n| clip(&n, 200)).find(|n| !n.is_empty()).unwrap_or_default();
+                    let like = if value.is_empty() { format!(" (empty, like {})", match *what { "date" => "2027-01-31", "time" => "14:30", _ => "2027-01-31T14:30" }) } else { format!(" = \"{value}\"") };
+                    let line = format!("d{id} {what} \"{}\"{like}", clip(&name, 90));
+                    flat.push(line.clone());
+                    pieces.push(piece(q, b, line, &name, What::Control));
+                    nodes.push(Node { id, at: q.0.clone(), name, role: what, value: value.clone(), states: bits(&q.9) | 1 << SENSITIVE, area: place(q, b), password: false, behind, web: web(q, place(q, b)), rim: false, under: under(q, b), parts: moment.parts.iter().map(|p| (p.0.clone(), p.1)).collect(), raw: b, scale: scale(q) });
+                }
+                continue;
+            }
             let choice = if choice.is_empty() || n.states >> EXPANDED & 1 == 1 { String::new() } else { format!("options: {}", clip(&choice.join(" | "), 160)) };
             let picked_in = chosen.get(&i.0).cloned().unwrap_or(known);
             let val = if n.role == "combobox" && n.value.is_empty() { clip(&picked_in, 60) } else { n.value.clone() };
+            if n.role == "combobox" {
+                n.value.clone_from(&val);
+            }
             let mut st: Vec<&str> = state(n.states);
             if n.role == "textbox" && n.has(READ_ONLY) && n.has(SENSITIVE) {
                 st.push("read only");
@@ -1210,7 +1386,7 @@ impl Desktop {
                 all.push(format!("- row {} (y {:.0}): {}", n + 1, mid(b).1, cells.iter().map(|c| clip(&c.1, 60)).collect::<Vec<_>>().join(" | ")));
                 for ((at, cell), c) in cells.iter().zip(&s.columns).filter(|c| !c.0.1.trim().is_empty()) {
                     let area = [c.0 as f64 + o.0, b.1 as f64 + o.1, c.2 as f64, b.3 as f64];
-                    words.push(Node { id: 0, at: at.clone(), name: clip(cell, 90), role: "cell", value: String::new(), states: 1 << SENSITIVE | 1 << SHOWING, area: Some(area), password: false, behind, web: false, rim: false, raw: (c.0, b.1, c.2, b.3), scale: 1.0 });
+                    words.push(Node { id: 0, at: at.clone(), name: clip(cell, 90), role: "cell", value: String::new(), states: 1 << SENSITIVE | 1 << SHOWING, area: Some(area), password: false, behind, web: false, rim: false, under: false, parts: vec![], raw: (c.0, b.1, c.2, b.3), scale: 1.0 });
                 }
             }
             flat.extend(all.iter().cloned());
@@ -1242,25 +1418,26 @@ impl Desktop {
         // The window goes by the page in it, with the browser's name after it.
         let title = page_now.tabs.get(page_now.tab).map(|t| t.1.clone()).filter(|t| !t.is_empty()).unwrap_or(title);
         let window = Window { app: app_name, title, text, flat, mute, pictorial: drawn * 5 > room, page: page_now };
-        Ok(Look { window, nodes, words, gaps: sheet, stood: (mine.cloned(), view) })
+        Ok(Look { window, nodes, words, gaps: sheet, stood: (mine.cloned(), view), over })
     }
 
     /// Finds a control by `d12` or by name in the last description.
     pub fn find(&self, on: &str) -> Option<Node> {
-        self.sought(on).ok().flatten()
+        self.sought(on, false).ok().flatten()
     }
 
     /// The same, or the names of those it can't be told apart from: pressing either could be wrong.
-    pub fn sought(&self, on: &str) -> Result<Option<Node>, Vec<String>> {
+    /// `field`: only what takes a text, a number or a choice.
+    pub fn sought(&self, on: &str, field: bool) -> Result<Option<Node>, Vec<String>> {
         let l = self.last.lock().unwrap();
         if let Some(id) = numbered(on) {
             return Ok(l.iter().find(|n| n.id == id).cloned());
         }
-        matching::best(45.0, l.iter().map(|n| {
+        matching::best(45.0, l.iter().filter(|n| !field || FIELDS.contains(&n.role)).map(|n| {
             let s = matching::score(on, &n.name, n.role);
             // One that goes by the very name is waited for while it is off, rather than another taken.
             let off = if n.has(SENSITIVE) { 0.0 } else if s >= 98.0 { 0.5 } else { 20.0 };
-            (s - off - if n.rim { 15.0 } else { 0.0 }, n.name.clone(), n.clone())
+            (s - off - if n.rim { 15.0 } else { 0.0 } - if n.under { 30.0 } else { 0.0 }, n.name.clone(), n.clone())
         }))
     }
 
@@ -1392,6 +1569,60 @@ impl Desktop {
         Some(n)
     }
 
+    /// What lies on top in the window last looked at, for saying that something is covered by it, with what it has to press.
+    pub fn over(&self) -> String {
+        let name = self.over.lock().unwrap().clone().unwrap_or_default();
+        let has: Vec<String> = self.last.lock().unwrap().iter().filter(|n| !n.under && !n.rim && n.role == "button" && !n.name.is_empty()).take(5).map(|n| n.name.clone()).collect();
+        format!("{}{}", if name.is_empty() { "a dialog".into() } else { format!("\"{name}\"") }, if has.is_empty() { String::new() } else { format!(" (it has: {})", has.join(" | ")) })
+    }
+
+    /// The page in the window last looked at was still loading.
+    pub fn loading(&self) -> bool {
+        self.page.lock().unwrap().busy
+    }
+
+    /// What has come into the window that wasn't there `before` and can be chosen by this name.
+    pub fn choice(&self, name: &str, before: &HashSet<Ref>) -> Option<Node> {
+        let (l, words) = (self.last.lock().unwrap(), self.words.lock().unwrap());
+        let new = l.iter().filter(|n| !["textbox", "combobox", "link"].contains(&n.role)).chain(words.iter()).filter(|n| !n.rim && n.area.is_some() && !before.contains(&n.at));
+        new.map(|n| (matching::score(name, &n.name, n.role), n)).filter(|s| s.0 >= 60.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1.clone())
+    }
+
+    /// The names of what has come into the window that wasn't there `before`.
+    pub fn fresh(&self, before: &HashSet<Ref>) -> Vec<String> {
+        self.last.lock().unwrap().iter().chain(self.words.lock().unwrap().iter()).filter(|n| !n.rim && !n.name.is_empty() && !before.contains(&n.at)).map(|n| clip(&n.name, 40)).collect()
+    }
+
+    /// What had the keyboard in the window last looked at.
+    pub fn keyboard(&self) -> Option<Ref> {
+        self.last.lock().unwrap().iter().find(|n| n.has(FOCUSED)).map(|n| n.at.clone())
+    }
+
+    /// The same control in the window as it was last looked at.
+    pub fn same(&self, n: &Node) -> Option<Node> {
+        self.last.lock().unwrap().iter().find(|m| m.at == n.at).cloned()
+    }
+
+    /// There is a field for a date or a time in the window.
+    pub fn dated(&self) -> bool {
+        self.last.lock().unwrap().iter().any(|n| !n.parts.is_empty())
+    }
+
+    /// All that is in the window last looked at.
+    pub fn there(&self) -> HashSet<Ref> {
+        self.last.lock().unwrap().iter().chain(self.words.lock().unwrap().iter()).map(|n| n.at.clone()).collect()
+    }
+
+    /// Whether a drop-down that is shut takes the letters of what is to be chosen: those that the browser itself makes, and Qt's.
+    pub fn by_letters(&self, n: &Node) -> bool {
+        n.web || self.kits.lock().unwrap().get(&n.at.0).is_some_and(|k| k == "Qt")
+    }
+
+    /// What there is to choose from in a drop-down that says so while it is shut, and what is chosen.
+    pub async fn choices(&self, n: &Node) -> (String, Vec<String>) {
+        self.options(&n.at).await
+    }
+
     /// Whether the control that went by this number is no more.
     pub async fn gone(&self, on: &str) -> bool {
         let Some(at) = self.numbered_ref(on) else { return false };
@@ -1416,10 +1647,12 @@ impl Desktop {
         Some(was)
     }
 
-    /// The same among the plain words, which can only be pressed where they are.
-    pub fn find_words(&self, on: &str) -> Option<Node> {
+    /// The same among the plain words, which can only be pressed where they are. `sure`: only what is called so or begins so, not a sentence with these words in it.
+    pub fn find_words(&self, on: &str, sure: bool) -> Option<Node> {
         let l = self.words.lock().unwrap();
-        l.iter().filter(|n| n.area.is_some()).map(|n| (matching::score(on, &n.name, n.role), n)).filter(|s| s.0 >= 60.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1.clone())
+        let (q, long) = (matching::norm(on), on.chars().count() + 20);
+        l.iter().filter(|n| n.area.is_some() && (!sure || n.name.chars().count() <= long || matching::norm(&n.name).starts_with(&q)))
+            .map(|n| (matching::score(on, &n.name, n.role) - if n.under { 30.0 } else { 0.0 }, n)).filter(|s| s.0 >= if s.1.under { 30.0 } else { 60.0 }).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1.clone())
     }
 
     /// What takes the keyboard now, if that is a place to write.
@@ -1762,6 +1995,9 @@ fn number(ids: &mut (HashMap<Ref, u32>, u32), at: &Ref) -> u32 {
     ids.0.insert(at.clone(), ids.1);
     ids.1
 }
+
+/// What can be filled in.
+const FIELDS: [&str; 8] = ["textbox", "terminal", "combobox", "spinner", "slider", "date", "time", "datetime"];
 
 /// `d12`
 pub fn numbered(on: &str) -> Option<u32> {

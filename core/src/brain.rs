@@ -1568,6 +1568,10 @@ impl Brain {
                 _ => acted.take(),
             }
         };
+        // What a program reads right after doing something is to be what came of it.
+        if matches!(what, "see" | "read") && acted.is_some() {
+            self.app.calmed().await;
+        }
         Ok(match what {
             "act" => {
                 let had = std::mem::take(&mut *d.given.lock().unwrap());

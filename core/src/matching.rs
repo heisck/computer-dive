@@ -353,6 +353,20 @@ pub fn date(s: &str) -> Option<[u32; 3]> {
     ((1000..10000).contains(&d[0]) && (1..13).contains(&d[1]) && (1..32).contains(&d[2])).then_some(d)
 }
 
+/// A date, a time of the day or both: `2027-01-31`, `14:30`, `2:30 pm`, `2027-01-31T14:30`.
+pub fn moment(s: &str) -> Option<(Option<[u32; 3]>, Option<(u32, u32)>)> {
+    let s = s.trim().to_lowercase();
+    if let Some(d) = date(&s) {
+        return Some((Some(d), None));
+    }
+    let (day, clock) = match s.split_once(['t', ' ']).and_then(|(d, c)| Some((date(d)?, c))) { Some((d, c)) => (Some(d), c), None => (None, s.as_str()) };
+    let (bare, late) = match (clock.strip_suffix("am"), clock.strip_suffix("pm")) { (Some(c), _) => (c, Some(false)), (_, Some(c)) => (c, Some(true)), _ => (clock, None) };
+    let mut p = bare.trim().split(':').map(str::parse::<u32>);
+    let (h, m) = (p.next()?.ok()?, match p.next() { Some(m) => m.ok()?, None if late.is_some() => 0, None => return None });
+    let h = match late { Some(l) if (1..13).contains(&h) => h % 12 + if l { 12 } else { 0 }, Some(_) => return None, None => h };
+    (h < 24 && m < 60).then_some((day, Some((h, m))))
+}
+
 /// A file or folder that is there, from its path.
 pub fn file(s: &str) -> Option<std::path::PathBuf> {
     let s = s.trim();
@@ -375,6 +389,20 @@ pub fn encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dates_and_times_as_they_are_given() {
+        let m = super::moment;
+        assert_eq!(m("2027-01-31"), Some((Some([2027, 1, 31]), None)));
+        assert_eq!(m("14:30"), Some((None, Some((14, 30)))));
+        assert_eq!(m("2:30 PM"), Some((None, Some((14, 30)))));
+        assert_eq!(m("12 am"), Some((None, Some((0, 0)))));
+        assert_eq!(m("2027-01-31T09:05"), Some((Some([2027, 1, 31]), Some((9, 5)))));
+        assert_eq!(m("2027-01-31 9:05pm"), Some((Some([2027, 1, 31]), Some((21, 5)))));
+        for no in ["31.1.2027", "4", "25:00", "13 pm", "at noon", ""] {
+            assert_eq!(m(no), None, "{no}");
+        }
+    }
+
     use super::*;
     #[test]
     fn names() {
