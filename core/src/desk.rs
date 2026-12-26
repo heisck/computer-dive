@@ -103,6 +103,8 @@ struct Clip {
     /// Counts what of it somebody has taken. Who, the compositor doesn't say.
     taken: watch::Sender<u64>,
     /// The kinds of what somebody else has put there, and whether what is there is ours.
+    /// When the last one asked for what we offer.
+    last: Mutex<Option<Instant>>,
     others: Mutex<(Vec<String>, bool)>,
     /// The last paste that was seen to have arrived.
     arrived: watch::Sender<u64>,
@@ -543,14 +545,8 @@ impl Desk {
         let before = match owed.1.take() {
             Some(p) => {
                 // Its key is ahead of this one in the app, and has to get its own text.
-                let mut taken = c.taken.subscribe();
-                let _ = tokio::time::timeout(PASTE_WAIT, taken.wait_for(|n| *n > p.since)).await;
-                // Not seen to have arrived: what took it may have been a clipboard history that was slow about it, as on a busy computer, with the
-                // app still to come.
-                if *c.arrived.borrow() < owed.0 {
-                    let end = tokio::time::Instant::now() + Duration::from_secs(3);
-                    while tokio::time::Instant::now() < end && tokio::time::timeout(Duration::from_millis(500), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
-                }
+                let _ = tokio::time::timeout(PASTE_WAIT, c.taken.subscribe().wait_for(|n| *n > p.since)).await;
+                quiet(&c, owed.0).await;
                 if still(&self.bus, &path, &c, &p.text).await { p.before } else { copied(&self.bus, &path, &c).await }
             }
             None => copied(&self.bus, &path, &c).await,
@@ -576,24 +572,35 @@ impl Desk {
         Ok(())
     }
 
-    /// We are ending: what the user had copied goes back now. It is ours to serve only while we run, so GNOME, which keeps a copy of what is
-    /// on the clipboard, is given the time to take it.
-    pub async fn end_paste(&self) {
-        let Some(c) = self.clip.lock().await.clone() else { return };
-        let Ok(path) = self.session().await.map(|s| s.path.clone()) else { return };
-        let Some(o) = c.owed.lock().await.1.take() else { return };
-        let mut taken = c.taken.subscribe();
-        // An app that hasn't asked for the text yet is given a moment to.
-        let _ = tokio::time::timeout(Duration::from_secs(2), taken.wait_for(|n| *n > o.since)).await;
+    /// What the user had copied goes back now, not when the last paste is seen or has had its time: something of ours may paste, or we are
+    /// `ending`. An app that has yet to ask for the text still gets it, unless we are ending. Gives what tells of its being read.
+    pub async fn put_back(&self, ending: bool) -> Option<watch::Receiver<u64>> {
+        let c = self.clip.lock().await.clone()?;
+        let path = self.session().await.ok()?.path.clone();
+        let mut owed = c.owed.lock().await;
+        let since = owed.1.as_ref()?.since;
+        if ending {
+            // It is given a moment to.
+            let _ = tokio::time::timeout(Duration::from_secs(2), c.taken.subscribe().wait_for(|n| *n > since)).await;
+        } else if *c.taken.borrow() <= since {
+            return None;
+        }
+        quiet(&c, owed.0).await;
+        let o = owed.1.take()?;
         if !still(&self.bus, &path, &c, &o.text).await {
-            return;
+            return None;
         }
-        *c.held.lock().unwrap() = if o.before.is_empty() { vec![(PLAIN[0].into(), vec![])] } else { o.before };
-        taken.borrow_and_update();
-        if offer(&self.bus, &path, &c).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(1), taken.changed()).await;
-            while tokio::time::timeout(Duration::from_millis(200), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
-        }
+        *c.held.lock().unwrap() = kept(o.before);
+        let taken = c.taken.subscribe();
+        offer(&self.bus, &path, &c).await.ok()?;
+        Some(taken)
+    }
+
+    /// It is ours to serve only while we run, so GNOME, which keeps a copy of what is on the clipboard, is given the time to take it.
+    pub async fn end_paste(&self) {
+        let Some(mut taken) = self.put_back(true).await else { return };
+        let _ = tokio::time::timeout(Duration::from_secs(1), taken.changed()).await;
+        while tokio::time::timeout(Duration::from_millis(200), taken.changed()).await.is_ok_and(|r| r.is_ok()) {}
     }
 
     /// The last paste is seen to be where it was to go, so the old content can go back.
@@ -612,7 +619,7 @@ impl Desk {
         let mut owner = p.receive_signal("SelectionOwnerChanged").await?;
         let mut asked = p.receive_signal("SelectionTransfer").await?;
         p.call::<_, _, ()>("EnableClipboard", &(HashMap::<&str, V>::new(),)).await?;
-        let c = Arc::new(Clip { held: Default::default(), taken: Default::default(), others: Default::default(), arrived: Default::default(), owed: Default::default() });
+        let c = Arc::new(Clip { held: Default::default(), taken: Default::default(), last: Default::default(), others: Default::default(), arrived: Default::default(), owed: Default::default() });
         // What is there now is told at once, if anything is.
         let first = tokio::time::timeout(Duration::from_millis(50), owner.next()).await.ok().flatten();
         first.into_iter().for_each(|m| owned(&c, &m));
@@ -633,6 +640,7 @@ impl Desk {
                     _ => false,
                 };
                 let _ = p.call::<_, _, ()>("SelectionWriteDone", &(serial, ok)).await;
+                *me.last.lock().unwrap() = Some(Instant::now());
                 me.taken.send_modify(|n| *n += 1);
             }
         });
@@ -880,10 +888,27 @@ async fn give_back(bus: Connection, session: OwnedObjectPath, c: Arc<Clip>, no: 
     if !still(&bus, &session, &c, &o.text).await {
         return;
     }
-    // With nothing on offer GNOME would bring back what it last saw, which is our text: an empty one is as good as nothing.
-    *c.held.lock().unwrap() = if o.before.is_empty() { vec![(PLAIN[0].into(), vec![])] } else { o.before };
+    *c.held.lock().unwrap() = kept(o.before);
     if let Err(e) = offer(&bus, &session, &c).await {
         crate::trace(&format!("what was on the clipboard could not be put back: {e:#}"));
+    }
+}
+
+/// With nothing on offer GNOME would bring back what it last saw, which is our text: an empty one is as good as nothing.
+fn kept(before: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    if before.is_empty() { vec![(PLAIN[0].into(), vec![])] } else { before }
+}
+
+/// Unless the text of paste `no` is seen to have arrived, waits until nothing has asked for it for a while: what did may have been a
+/// clipboard history that was slow about it, as on a busy computer, with the app still to come.
+async fn quiet(c: &Clip, no: u64) {
+    let (mut taken, end) = (c.taken.subscribe(), Instant::now() + Duration::from_secs(3));
+    while *c.arrived.borrow() < no && Instant::now() < end {
+        let left = c.last.lock().unwrap().map_or(Duration::ZERO, |t| Duration::from_millis(500).saturating_sub(t.elapsed()));
+        if left.is_zero() {
+            break;
+        }
+        let _ = tokio::time::timeout(left, taken.changed()).await;
     }
 }
 

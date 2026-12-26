@@ -155,6 +155,11 @@ for app_is, env, how in ((TERMINAL, {}, "a terminal, which can be read"), (APP, 
     r = c.act({"do": "paste", "text": NEW})[0]; copy(**{TEXT: b"the user's own, just copied"})
     arrived = wait_got(NEW); time.sleep(7)
     check(f"{how}: what the user copies afterwards stays", r["ok"] and arrived and on_it().get("text/plain;charset=utf-8") == b"the user's own, just copied", on_it())
+    # A paste of its own right after: it is to find what the user had copied, not the text that just went by the clipboard.
+    reset(); copy(**{TEXT: b"OLD words"}); (rt / "busy").write_text("300")
+    r = c.act({"do": "paste", "text": NEW}, {"do": "key", "text": "ctrl+shift+v" if app_is == TERMINAL else "ctrl+v"})
+    check(f"{how}: a paste of the user's own right after finds their words", all(x["ok"] for x in r) and wait_got(NEW + "OLD words"), repr(got()[-60:]))
+    back({TEXT: b"OLD words"})
     reset(); (rt / "busy").write_text("100"); copy(**{TEXT: b""})
     r = c.act({"do": "paste", "text": NEW})[0]
     check(f"{how}: nothing was copied, and the pasted text isn't left there", r["ok"] and wait_got(NEW) and back({TEXT: b""}), on_it())
