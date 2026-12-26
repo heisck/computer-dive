@@ -228,7 +228,7 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 
 **Open or unsteady**
 - Under X11 clicks were lost when the user, over another window, moved in that very moment (179 of 600, still 170 after G3): such an app looks where the pointer is only when it gets to the click, and the user's motion had taken it away. A left click there now holds the pointer for 16 ms as a drag does. `tests/x11_click.py`: 9 of 160 → 2 of 240; with their clicks as well 23 of 300 → 0 of 300. Price: while they move, their pointer shows another picture in about 23 % of the frames of those clicks instead of 6 % (X11 apps only). Double and right clicks go as before.
-- Firefox, numbers from one look clicked while the list shifts: sometimes the neighbour (old 2 of 11, new alike).
+- Firefox, numbers from one look clicked while the list shifts: hit the neighbour now and then (old 2 of 11, new alike). Corrected since, see the last part.
 - `tests/arrive.py`: 82 % seen within two frames, it wants 90; all 80 clicks seen.
 - `tests/pointer.py` can miss its least number of hits when very busy (5 hits, no miss).
 - GTK click by place and drag have no figures: the bench pressed beside its pad in half the rounds. Corrected, not run again.
@@ -339,5 +339,12 @@ Four readings of the whole change, each of one part, before it is let out. Every
 | The page closing while many are clicked or something is pasted: the same was done in the next tab. | before |
 | `click` of all things of one name could go on for ever where each press makes another. | before |
 | `open('booking.com')` was content with a page of that name in the browser. | before |
+
+| Two buttons of a list pressed one after the other while it moves up: the second press hit the neighbour, in Firefox and, on a very busy computer, in GTK. The next one of a list is now pressed by its own action, which can't miss (`follows` in `app.rs`): 28 of 28 lists right in Firefox and Chrome. In GTK that comes 250 ms later, so any other button still gets the mouse. | before, and this work |
+| Dragging a thing by its name to a place wasn't possible: "not found", and the AI needed two or three more programs. | before |
+| A drag to a place that is no number ("NaN,NaN") left the pointer such that no later click arrived. Refused now, in all four places it could come from. | before |
+| A click by place followed by typing failed where the click had brought up another window. | this work |
+
+**Left as it is:** on a computer with three times the work it can do, an address typed into a tab that Firefox was still opening arrived cut short once in 24 times. `open(…)`, which is what the AI is told to use, doesn't type.
 
 **Left as it is:** double, right and middle clicks into X11 apps can still be lost while the user moves the mouse in that very moment; a single left click no longer is.

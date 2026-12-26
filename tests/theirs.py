@@ -15,7 +15,7 @@ def odd(name):
     if name == "pinned": return "<style>p{width:200px}</style>" + filler + "<button style='position:fixed;top:40%;left:35%;width:30%;height:20%'>Stays put</button>"
     if name == "smooth": return "<style>html{scroll-behavior:smooth}</style><script>addEventListener('scroll', () => document.title = (window.done || 'at ') + Math.round(scrollY))</script>" + filler + "<p><button onclick=\"document.title = window.done = 'pressed far down '\">Far down</button></p>" + filler
     if name == "pad": return "<div style='position:fixed;inset:0' onpointerdown='n=0;way=0;last=event' onpointermove='if (event.buttons) for (const e of event.getCoalescedEvents()) n++, way+=Math.hypot(e.x-last.x,e.y-last.y), last=e' onpointerup='document.title=`drew ${n} ${way.toFixed()} pad page`'></div>"
-    if name == "drop": return "<style>body{user-select:none}div{position:fixed;width:200px;height:120px;background:#8bd}</style><div id=a style='left:80px;top:120px'>Parcel</div><div id=b style='left:500px;top:260px;height:260px'>Shelf</div><script>let h=0,n=0;a.onpointerdown=()=>h=1;b.onpointerup=()=>{if(h)document.title='drop: dropped '+ ++n;h=0}</script>"
+    if name == "drop": return "<style>body{user-select:none}div{position:fixed;width:200px;height:120px;background:#8bd}</style><div id=a style='left:80px;top:120px'>Parcel</div><div id=b style='left:300px;top:260px;width:auto;height:auto;right:0;bottom:0'>Shelf</div><script>let h=0,n=0;a.onpointerdown=()=>h=1;b.onpointerup=()=>{if(h)document.title='drop: dropped '+ ++n;h=0}</script>"
     if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
     if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
     if name == "twice": return "<div contenteditable role=textbox aria-label=Note><div contenteditable role=textbox aria-label=Note>words</div></div>"
@@ -74,8 +74,8 @@ import socket as so; free = so.socket(); free.bind(('127.0.0.1', 0)); shut = fre
 r = go(f"open('http://127.0.0.1:{shut}/')"); check("a page that doesn't load is told of", "did not load" in r or "has not come up" in r, r)
 r = go(f"open('{base}/pad', {{new: true}}); tab('said hello'); open('{base}/pad')"); check("a page that is open already is gone on with there, not opened again", "was open already" in r and head().count("pad page") == 2, (r[:400], head()))
 go("drag([[300,500],[360,440],[420,520],[480,440],[600,560]])"); check("a line drawn freehand arrives whole", soon(lambda: "drew " in title_of(), 3) and int(title_of().split()[1]) >= 8 and float(title_of().split()[2]) > 370, title_of()); go("tab('close', 'pad page')")
-go(f"open('{base}/drop', {{new: true}}); wait('Parcel')"); r = go("const o = see('Shelf').find(x => x.name === 'Shelf'); drag('Parcel', o ? `${o.x + 20},${o.y + 60}` : '600,480')")
-check("a thing is dragged by its name to a place", soon(lambda: "dropped 1" in title_of(), 3), (title_of(), r[:300])); go("tab('close', 'drop')")
+go(f"open('{base}/drop', {{new: true}}); wait('Parcel')"); r = go("try { drag('Parcel', 'NaN,NaN') } catch (e) { log('refused', e) } drag('Parcel', '640,560')")
+check("a thing is dragged by its name to a place", soon(lambda: "dropped 1" in title_of(), 3) and "refused" in r, (title_of(), r[:300])); go("tab('close', 'drop')")
 r = go(f"open('{base}/ours', {{own: true}})"); check("our own only when asked for", "FAILED" not in r and "ours page" in r and own(), (r, own()))
 r = step("and the user's again without saying so", f"open('{base}/three')", f"in the user's {name}")
 

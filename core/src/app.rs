@@ -83,7 +83,7 @@ pub struct App {
     /// The real pointer and keyboard can only do one thing at a time.
     hands: tokio::sync::Mutex<()>,
     /// The button of an app that was last pressed, when, and whether by its own action.
-    lit: Mutex<Option<(Instant, a11y::Ref, bool)>>,
+    lit: Mutex<Option<(Instant, a11y::Node, bool)>>,
     /// The reflex program that plays, also between the model's programs.
     play: Mutex<Option<Play>>,
     /// How the last one went, until the model is told.
@@ -532,7 +532,15 @@ fn along(all: &[(f64, f64)]) -> Vec<(f64, f64)> {
 
 fn point(on: &str) -> Option<(f64, f64)> {
     let (x, y) = on.split_once(',')?;
-    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+    // "NaN" and "inf" are numbers to Rust too, but no place.
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?)).filter(|(x, y): &(f64, f64)| x.is_finite() && y.is_finite())
+}
+
+/// Whether pressing `a` may move `b`: another of its name, or one that is in line with it further down, as in a list.
+fn follows(a: &a11y::Node, b: &a11y::Node) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() < 3.0;
+    let below = a.area.zip(b.area).is_some_and(|(a, b)| near(a[3], b[3]) && (near(a[0], b[0]) || near(a[0] + a[2], b[0] + b[2])) && b[1] > a[1] - 3.0);
+    a.at != b.at && a.role == b.role && (a.name == b.name || below)
 }
 
 /// The frame a control is in, from its number, when that is one from another site.
@@ -2802,19 +2810,22 @@ impl App {
             }
         }
         // Nor does the row of a table do by itself what a click on it does.
-        let own = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
+        let one = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
         // Nor can it where the button before may yet move the others, and a click would come before what that one does by its own.
         let last = self.lit.lock().unwrap().clone();
-        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && l.1 != n.at);
-        if let Some(l) = last.filter(|l| l.1 == n.at && l.2) {
+        // A page gets the real mouse, which it can tell from the other, but for the next one of a list: there the neighbour would be hit.
+        let page = n.web && n.behind.is_none() && self.desk.is_some();
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n));
+        let own = one && (!page || next);
+        if let Some(l) = last.filter(|l| l.1.at == n.at && l.2) {
             tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
         }
         let met = own && !next && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
-        if own {
-            *self.lit.lock().unwrap() = Some((Instant::now(), n.at.clone(), !met));
-        }
+        // Counted from when it was done: on a busy computer that alone took over half a second.
+        let lit = |itself| *self.lit.lock().unwrap() = Some((Instant::now(), n.clone(), itself));
         if own && !met && a.press(n).await? {
+            lit(true);
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2833,6 +2844,9 @@ impl App {
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.clear_way(&[(x, y)]).await;
         d.click(x, y, button, count).await?;
+        if one {
+            lit(false);
+        }
         Ok(format!("clicked {} \"{}\"", n.role, n.name))
     }
 

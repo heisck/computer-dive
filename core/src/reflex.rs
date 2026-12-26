@@ -442,7 +442,13 @@ fn program<'js>(ctx: &Ctx<'js>, t: &Rc<Table>, code: &str, mem: &str) -> Result<
         io.set(name, Function::new(ctx.clone(), press)?)?;
     }
     let m = t.clone();
-    io.set("move", Function::new(ctx.clone(), move |x: f64, y: f64| m.send(Io::Move(x, y), format!("move {x:.0},{y:.0}")))?)?;
+    let go = move |ctx: Ctx<'_>, x: f64, y: f64| -> Js<()> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(rquickjs::Exception::throw_message(&ctx, &format!("{x},{y} is no place to move to")));
+        }
+        m.send(Io::Move(x, y), format!("move {x:.0},{y:.0}"))
+    };
+    io.set("move", Function::new(ctx.clone(), go)?)?;
     let (m, last) = (t.clone(), Cell::new((f64::NAN, f64::NAN)));
     let click = move |ctx: Ctx<'_>, x: f64, y: f64| -> Js<()> {
         if !(a.x as f64..=(a.x + a.w) as f64).contains(&x) || !(a.y as f64..=(a.y + a.h) as f64).contains(&y) {

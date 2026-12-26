@@ -9,7 +9,7 @@
   const guessed = () => { const from = String(new Error().stack), again = waited.has(from); waited.add(from); return !loops && !again; };
   /** A value that was never found turns into a word when it is put in a text; going on with it would do or say something made up. */
   const whole = (a) => {
-    for (const v of ["open", "click", "tab", "say"].includes(a.do) ? [a.on, a.text, ...a.many ?? []] : []) {
+    for (const v of ["open", "click", "hover", "drag", "tab", "say"].includes(a.do) ? [a.on, a.to, a.text, ...a.many ?? []] : []) {
       const gap = /\bundefined\b|\bNaN\b|\[object Object\]/.exec(v ?? "")?.[0];
       if (gap && !source.includes(gap)) throw new Error(`"${v.slice(0, 80)}" has ${gap} in it: something it was made of was not found`);
     }
