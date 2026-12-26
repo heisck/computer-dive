@@ -192,6 +192,7 @@ To be filled in once it stands.
 ## Found on the way
 - **Text pasted over a selection stood beside it.** Long text goes in through the accessibility interface, which puts it at the caret and leaves what is selected: "select all, paste" left the old text behind the new one, and saved both. Now such text is pasted when something is selected. `tests/over_selection.py`: old 3 of 3 wrong, now none.
 - `tests/goes_on.py` failed in 5 of 6 runs on the joined state without a fault in the core: it counted the listener's requests as the model's. Now it counts only the model's.
-- **The user's pointer changes its picture for some frames while Dive clicks** (`tests/pointer.py`, "clicks, while the user moves": 3 to 13
-  frames at the start, a shape 9 pixels higher). Joined version 4 of 13 runs, old build 0 of 10; still there without the look-up of C5, and the
-  old core with the new extension passes 6 of 6, so it comes from the new core's way of clicking. Cause not found.
+- **The user's pointer showed another picture for some frames while they moved it and Dive clicked** (up to about 0.2 s, a text cursor). In the old build too
+  (4 of 48 trials, new 9 of 46, at a load of 14 to 18). The picture that stands in for the pointer was taken away 60 ms after the last change, though a busy app had
+  not yet given the real one its own back. It now waits up to 300 ms while the two differ: 15 of 50 without, 1 of 50 with it side by side, then 1 of 100 (one frame).
+  Price: a pointer that the user takes onto something with another picture during a click changes up to 0.3 s late.
