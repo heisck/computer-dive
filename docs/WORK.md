@@ -18,6 +18,13 @@ Rules for all of it
 | A4 | A font that was asked for came out as handwriting, and wide text was squeezed into a column (23 December). | The font asked for is the one drawn, checked on the pixels; text given a width uses it. |
 | A5 | The click lands about 0.22 s before the cursor gets there (2,221 clicks). | The cursor is there when the click lands, 9 of 10 within one or two frames, at the price of at most 0.1 s a click; games and repeated clicks lose nothing. |
 
+### Result (A)
+- **A1.** Our windows are override-redirect X windows, whose moves only their actors report: the Shell extension follows those (before the redraw). Glass left behind at 125 %: 12 of 12 → 0 of 12. Words no longer depend on the glass: every bubble and card has a dark tint of its own under them, words without a bubble a dark or light edge, and no bubble edge lies behind letters. `ui/tests/host_test.py` checks contrast on pixels, with the glass, without it and without the extension.
+- **A2.** The place is chosen for the whole text (the first letter waits up to 300 ms for it, within which 594 of 600 logged answers were whole), and for a slow stream with room to grow downwards. What comes up under finished words only gives them a bubble; "move it there" still moves. `web.test.mjs` "once a letter of it can be seen…", `tests/place.py`.
+- **A3.** Reading time, the same in core and page, without a ceiling: 1.2 s + 0.3 s a plain word; longer words, numbers, paths, code, unspaced scripts and new lines count more (40 words 13.2 s, 200 words 61 s). It stays that long and up to 12 s more. **The rule for who may replace an unread answer:** an answer to something the user has said since the last one, or a question to them, takes its place at once and drops what still waited; the same words restyled change where they stand; anything else waits its turn on the screen, never in the program; the work's own `erase()` leaves unread words; the user's "clear" and a click wipe it. `web.test.mjs`, `tests/place.py`, a Rust unit test.
+- **A4.** Families kept in two kinds of file got the one that can't be drawn when a weight between or a narrow one was asked for; a look that came after the words left large letters in a narrow column; `fill: 'none'` filled; names beginning with "hand" were handwritten; drawn text near the right edge was squeezed. `draw` text also takes `at`. All 41 listed fonts differ on pixels from our own, by `draw()` and `say()`: `ui/tests/fonts.py`.
+- **A5.** The cursor flies 70 ms to where it acts, starting when the place is known, and the input waits until 75 ms after it left. No wait for the same place again, after the third act of a run, or without windows (`--no-ui`). On pixels at 125 %, old → new (40 clicks each, `tests/arrive.py`): within two frames of the click 2 % → 98 %; median 200 ms late → 20 ms early; a click took 61 → 144 ms at the median (+83) and 110 → 179 at p95 (+69). (The old build's cursor was seen to arrive at all in 10 of the 40.) A Rust unit test holds when it waits.
+
 ## B. What it does to the computer
 | | What is wrong | Done when |
 |---|---|---|
@@ -83,10 +90,6 @@ A budget of 100, `disabled` and an effort `minimal` are refused by the service (
 | high | 1154 | 2656, 2936 | 4648 (11342), 5734 (14870) | 104 |
 
 So more effort is no better here and slower. Whether the third line holds in whole jobs on a real desktop is measured below.
-## E. Thinking
-Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
-To compare on real jobs, short ones and ones that need thought: low as now, low with the shortest thinking, medium, high.
-**The rule:** the short one is kept if it is quicker and at most 4 to 5 points less often right.
 
 ## F. Voice
 | | What is wrong | Done when |
@@ -94,11 +97,13 @@ To compare on real jobs, short ones and ones that need thought: low as now, low 
 | F1 | Noise behind the speaker ends up in a cloned voice. | The recording is cleaned before it is learnt; measured on speech with fan, street and room noise mixed in: less noise in the copy, the voice as like as before. |
 
 **Result** (MEASUREMENTS.md §29). Cause: what was read was learnt as it was; only very loud noise was refused. Now DPDFNet-2 (10 MB, fetched with the voice)
-cleans the recording before the checks and the learning; what is heard while Dive is used is untouched. Copies from noisy recordings (19): floor -38 to -59 dB,
-likeness 0.62 to 0.64; echo (8): -32 to -47 dB, 0.65 to 0.65; clean (4): likeness 0.74 to 0.73, within the spread. Noise about as loud as the voice is refused with
-the same line as before. A voice learnt before is cleaned once, the old recording kept as `mine.before.wav`. Held by `voice/tests/test_speak.py`.
-Not done: picking the cleanest stretch of a reading, since the model needs exactly the words of the whole sentence; a reading with too little left of it asks again.
-Open: the panel flow with a real microphone and `tests/talk_to_me.py` (uses the subscription) were not run; no timing on a laptop at rest.
+cleans the recording while it is read, before the checks and the learning; what is heard while Dive is used is untouched. Same 116 recordings both ways, as it was /
+cleaned: copy floor at 20 to 5 dB -43..-32 / -61..-59 dB, likeness 0.69..0.57 / 0.70..0.64, echo -31 / -47 dB, without noise 0.74 / 0.73; words wrong 1 / 0 of 2,668.
+Wait after the last word on the laptop 0.07 to 0.16 s (nothing else of ours running). Noise about as loud as the voice is refused with the same line as before. A
+voice learnt before is cleaned once, the old recording kept as `mine.before.wav`. Held by `voice/tests/test_speak.py` and `tests/clone_panel.py`.
+Not done: picking the cleanest stretch of a reading, since the model needs exactly the words of the whole sentence.
+Open: a real microphone in a real room; `tests/talk_to_me.py` (uses the subscription).
+
 ## G. Every step from the screen to the act
 Asked for on the 25th in the evening: everything around the model in milliseconds, always the same, on a busy laptop too, and from the picture to the act within a second where the model allows it. It goes on until the job is done.
 | | Part | Done when |
@@ -106,6 +111,42 @@ Asked for on the 25th in the evening: everything around the model in millisecond
 | G1 | **Before the model**: seeing that something changed, the picture, the text, the message | A list of every step with its time, quiet and under load. What is sent is ready beforehand: 10 ms at the median from "the program is over" to "sent", p95 close to it, and nothing sent that is older than the last change. |
 | G2 | **The model**: how much it is sent, how long until the first sign, why it asks and looks again, when it gives up | Fewer and shorter steps for the same jobs; it stops only when the job is done or can't be done by anybody. |
 | G3 | **After the model**: from the first letter it writes to the act on the screen | Each kind of act with its time; what is ours in single milliseconds; nothing waits that needn't. |
+
+### Result, G1
+**Result of G1 and D1 (`bench/before.py`, 1920×1080 at 125 %, load about 10 to 35, two runs a cell, old and new by turns; ms, median/p95 over eleven pages). Not all of the goal is reached.**
+
+| | Old, quiet | New, quiet | Old, busy | New, busy |
+|---|--:|--:|--:|--:|
+| From the words to "sent" | 153/586 | 14/434 | 243/676 | 25/664 |
+| Program ends with a wait and a picture | 297/1657 | 285/678 | 438/1314 | 457/2910 |
+| Program ends with a click and a picture | 707/1467 | 750/1240 | 1008/1622 | 883/1617 |
+| Program ends with a click, text only | 686/912 | 713/1221 | 775/1077 | 805/1250 |
+
+- **Where it went:** encoding and shrinking 30 to 120 ms, reading the window 10 to 150, `still()` 700 on anything that moves, waiting for rest 200 to 500. JSON, base64 and the pipe: under 2.
+- **Done:** picture and text are made as soon as the screen is at rest and are only sent if every square of the screen is still the same and nothing was done since; squares that move by themselves (film, spinner, caret) don't count; what never rests is taken again shortly before a wait ends; the picture asked for by a program that outlived the turn is sent with its result.
+- **Right:** looks that told the state on the way. Old 22 of 108, without Firefox and native (`pieces` 11 of 12, `waits` 8 of 12), new 0 of 108. That is what the new one waits longer for: `pieces` 387 -> 657, `waits` 792 -> 1243 after a click. Firefox is marked wrong in both (in the new one for its scroll bar; the old one was not looked into): it fades away, not for what is sent.
+- **Native, afterwards:** GTK lights a button up first and acts 250 ms later; the look went out in between (old 5 of 12 wrong, new 2 of 12). Corrected, then 0 of 24. Queued pictures cost up to 3.9 s once; corrected, p95 of a wait with a sign that turns then 253 to 521. Both corrections came after the table and are not in it.
+- **Not reached:** 10 ms after a program. Only a screen that had been at rest is there in 0 to 40 ms. The rest is waiting: 150 ms of rest after a change, 450 where nothing changed at all, plus reading the window again (30 to 150, more when busy). A film or a game is taken anew: 200 to 600.
+- **Not done:** more processor for the core under load (`system::first` is only used for the voice); reading only what changed of a window; runs with the real model.
+- **CPU** (`bench/eyes.py`, core, once): still 1.2 -> 0.8 %, film 5.5 -> 6.4 % while somebody speaks, 0 at rest. Not measured while a job runs.
+- **Follow-up looks:** of 637 results with a picture asked for on the 25th, 50 were followed by nothing but another picture, 41 of them after a further wait: the page wasn't ready. 208 of 262 pictures asked for and not given were programs told of while they still ran.
+- **Held by:** `bench/before.py` (`ONLY=new … 2 quiet pieces waits fade native` fails on a wrong look), `tests/sight.py`, unit tests in `change.rs` and `place.rs`.
+
+### Result, G2
+| What was wrong | Now | Before → after | Held by |
+|---|---|---|---|
+| No program ever ran while it was being written: the service handed it over whole. In 137 first programs of real use the first act came 1 to 14 ms after the whole program. | The service is asked to hand it over piece by piece. | A program of about 1000 letters, from the start of the tool call to its first line: 2282 → 98 ms (2 runs each) | `tests/streamed.py`: old 3 checks wrong, now none |
+| The start of a program waited for a summary of the thinking, which nobody reads. | Asked for only with `DIVE_THOUGHTS`. | From the first sign to the program: 1756 and 1650 → 930 and 936 ms (medians of two rounds, 24 each) | the same |
+| Started from a Claude session, a plugin of that session held the program back. | The CLI is started without that session's settings. | | the same |
+| What the model was told while its program ran had no picture, so it looked first: 153 of the 303 programs of real use that did nothing but look. | The picture comes along. | | `tests/goes_on.py`: old 5 wrong, now none |
+| Advice broke into running programs after 4 s and hardly ever ended one: 2 of 46 within 8 s, 10 of 29 later. | It waits for 8 s. | | `tests/coaching.py`: old 1 wrong, now none |
+| When the service failed the job was dropped, also when it was only for a moment (4 of the 12 failures in real use; the other 8 were a used-up limit). | Asked again after 3 and 15 s, unless something was said or stopped, or it is a limit or a wrong key. | | `tests/goes_on.py` |
+| "No, only the other one" at the end of a sentence could come too late: what waits for the end of the sentence went off in the same moment as it was cancelled, or while the screen was being looked at. | The cancelling comes first in all three places. | `tests/holding.py` wrong in 5 of 30 busy runs → 0 of 28 | `tests/holding.py` |
+
+**What a look at the logs did not show.** Of 928 turns 614 ended silently, and in none of those was the last act one that had failed; 59 had a failed step before. Whether the goal was really reached the logs don't say, so jobs given up without a word may be among them.
+
+**The floor.** First sign of an almost empty request: 746 ms (696 to 811, 10 runs); with our instructions 1193, with about 3000 new tokens besides 1399, with a long conversation behind it 1444. So under a second from picture to act is out of reach with requests of our size;
+about 0.45 s of it is ours. Of all that is sent nearly everything is read from the cache (160.9 million tokens read, 6.1 written, 0.01 neither). From the end of an answer to the next request: 82 ms at the median, 30 to 404, on a busy laptop.
 
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
