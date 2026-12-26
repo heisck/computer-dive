@@ -91,8 +91,8 @@ pub struct Tiles {
 }
 
 impl Tiles {
-    /// Of the newest frame, and which one that is.
-    pub fn take(f: &Frames) -> (Tiles, u64) {
+    /// Of the newest frame, which one that is, and when it was drawn.
+    pub fn take(f: &Frames) -> (Tiles, u64, Instant) {
         f.each_row(Tiles::default, |t, y, row| t.add(y, row))
     }
 
@@ -185,9 +185,10 @@ impl Stir {
     /// Takes in the newest frame, if it hasn't yet.
     pub fn see(&mut self, f: &Frames, dense: f64) {
         if f.newest() != self.seq || self.moves.is_empty() {
-            let (now, seq) = Tiles::take(f);
+            // By when it was drawn: where nobody has looked for a while, what changed long ago would seem to have moved just now.
+            let (now, seq, at) = Tiles::take(f);
             self.seq = seq;
-            self.add(now, dense, Instant::now());
+            self.add(now, dense, at);
         }
     }
 

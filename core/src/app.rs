@@ -1032,6 +1032,11 @@ impl App {
         [s.last(&bead), *self.ended.lock().unwrap()].into_iter().flatten().max().map_or(Duration::ZERO, |t| t.elapsed())
     }
 
+    /// How long ago the last act was over.
+    fn idle(&self) -> Duration {
+        self.ended.lock().unwrap().map_or(Duration::MAX, |t| t.elapsed())
+    }
+
     /// The screen as it is now.
     fn then(&self, tiles: Arc<Tiles>) -> Then {
         Then { tiles, busy: self.stir.lock().unwrap().busy(), at: Instant::now() }
@@ -2508,7 +2513,7 @@ impl App {
         // By its number it is at hand from an earlier look, but may have moved since. Else, or if it has, it is looked for afresh.
         if a11y::numbered(on).is_some()
             && let Some(n) = a.find(on)
-            && let Some(n) = a.now(n, &self.others().await, self.quiet()).await
+            && let Some(n) = a.now(n, &self.others().await, self.quiet(), self.idle()).await
         {
             return Ok(n);
         }

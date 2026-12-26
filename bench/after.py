@@ -69,7 +69,7 @@ def one(kind, which, load):
     if kind == "own": go(f"open('{page('page')}')")
     if kind != "gtk": go(f"open('{page('third')}', {{new: true}}); tab('acts page')")
     time.sleep(.5); go("window('raise', 'acts page'); window('maximize', 'acts page')"); time.sleep(1)
-    w = title("acts page"); x, y = w["x"] + 120, w["y"] + w["h"] * .42; print("#", go(f"var pad = ['{x:.0f},{y:.0f}', '{x + 420:.0f},{y + 20:.0f}'], ids = ['Left', 'Right'].map((n) => see(n)[0].id); ids")[:90].replace("\n", " "), flush=True)
+    w = title("acts page"); x, y = w["x"] + 120, w["y"] + w["h"] * .42; print("#", go(f"var pad = ['{x:.0f},{y:.0f}', '{x + 420:.0f},{y + 10:.0f}'], ids = ['Left', 'Right'].map((n) => see(n)[0].id); ids")[:90].replace("\n", " "), flush=True)
     burn = [subprocess.Popen(["sh", "-c", "while :; do :; done"]) for _ in range(os.cpu_count() if load == "busy" else 0)]
     try:
         for name in acts:
