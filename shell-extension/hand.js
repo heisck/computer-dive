@@ -168,6 +168,9 @@ export class Hand {
 
     /** @param {number} x @param {number} y */
     _to(x, y) {
+        // What isn't a place would be counted in with every way after it, and none would arrive any more.
+        if (!Number.isFinite(x) || !Number.isFinite(y))
+            return;
         // With nothing of ours outstanding, where it is this moment is exact; what has been counted may lack the user's last bit.
         const [atX, atY] = this._ways.length ? this._place().map((v, i) => v + this._off[i]) : this._at();
         this._by(x - atX, y - atY);

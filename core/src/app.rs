@@ -528,7 +528,8 @@ fn along(all: &[(f64, f64)]) -> Vec<(f64, f64)> {
 
 fn point(on: &str) -> Option<(f64, f64)> {
     let (x, y) = on.split_once(',')?;
-    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+    // "NaN" and "inf" are numbers to Rust too, but no place.
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?)).filter(|(x, y): &(f64, f64)| x.is_finite() && y.is_finite())
 }
 
 /// The frame a control is in, from its number, when that is one from another site.
