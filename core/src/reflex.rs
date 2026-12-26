@@ -180,6 +180,9 @@ const EACH: Duration = Duration::from_millis(100);
 const KEPT: usize = 50;
 /// How long before the last movement those are from that are shown, in ms.
 const BACK: [f64; 6] = [3500.0, 2200.0, 1300.0, 700.0, 300.0, 0.0];
+/// So long clicks and keys may change nothing, or nothing move that did, in ms, before it is told: the game is probably over.
+const IN_VAIN: f64 = 5000.0;
+const VAIN: &str = "for 5 s nothing has changed, whatever it pressed";
 
 /// What is needed to tell how it went without another look.
 #[derive(Default)]
@@ -191,6 +194,10 @@ struct Past {
     /// Only what was new: after the end of a game nothing more comes, and the seconds before it stay.
     pics: VecDeque<(f64, Vec<u8>)>,
     did: VecDeque<(f64, String, u32)>,
+    /// Clicks and keys since anything was new: when the first was, and how many.
+    vain: Option<(f64, u32)>,
+    /// How often something was new since the program took over or was told of, and when last.
+    new: (u32, f64),
 }
 
 impl Past {
@@ -219,6 +226,7 @@ impl Past {
         }
         (self.step, self.size) = (step, (w, h));
         if !same {
+            (self.vain, self.new) = (None, (self.new.0 + 1, at));
             self.pics.push_back((at, rgb));
             if self.pics.len() > KEPT {
                 self.pics.pop_front();
@@ -226,7 +234,20 @@ impl Past {
         }
     }
 
+    /// Whether it clicks and presses keys and nothing comes of it: the game is over, or waits for something else. One that only waits does nothing.
+    fn in_vain(&self, at: f64) -> bool {
+        self.vain.is_some_and(|(first, n)| n >= 5 && at - first > IN_VAIN)
+    }
+
+    /// Whether something moved and nothing does any more.
+    fn stands(&self, at: f64) -> bool {
+        self.new.0 > 2 && at - self.new.1 > IN_VAIN
+    }
+
     fn act(&mut self, at: f64, what: String) {
+        if !what.starts_with("move") {
+            self.vain = Some(self.vain.map_or((at, 1), |v| (v.0, v.1 + 1)));
+        }
         // Moving on, or the same again, is one thing.
         let kind = |w: &str| w.split(' ').next().unwrap_or_default().to_string();
         match self.did.back_mut().filter(|d| d.1 == what || what.starts_with("move") && kind(&d.1) == "move") {
@@ -283,7 +304,7 @@ pub struct Report {
     pub mem: Option<serde_json::Value>,
 }
 
-const PRELUDE: &str = "globalThis.console={log:(...a)=>io.log(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))};";
+const PRELUDE: &str = "{const f=io.log;io.log=(...a)=>f(a.map(x=>typeof x==='string'?x:JSON.stringify(x)??String(x)).join(' '));globalThis.console={log:io.log}}";
 
 /// The longest the program may go without giving the screen another look.
 const THINK: Duration = Duration::from_secs(3);
@@ -470,14 +491,14 @@ enum Next {
 }
 
 /// Runs the programs that come in `orders`, each in the place of the one before it, from one frame to the next, until one stops itself, its time runs
-/// out, `cancel` moves on from `epoch`, or `quit` is set. Gives back how it ended if nobody was waiting to hear it.
-pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>, orders: std::sync::mpsc::Receiver<Order>) -> Option<String> {
-    let mut order = orders.recv().ok()?;
+/// out, `cancel` moves on from `epoch`, or `quit` is set. Gives back how it ended, as a report and in pictures, if nobody was waiting to hear it.
+pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>, orders: std::sync::mpsc::Receiver<Order>) -> (Option<String>, Option<Strip>) {
+    let Ok(mut order) = orders.recv() else { return (None, None) };
     let frames = match desk.frames().await {
         Ok(f) => f,
         Err(e) => {
             let _ = order.done.send((Err(e), None));
-            return None;
+            return (None, None);
         }
     };
     let (tx, rx) = mpsc::unbounded_channel::<(Io, u64)>();
@@ -517,7 +538,7 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
             Ok(cx) => cx,
             Err(e) => {
                 let _ = order.done.send((Err(e), None));
-                return Ok(None);
+                return Ok((None, None));
             }
         };
         let mut done = Some(order.done);
@@ -552,8 +573,15 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
                     if since.elapsed().as_secs_f32() > order.seconds {
                         return Ok(Next::Over("time is up".into()));
                     }
-                    if order.tell.is_some_and(|n| since.elapsed().as_secs_f32() > n) && let Some(d) = done.take() {
-                        let _ = d.send((Ok(report("it plays on".into(), &mut costs, &memory(&ctx))), t.past.borrow().strip()));
+                    let (vain, stands) = (t.past.borrow().in_vain(t.at.get()), t.past.borrow().stands(t.at.get()));
+                    if (vain || stands || order.tell.is_some_and(|n| since.elapsed().as_secs_f32() > n)) && let Some(d) = done.take() {
+                        let how = if vain || t.past.borrow().vain.is_some_and(|v| v.1 >= 5) { VAIN } else if stands { "for 5 s nothing has moved any more" } else { "" };
+                        let how = [how, "it plays on"].into_iter().filter(|h| !h.is_empty()).collect::<Vec<_>>().join("; ");
+                        let _ = d.send((Ok(report(how, &mut costs, &memory(&ctx))), t.past.borrow().strip()));
+                        let past = &mut *t.past.borrow_mut();
+                        (past.vain, past.new) = (None, (0, 0.0));
+                    } else if vain {
+                        return Ok(Next::Over(VAIN.into()));
                     }
                     if let Ok(o) = orders.try_recv() {
                         return Ok(Next::Other(o));
@@ -586,6 +614,7 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
                         t.waiting.fetch_add(1, Ordering::Relaxed);
                         let _ = t.tx.send((Io::Free, now_us()));
                         t.log.borrow_mut().clear();
+                        t.past.borrow_mut().new = (0, 0.0);
                         (cx, done) = (other, Some(new.done));
                         order = Order { done: oneshot::channel().0, ..new };
                     }
@@ -606,9 +635,9 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
                     return Ok::<_, anyhow::Error>(match done {
                         Some(d) => {
                             let _ = d.send((r, strip));
-                            None
+                            (None, None)
                         }
-                        None => Some(r.map_or_else(|e| e.to_string(), |r| r.reason)),
+                        None => (Some(r.and_then(|r| Ok(serde_json::to_string(&r)?)).unwrap_or_else(|e| e.to_string())), strip),
                     });
                 }
             }
@@ -616,7 +645,7 @@ pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<
     })
     .await;
     let _ = pump.await;
-    played.ok()?.ok()?
+    played.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// Carries out what the program does, in order.

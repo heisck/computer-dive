@@ -49,7 +49,7 @@ fresh()
 _, took = go('click("Subscribe"); say("there"); wait(3000)'); check("words said in between", took, 0, 1.5)
 go(coming(600))
 _, took = go('click("Subscribe"); wait(() => see("arrived").length); wait(4000)'); check("after what was waited for has shown", took, 0.5, 2.8)
-fresh()
+fresh(); time.sleep(.5)  # its going shows, too
 _, took = go("wait(1500)"); check("nothing comes: in full", took, 1.45, 2.4)
 _, took = go('for (let i = 0; i < 3; i++) { click("Subscribe"); wait(600) }'); check("a loop sets its own pace", took, 1.8, 3.5)
 _, took = go('[1, 2].forEach(() => { click("Subscribe"); wait(600) })'); check("so does forEach", took, 1.2, 2.8)
@@ -75,4 +75,19 @@ player = subprocess.Popen([sys.executable, str(REPO / "tests/pages/player.py"), 
 go(coming(3500, busy=3400))
 _, took = go('click("Subscribe"); wait(9000)'); check("nor while something plays", took, 9, 10.5)
 player.terminate()
+# What a click makes the page ask for is waited for, if it comes soon; if it doesn't, that is said. What the page asks for all the time holds nothing up.
+import http.server, threading
+class Site(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path[1:].isdigit(): time.sleep(int(self.path[1:]) / 1000); body = b"The answer from afar"
+        else: body = b"""<title>asks</title><p id=p>nothing yet</p>""" + b"".join(b"<button onclick=\"p.textContent='asked';fetch('/%d').then(r=>r.text()).then(t=>p.textContent=t)\">In %d</button>" % (n, n) for n in (700, 4000)) + b"<button onclick=\"p.textContent='done at once'\">Now</button><script>setTimeout(function f(){fetch('/400').then(f)},100)</script>"
+        self.send_response(200); self.send_header("content-type", "text/html"); self.send_header("content-length", str(len(body))); self.end_headers()
+        try: self.wfile.write(body)
+        except OSError: pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site); threading.Thread(target=srv.serve_forever, daemon=True).start(); go(f"open('http://127.0.0.1:{srv.server_port}/', {{own: true}})"); time.sleep(1.5)
+screen = lambda r: r.split("<screen>")[-1]
+r, took = go("click('In 700')"); check("an answer the click asked for is waited for", took, .6, 2); check("  and is there", float("The answer from afar" in screen(r)), 1, 1)
+r, took = go("click('In 4000')"); check("one that takes long is not", took, 1, 2.5); check("  but it is said", float("[still loading]" in screen(r)), 1, 1); time.sleep(4)
+r, took = go("click('Now')"); check("nothing is waited for where nothing was asked", took, 0, .9); check("  and nothing is said", float("[still loading]" in r or "done at once" not in screen(r)), 0, 0)
 c.close(); print("ALL PASSED" if not fails else f"{fails} FAILED"); raise SystemExit(bool(fails))

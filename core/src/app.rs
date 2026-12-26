@@ -361,6 +361,8 @@ struct Shot {
     then: Then,
     view: View,
     picture: Arc<Vec<u8>>,
+    /// What moved as it was taken.
+    moving: Option<String>,
 }
 
 struct Words {
@@ -1004,7 +1006,7 @@ impl App {
                 Err(_) => now(&self.ready.read).then_some(Duration::MAX),
             };
             // Read once more after a while, for what came late.
-            let when = if have.is_some() { LATER } else if far { ms(150) } else { ms(280) };
+            let when = if have.is_some() { LATER } else if far { ms(100) } else { ms(200) };
             if at(when, have.is_some_and(|r| r >= LATER)) {
                 let me = self.clone();
                 tokio::spawn(async move { me.read_ahead(working, rest).await });
@@ -1064,10 +1066,18 @@ impl App {
 
     async fn shoot(&self, f: Arc<Frames>, widest: f64, kind: Kind) -> Result<Arc<Shot>> {
         let mut then = self.then(Default::default());
-        let mut view = self.view(f, None, widest).await?;
+        let view = async {
+            let mut view = self.view(f, None, widest).await?;
+            anyhow::Ok(tokio::task::spawn_blocking(move || kind.encode(&view.rgb, view.w as u32, view.h as u32).map(|p| { view.rgb = vec![]; (view, Arc::new(p)) })).await??)
+        };
+        // Beside it, and hardly waited for, so that it costs next to nothing.
+        let (view, moving) = (std::pin::pin!(view), std::pin::pin!(self.motion()));
+        let ((view, picture), moving) = match futures_util::future::select(view, moving).await {
+            futures_util::future::Either::Left((v, m)) => (v?, tokio::time::timeout(Duration::from_millis(40), m).await.ok().flatten()),
+            futures_util::future::Either::Right((m, v)) => (v.await?, m),
+        };
         then.tiles = view.tiles.clone();
-        let (view, picture) = tokio::task::spawn_blocking(move || kind.encode(&view.rgb, view.w as u32, view.h as u32).map(|p| { view.rgb = vec![]; (view, Arc::new(p)) })).await??;
-        Ok(Arc::new(Shot { then, view, picture }))
+        Ok(Arc::new(Shot { then, view, picture, moving }))
     }
 
     /// Reads the window in use ahead of time. `rested`: how long the screen has been at rest.
@@ -3296,6 +3306,9 @@ impl App {
         if v["pages"].as_f64().unwrap_or(1.0) > 1.2 {
             head += &format!(" [screen {} of {}]", v["scroll"].as_f64().unwrap_or(0.0) + 1.0, v["pages"]);
         }
+        if self.unanswered(&b) && self.over().elapsed() >= crate::change::LOADS {
+            head += " [still loading]";
+        }
         if let Some(m) = v["media"].as_object() {
             head += &format!(" [video {}s of {}s{}]", m["t"], m["d"], if m["paused"] == true { ", paused" } else { ", playing" });
         }
@@ -3409,6 +3422,11 @@ impl App {
         }
     }
 
+    /// Whether the page of our own browser waits for an answer it asked for because of what was done.
+    fn unanswered(&self, b: &Browser) -> bool {
+        b.asked_since(self.over() - Duration::from_millis(400))
+    }
+
     /// Lets the page finish reacting before it is described.
     pub async fn settle(&self) {
         if *self.place.lock().unwrap() == Place::Desk {
@@ -3434,7 +3452,16 @@ impl App {
         let slow = b.is_loading();
         b.ready(Duration::from_secs(6)).await;
         let (q, m) = if slow { (90, 700) } else { (45, 250) };
-        let _ = b.eval(&format!("__dive.settle({q},{m})")).await;
+        let settle = format!("__dive.settle({q},{m})");
+        let _ = b.eval(&settle).await;
+        // What it has asked for because of what was done is worth waiting for; what it asks for all the time, or for long, is not.
+        let end = self.over() + crate::change::LOADS;
+        if self.unanswered(&b) && Instant::now() < end {
+            while self.unanswered(&b) && Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _ = b.eval(&settle).await;
+        }
     }
 
     /// Waits for `max`. A `guess` at how long something takes to show ends sooner: once that has come and is at rest.
@@ -3786,17 +3813,13 @@ impl App {
             drop(self.ready.drawing.lock().await);
         }
         let have = self.ready.large.lock().unwrap().clone().filter(|s| self.same(&s.then, FRESH));
-        let shot = async {
-            match have {
-                Some(s) => Ok(s),
-                None => self.shoot(f, self.wide(), self.kind()).await,
-            }
+        let s = match have {
+            Some(s) => s,
+            None => self.shoot(f, self.wide(), self.kind()).await?,
         };
-        let (s, moving) = tokio::join!(shot, self.motion());
-        let s = s?;
         crate::mark("encoded");
         self.given(&s.view);
-        Ok((s.view.told() + &moving.map_or(String::new(), |m| format!("; {m}")), s.picture.to_vec()))
+        Ok((s.view.told() + &s.moving.as_ref().map_or(String::new(), |m| format!("; {m}")), s.picture.to_vec()))
     }
 
     /// As wide as the screen where the model takes it like that, so that a place in the picture is that place on the screen.
@@ -3828,7 +3851,7 @@ impl App {
         let (rgb, w, h) = (std::mem::take(&mut v.rgb), v.w, v.h);
         let (rgb, p) = tokio::task::spawn_blocking(move || Kind::Webp.encode(&rgb, w as u32, h as u32).map(|p| (rgb, Arc::new(p)))).await??;
         small.put(rgb, then.at, p.clone());
-        let s = Arc::new(Shot { then, view: v, picture: p });
+        let s = Arc::new(Shot { then, view: v, picture: p, moving: None });
         *self.ready.small.lock().unwrap() = Some(s.clone());
         Ok(s)
     }
@@ -4055,6 +4078,11 @@ impl App {
         Ok(r.to_string())
     }
 
+    /// The program that plays, as something to wait for: Some once it has ended, with why if nobody was told.
+    pub fn playing(&self) -> Option<watch::Receiver<Option<Option<String>>>> {
+        self.play.lock().unwrap().as_ref().map(|p| p.over.clone()).filter(|o| o.borrow().is_none())
+    }
+
     /// Takes the frames, the keyboard and the mouse for the programs that will be sent to it.
     async fn new_play(&self, d: Arc<Desk>, area: Option<[i32; 4]>) -> Result<Play> {
         let area = match area {
@@ -4070,7 +4098,10 @@ impl App {
         let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
         tokio::spawn(async move {
             let _h = me.hands.lock().await;
-            let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
+            let (how, strip) = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
+            if strip.is_some() {
+                *me.strip.lock().unwrap() = strip;
+            }
             tell.send_replace(Some(how));
         });
         Ok(Play { orders, quit, over, area })
@@ -4087,19 +4118,19 @@ impl App {
     async fn motion(&self) -> Option<String> {
         let d = self.desk.as_ref()?;
         let f = d.frames_now()?;
-        let busy = self.rested(&f) < Duration::from_millis(110) || self.stir.lock().unwrap().busy().share() > 0.0;
-        if !busy {
+        let still = self.rested(&f) >= Duration::from_millis(110);
+        let always = self.stir.lock().unwrap().busy().share() > 0.0;
+        if still && !always {
             return None;
         }
         let ours = self.avoid();
         let dense = d.dense();
         let mut was = vec![];
         let (w, h, at) = f.latest(&mut was);
-        let mut seq = f.seq.clone();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        // On a busy computer the next frame may take a while.
-        seq.mark_unchanged();
-        let _ = tokio::time::timeout(Duration::from_millis(100), seq.changed()).await;
+        let (mut seq, first) = (f.seq.clone(), f.newest());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // On a busy computer the next frame may take a while; where something always moves it comes.
+        let _ = tokio::time::timeout(Duration::from_millis(if always { 200 } else { 100 }), seq.wait_for(|n| *n > first)).await;
         tokio::task::spawn_blocking(move || {
             let mut is = vec![];
             let (w2, h2, then) = f.latest(&mut is);
