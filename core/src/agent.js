@@ -121,7 +121,7 @@
       if (twice(el, n, set) || !hittable(el, b) || !n && r === "cell") { set.delete(el); continue; }
       // What can be pressed is told of also without a name.
       if (!n && !TEXTY.has(r) && r !== "slider") { was.set(idOf(el), [r, ""]); bare.push([b, idOf(el), r, icon(el), state(el)]); continue; }
-      seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n)]);
+      seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n), b[0] + b[2] / 2, b[1] + b[3] / 2, n]);
       if (el.localName === "select") s.push("options: " + clean([...el.options].map((o) => o.text.trim()).join(" | "), 160));
       const l = `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`;
       items.push([b, l]); told.set(el, [b, l, n]);
@@ -160,6 +160,8 @@
     items.sort((a, c) => Math.round(a[0][1] / 12) - Math.round(c[0][1] / 12) || a[0][0] - c[0][0]);
     for (const [, l] of items) { if (count >= max) { more++; continue; } lines.push(l); count++; }
     if (more) lines.push(`… ${more} more`);
+    // For programs a line for each of those without a name too, which else have only their place.
+    const nameless = bare.slice(0, 40).map(([, id, r]) => `${id} ${r} ""`);
     const notes = lines.length;
     if (bare.length) {
       // Its place in words: what stands beside it, else what is nearest above.
@@ -168,7 +170,7 @@
     }
     if (!aside) alerts();
     const v = document.querySelector("video"), se = document.scrollingElement;
-    return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
+    return { nameless, title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
       pieces, notes: lines.slice(notes), left: more, drawn: drawn / Math.max(1, innerWidth * innerHeight), busy: document.readyState === "loading",
       media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };
   };
@@ -178,23 +180,15 @@
     return found.filter((el) => { const n = name(el); return n ? !twice(el, n, set) : TEXTY.has(role(el)); })
       .map((el) => ({ id: String(idOf(el)), role: role(el), name: name(el), value: clean(value(el), 60), state: state(el).join(", "), to: el.href || undefined }));
   };
-  const norm = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const norm = (s) => __match.norm((s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, ""));
   const HINT = { button: ["button", "summary", "tab", "menuitem"], link: ["link"], box: ["textbox", "searchbox", "combobox"], field: ["textbox", "searchbox", "combobox"], bar: ["searchbox", "textbox", "combobox"], input: ["textbox", "searchbox", "combobox"], tab: ["tab"], checkbox: ["checkbox", "switch"], menu: ["button", "menuitem", "combobox"], video: ["link"], icon: ["button", "link"], option: ["option", "menuitem", "radio"] };
   const ORD = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1, "1st": 0, "2nd": 1, "3rd": 2, top: 0 };
   // Scores how well an element fits "Subscribe", "search box", "first video"... 0 means no.
-  const BEYOND = new Set("all later everything forever permanently anyway selected others without not no dont and as never always out".split(" "));
-  const FINAL = new Set("delete remove discard erase clear reset send pay buy purchase order submit publish post follow unfollow block report merge format empty revoke deactivate uninstall transfer withdraw".split(" "));
-  const SENT = new Set("message email reply comment form".split(" "));
-  const score = (q, hint, n, r) => {
+  /** matching.js, and what only a page can tell: the kind asked for, and that a thing of no kind is less likely meant. `said`: the name as written. */
+  const score = (q, hint, said, r) => {
     if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
-    if (!n) return 0;
-    if (n === q) return 100 + (hint ? HINT[hint].includes(r) ? 12 : -8 : 0) - (r === "item" ? 6 : 0);
-    // As matching.rs: more in a name than was asked can mean something else, and what can't be taken back goes by its whole name.
-    const asked = q.split(" "), beyond = n.split(" ").filter((b) => !asked.includes(b) && !asked.includes(b.replace(/e?s$/, "")));
-    if (beyond.some((b) => BEYOND.has(b)) || asked.length === 1 && FINAL.has(q) && !beyond.every((b) => b === "now" || /^(send|post|submit)$/.test(q) && SENT.has(b))) return 0;
-    let s = n.startsWith(q + " ") ? 84 : (" " + n + " ").includes(" " + q + " ") ? 74 : 0;
-    if (!s) { const w = q.split(" "), nw = n.split(" "); const hit = w.filter((a) => nw.some((b) => a === b || (a.length > 3 && b.startsWith(a)) || (b.length > 4 && a.startsWith(b)))).length; if (hit === w.length) s = 64; else if (w.length > 2 && hit / w.length >= 0.7) s = 50; }
-    if (s && s < 100) s -= Math.min(10, (n.length - q.length) / 12);
+    const bare = __match.unhinted(said);
+    let s = Math.max(__match.raw(q, norm(said)), bare === null ? 0 : __match.raw(q, norm(bare)) - 1);
     if (s && hint) s += HINT[hint].includes(r) ? 12 : -8;
     if (s && r === "item") s -= 6;
     return s;
@@ -207,6 +201,53 @@
     return { q: w.join(" "), full, ord, hint };
   };
   const isVideoLink = (el) => el.localName === "a" && /\/watch\b|\/videos?\/[\w-]{5,}|\/shorts\/\w|youtu\.be\/\w|vimeo\.com\/\d/.test(el.href);
+  /** The innermost element at a point, through shadow roots and frames that can be seen into. */
+  const deep = (x, y) => {
+    let t = document.elementFromPoint(x, y);
+    for (let i = 0; t && i < 20; i++) {
+      let u = null;
+      if (t.shadowRoot) u = t.shadowRoot.elementFromPoint(x, y);
+      else if (t.localName === "iframe") { try { const r = t.getBoundingClientRect(); u = /** @type {any} */ (t).contentDocument?.elementFromPoint(x - r.x, y - r.y); if (u) { x -= r.x; y -= r.y; } } catch { /* from another site */ } }
+      if (!u || u === t) break;
+      t = u;
+    }
+    return t;
+  };
+  /** What a click on `t` presses, if anything: the control it is in, or what shows the hand. */
+  const control = (t) => {
+    let hand = null;
+    for (let p = t; p && p !== document.body && p !== document.documentElement; p = over(p)) {
+      if (p.matches?.(INTERACTIVE)) return p;
+      if (getComputedStyle(p).cursor === "pointer") hand = p;
+    }
+    return hand;
+  };
+  /** What a click at a point lands on. `frame`: the window's place on the screen, of which the point then is one; `x`, `y` of the answer: where to click. */
+  const under = (x, y, frame) => {
+    let [dx, dy] = [0, 0];
+    if (frame) {
+      // Only an unzoomed page with nothing at its sides can be placed in its window.
+      if (Math.abs(outerWidth - frame[2]) > 8 || Math.abs(innerWidth - frame[2]) > 8) return null;
+      [dx, dy] = [frame[0] + (frame[2] - innerWidth) / 2, frame[1] + frame[3] - innerHeight];
+    }
+    const px = x - dx, py = y - dy, t = deep(px, py);
+    if (!t || t.localName === "iframe") return null;
+    // A drawing or a picture is for clicking by place: nothing is made of it.
+    if (/^(canvas|video|object|embed)$/.test(t.localName)) return null;
+    const is = (kind, more) => ({ is: kind, x, y, ...more });
+    const told = (el, more) => is("control", { role: role(el), name: name(el), disabled: !!(/** @type {any} */ (el).disabled || el.ariaDisabled === "true"), ...more });
+    const hit = control(t);
+    if (hit) return told(hit);
+    const beneath = document.elementsFromPoint(px, py).map(control).find((e) => e && !e.contains(t) && !t.contains(e));
+    if (beneath) return is("covered", { name: name(beneath), by: cover([px, py, 0, 0]) });
+    if (t.localName === "img" || t.closest?.("svg")) return null;
+    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return is("words", { name: clean(t.textContent, 60) });
+    for (const d of [3, 6]) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const near = control(deep(px + a * d, py + b * d)), r = near?.getBoundingClientRect();
+      if (r && r.width * r.height < 2500) return told(near, { x: r.x + r.width / 2 + dx, y: r.y + r.height / 2 + dy });
+    }
+    return is("nothing");
+  };
   const find = (on, opt = {}) => {
     on = String(on ?? "").trim();
     if (/^#?\d+$/.test(on)) {
@@ -223,13 +264,13 @@
     for (const all of [false, true]) {
       for (const { el, b } of collect(all)) {
         if (all && onScreen(b)) continue;
-        const r = role(el), n = norm(name(el));
+        const r = role(el), said = name(el), n = norm(said);
         if (field && !TEXTY.has(r)) continue;
-        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, n, r), score(p.q, p.hint, n, r));
+        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, said, r), score(p.q, p.hint, said, r));
         if (p.q === "search" && r === "searchbox") s = Math.max(s, 90);
         if (!s) continue;
         if (!all && !hittable(el, b)) s -= 25;
-        cands.push({ el, b, s, r });
+        cands.push({ el, b, s, r, said });
       }
       if (cands.some((c) => c.s >= 50) || (cands.length && !p.q)) break;
     }
@@ -238,8 +279,21 @@
       // A video's thumbnail and title are separate links; the title tells more.
       if (c?.el.href) c = l.filter((d) => d.el.href === c.el.href).reduce((a, d) => (name(d.el).length > name(a.el).length ? d : a), c);
       return c ? { el: c.el, s: c.s, n: 1 } : null; }
+    // Its words have changed since it was seen: what stands where it stood, if it still is the same thing but for a count.
+    if (!cands.some((c) => c.s >= 45) && !field) for (const w of was.values()) {
+      if (w[2] === undefined || score(p.full, null, w[4], w[0]) < 84) continue;
+      const el = control(deep(w[2], w[3]));
+      if (el && role(el) === w[0] && __match.countless(w[4]) && __match.countless(name(el)) === __match.countless(w[4])) return { el, s: 100, n: 1 };
+    }
     cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
-    const best = cands[0]; const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
+    const best = cands[0];
+    // Two that score alike under different names: pressing either could be wrong.
+    if (best.s >= 45 && best.s < 90) {
+      const near = cands.filter((c) => c.s > best.s - 3 && c.said && (c === best || !c.el.contains(best.el) && !best.el.contains(c.el) && !(c.el.href && c.el.href === best.el.href)));
+      const { ties } = __match.best(45, near.map((c) => [c.s, c.said, c]));
+      if (ties) return { ties };
+    }
+    const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
     return { el: best.el, s: best.s, n };
   };
   const topBox = (el) => { let [x, y, w, h] = box(el, 0, 0); for (let win = el.ownerDocument.defaultView; win !== window && win.frameElement; win = win.parent) { const r = win.frameElement.getBoundingClientRect(); x += r.x; y += r.y; } return [x, y, w, h]; };
@@ -263,8 +317,8 @@
     if (t?.localName === "iframe") { let from = ""; try { from = new URL(/** @type {any} */ (t).src).host; } catch { /* no address */ } return clean(/** @type {any} */ (t).title || (from ? "a frame from " + from : "a frame"), 60); }
     return clean((t && (t.ariaLabel || t.querySelector?.("h1,h2,h3")?.textContent || /** @type {HTMLElement} */ (t).innerText)) || "something else", 60);
   };
-  const target = (on, opt) => { const f = find(on, opt); return f?.gone ? { gone: true } : f ? describe(f, opt?.still) : null; };
-  const nearest = (on) => { const w = norm(on).split(" "); return collect(false).map(({ el }) => name(el)).filter(Boolean).map((n) => [w.filter((x) => norm(n).includes(x.slice(0, 4))).length, n]).filter((x) => x[0]).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]); };
+  const target = (on, opt) => { const f = find(on, opt); return f?.gone || f?.ties ? f : f ? describe(f, opt?.still) : null; };
+  const nearest = (on) => __match.nearest(on, collect(false).map(({ el }) => name(el)));
   // Resolves as soon as fn() gives something, checking on every DOM change and at least every 50 ms.
   /** `more`: this much longer while the page itself is still loading, as it does on a slow line. */
   const until = (fn, ms, more = 0) => new Promise((res) => {
@@ -278,7 +332,7 @@
   });
   const waitTarget = async (on, ms, opt) => (await until(() => { const t = target(on, opt); return t && !t.gone && !t.covered && !t.disabled && t.s >= 45 ? t : null; }, ms, ms < 2000 ? 0 : 8000)) || late(on, opt);
   // Time is up: say what is in the way, never settle for something that only half fits.
-  const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
+  const late = (on, opt) => { const t = target(on, opt); return t && (t.gone || t.ties || t.s >= 45) ? t : { none: true, near: nearest(on) }; };
   // What the page calls out by itself, each thing once: "Message sent", "Choose a date first".
   const told = new WeakMap();
   const alerts = () => {
@@ -476,5 +530,5 @@
   const readSoon = (q, ms) => until(() => read(q), ms);
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();

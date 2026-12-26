@@ -17,10 +17,15 @@ def odd(name):
     if name == "pad": return "<div style='position:fixed;inset:0' onpointerdown='n=0;way=0;last=event' onpointermove='if (event.buttons) for (const e of event.getCoalescedEvents()) n++, way+=Math.hypot(e.x-last.x,e.y-last.y), last=e' onpointerup='document.title=`drew ${n} ${way.toFixed()} pad page`'></div>"
     if name == "hop": return "<script>setTimeout(() => location = '/arrived', 900)</script><p>Moving on.</p>"
     if name == "pay": return "<button onclick=\"alert('Card declined')\">Pay now</button>"
+    if name == "twice": return "<div contenteditable role=textbox aria-label=Note><div contenteditable role=textbox aria-label=Note>words</div></div>"
+    if name == "sound": return "<audio id=a loop src=/tone></audio><button onclick=a.play()>Start the sound</button>"
     return None
 class Pages(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path); got.append(self.path); name = u.path.strip("/") or "start"
+        if name == "tone":
+            wav = b"RIFF" + (36 + 320000).to_bytes(4, "little") + b"WAVEfmt " + b"".join(v.to_bytes(n, "little") for v, n in [(16, 4), (1, 2), (1, 2), (8000, 4), (16000, 4), (2, 2), (16, 2)]) + b"data" + (320000).to_bytes(4, "little") + bytes([40, 0, 216, 255]) * 80000
+            self.send_response(200); self.send_header("content-type", "audio/wav"); self.send_header("content-length", str(len(wav))); self.end_headers(); self.wfile.write(wav); return
         if name == "late": time.sleep(20)  # not sent for a long while
         body = "".join(f"<h2>Part {i}</h2><p>Words of part {i}, worth {i * 7} coins. <a href='/to{i}'>link {i}</a> <button onclick=\"this.textContent='done {i}'\">Follow</button></p>" for i in range(60)) if name == "long" else "<p>Little to see.</p>"
         body = odd(name) or body
@@ -120,6 +125,17 @@ r = go("media('pause')"); check(f"a player that hangs does not hold up another (
 song.kill(); song.wait()
 r = go("media('play')"); check(f"and alone it is told of ({go.ms:.0f} ms)", "does not answer" in r and go.ms < 6000, r)
 hung.kill(); hung.wait()
+# A field inside a field of the same name is one field.
+go(f"open('{base}/twice')"); r = go("log('fields ' + see('Note').filter(e => e.role === 'textbox').length)"); check("a field within a field is listed once", "fields 1" in r, r[:400])
+# Tabs by a name that is a number, and by the title of the window they were shown in.
+go(f"open('{base}/2048', {{new: true}})"); go(f"open('{base}/other', {{new: true}})")
+r = go("tab('2048')"); check("a tab by a name that is a number", "switched to 2048 page" in r, r[:300])
+r = go(f"tab('other page - {name}')"); check("a tab by its window's title", "switched to other page" in r, r[:300])
+# What plays in the user's browser is paused from our own, which plays nothing.
+go(f"open('{base}/sound', {{new: true}})"); go("click('Start the sound'); wait(1500)"); go(f"open('{base}/quiet', {{own: true}})")
+r = go("media('pause'); log('asked')"); check("what plays in the user's browser is reached from ours", "FAILED" not in r and "asked" in r, r[:400])
+r = go("media('pause'); log('again')"); check("and pausing what has stopped is fine", "FAILED" not in r, r[:400])
+go(f"open('{base}/start')")
 # Loading still when the time is up: said as it is, not that it never came.
 r = go(f"open('{base}/late')"); check("a page still on its way is not said to have missed", "still loading" in r and "FAILED" not in r, r[:300])
 c.close(); srv.shutdown(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))
