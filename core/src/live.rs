@@ -25,14 +25,42 @@ pub struct Code {
     open: Vec<char>,
     /// The last character that is code, for telling a pattern from a division and an unfinished line from a finished one.
     last: char,
+    /// Where the brackets closed that the statement opened first, and how many it has closed so far.
+    shut: (usize, u32),
+    /// The statement being written is a call that is all there, and has been given out as such.
+    early: bool,
 }
 
 impl Code {
-    /// Feeds the next piece of the call's JSON and returns the statements it completed.
-    pub fn feed(&mut self, piece: &str) -> Vec<String> {
+    /// Feeds the next piece of the call's JSON and returns what the program can go on with: the statements it completed, and the last one with its end.
+    /// `early`: a call that is all there, though something may still follow it in its statement, which then comes again as a whole.
+    pub fn feed(&mut self, piece: &str) -> Vec<Value> {
         self.raw.push_str(piece);
+        let before = self.ended;
         self.decode();
-        self.split()
+        let mut out: Vec<Value> = self.split().into_iter().map(|s| json!({"code": s})).collect();
+        if self.ended && !before {
+            out.push(json!({"code": self.rest().unwrap_or_default(), "last": true}));
+        } else if let Some(s) = self.call() {
+            out.push(json!({"code": s, "early": true}));
+        }
+        out
+    }
+
+    /// Whether all of the program has been written, and given out.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The statement being written, if it is a call and nothing else so far. The next piece may be 0.1 s away and is mostly just the end.
+    fn call(&mut self) -> Option<String> {
+        if self.early || !self.open.is_empty() || self.last != ')' || self.shut.1 != 1 || self.scan < self.code.len() {
+            return None;
+        }
+        let s: String = self.code[self.from..=self.shut.0].iter().collect();
+        static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:\s|//.*\n)*(?:await\s+)?([A-Za-z_$][\w$]*)\(").unwrap());
+        self.early = !["if", "for", "while", "with", "switch", "catch", "function", "return", "throw", "typeof", "void", "delete", "async", "await", "import"].contains(&CALL.captures(&s)?.get(1)?.as_str());
+        self.early.then_some(s)
     }
 
     /// The statements of a program that came in one piece.
@@ -150,6 +178,8 @@ impl Code {
                                 Some(false) => {}
                             }
                         }
+                        // After an `if` an `else` may follow, after a `do` its `while`.
+                        ';' if top.is_none() && !self.branches() => out.extend(self.cut(self.scan + 1)),
                         ';' if top.is_none() => match self.joined(self.scan + 1) {
                             None => return out,
                             Some(true) => {}
@@ -163,6 +193,9 @@ impl Code {
                         }
                         ')' | ']' | '}' => {
                             self.open.pop();
+                            if self.open.is_empty() {
+                                self.shut = (self.scan, self.shut.1 + 1);
+                            }
                             // Back in the template that this was a part of, or after a block or a call.
                             self.last = c;
                         }
@@ -189,8 +222,13 @@ impl Code {
     fn cut(&mut self, to: usize) -> Option<String> {
         let s: String = self.code[self.from..to].iter().collect();
         self.from = to;
-        self.last = '\0';
+        (self.last, self.shut, self.early) = ('\0', (0, 0), false);
         Some(s).filter(|s| !s.trim().is_empty())
+    }
+
+    fn branches(&self) -> bool {
+        let s = &self.code[self.from..self.scan];
+        s.windows(2).any(|w| matches!(w, ['i', 'f'] | ['d', 'o']))
     }
 
     /// Whether a line that ends here ends the statement. None: it depends on what comes next.
@@ -377,6 +415,7 @@ impl Live {
         let (tx, rx) = mpsc::channel::<Job>();
         let tokio = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("live".into()).stack_size(8 << 20).spawn(move || {
+            crate::system::swift(0, true);
             if let Err(e) = work(rx, tokio) {
                 eprintln!("dive: the program engine stopped: {e}");
             }
@@ -525,8 +564,29 @@ mod tests {
         for p in raw.chars().collect::<Vec<_>>().chunks(n) {
             out.extend(c.feed(&p.iter().collect::<String>()));
         }
-        out.extend(c.rest());
-        out.iter().map(|s| s.trim().to_string()).collect()
+        assert_eq!((out.last().unwrap()["last"] == true, c.rest()), (true, None));
+        out.iter().filter(|v| v["early"] != true).map(|v| v["code"].as_str().unwrap().trim().to_string()).filter(|s| !s.is_empty()).collect()
+    }
+    /// What taking a program apart costs, by the piece as it comes: cargo test --release carrier -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn carrier() {
+        for lines in [3, 10, 40] {
+            let code = "click('Go \"on\"');\nconst p = see('price').map((x) => x.name)\n".repeat(lines);
+            let raw = json!({ "code": code }).to_string();
+            let pieces: Vec<String> = raw.chars().collect::<Vec<_>>().chunks(12).map(|c| c.iter().collect()).collect();
+            let time = |f: &dyn Fn()| {
+                let t = std::time::Instant::now();
+                (0..200).for_each(|_| f());
+                t.elapsed().as_secs_f64() * 1e6 / 200.0
+            };
+            let all = time(&|| {
+                let mut c = Code::default();
+                pieces.iter().for_each(|p| drop(std::hint::black_box(c.feed(p))));
+            });
+            let json = time(&|| drop(std::hint::black_box(serde_json::from_str::<Value>(&raw))));
+            println!("{} letters in {} pieces: taken apart {all:.1} us in all, {:.2} a piece; JSON alone, at once {json:.1} us", raw.len(), pieces.len(), all / pieces.len() as f64);
+        }
     }
     #[test]
     fn statements_at_any_split() {
@@ -541,6 +601,22 @@ mod tests {
         let mut c = Code::default();
         assert_eq!(c.feed("{\"code\":\"open('x.com')\\ncl").len(), 1);
         assert!(c.feed("ick('Go').").is_empty());
+        // After a semicolon nothing can follow, unless there was an `if`.
+        let first = |s: &str| Code::default().feed(json!({ "code": s }).to_string().trim_end_matches("\"}")).first().cloned().unwrap_or_default();
+        assert_eq!(first("click('Go');"), json!({"code": "click('Go');"}));
+        assert_eq!(first("if (a) click('Go');"), Value::Null);
+        // A call that is all there begins at once.
+        assert_eq!(first("click('a) b', {double: true})"), json!({"code": "click('a) b', {double: true})", "early": true}));
+        assert_eq!(first("// (it)\nawait see('x')"), json!({"code": "// (it)\nawait see('x')", "early": true}));
+        for s in ["if (a)", "while (a)", "function a()", "const a = b()", "a().b()", "click('Go').", "async (a)", "(a)(b)", "click('Go'"] {
+            assert_eq!(first(s), Value::Null, "{s}");
+        }
+        // With what follows it the statement comes once more, and only once the call itself.
+        assert_eq!(c.feed("x()").len() + c.feed("  ").len(), 0);
+        assert_eq!(c.feed(";").len(), 1);
+        assert_eq!(c.feed("see('x')"), [json!({"code": "see('x')", "early": true})]);
+        assert_eq!(c.feed("\\n .map(y)").len(), 0);
+        assert_eq!(c.feed("\"}"), [json!({"code": "see('x')\n .map(y)", "last": true})]);
     }
     #[test]
     fn text_on_its_way() {

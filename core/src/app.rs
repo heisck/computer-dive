@@ -981,6 +981,15 @@ impl App {
         [s.last(&bead), *self.began.lock().unwrap(), *self.ended.lock().unwrap()].into_iter().flatten().max().map_or(Duration::from_secs(60), |t| t.elapsed())
     }
 
+    /// How long the screen has been still since the last act, but for what moves by itself. 0 while nobody looks at it.
+    fn quiet(&self) -> Duration {
+        let Some((d, f)) = self.desk.as_ref().and_then(|d| Some((d, d.frames_now()?))) else { return Duration::ZERO };
+        let bead = self.bead.lock().unwrap().clone();
+        let mut s = self.stir.lock().unwrap();
+        s.see(&f, d.dense());
+        [s.last(&bead), *self.ended.lock().unwrap()].into_iter().flatten().max().map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
     /// The screen as it is now.
     fn then(&self, tiles: Arc<Tiles>) -> Then {
         Then { tiles, busy: self.stir.lock().unwrap().busy(), at: Instant::now() }
@@ -1336,6 +1345,7 @@ impl App {
     }
 
     fn cursor(&self, x: f64, y: f64, act: &str) {
+        crate::mark("found");
         *self.spot.lock().unwrap() = Some((x, y));
         self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": act}));
         if self.watched.load(Ordering::Relaxed) {
@@ -1353,6 +1363,7 @@ impl App {
         if let Some(at) = lands {
             tokio::time::sleep_until(at.into()).await;
         }
+        crate::mark("there");
     }
 
     /// Points at the browser's own controls for what is done without them: `up` pixels above the page.
@@ -1466,7 +1477,7 @@ impl App {
             if Instant::now() > end {
                 return false;
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            self.windows_change(Duration::from_millis(15)).await;
         }
         true
     }
@@ -2062,7 +2073,6 @@ impl App {
         let (began, patience) = (Instant::now(), Duration::from_secs(if shown { 3 } else { 20 }));
         let mut raised = 0;
         let its = loop {
-            tokio::time::sleep(Duration::from_millis(15)).await;
             let all = self.windows().await;
             // Without our extension there is nothing to go by.
             if all.is_empty() && before.is_empty() && began.elapsed() > Duration::from_secs(3) {
@@ -2088,6 +2098,8 @@ impl App {
             {
                 raised = w;
                 let _ = self.raise(w).await;
+            } else {
+                self.windows_change(Duration::from_millis(15)).await;
             }
         };
         self.readable(shown).await;
@@ -2151,10 +2163,10 @@ impl App {
         let Some(id) = w.iter().find(|w| !title.is_empty() && s(w, "title").starts_with(&title)).or(w.first()).and_then(|w| w["id"].as_u64()) else { return };
         if self.raise(id).await.is_ok() {
             for _ in 0..15 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
                 if self.windows().await.iter().any(|w| w["id"] == id && w["focused"] == true) {
                     break;
                 }
+                self.windows_change(Duration::from_millis(20)).await;
             }
         }
     }
@@ -2249,7 +2261,7 @@ impl App {
                         Some(n) => {
                             let inside = |b: [f64; 4]| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
                             // Just beside a small control: onto it, where it is now.
-                            if !n.area.is_some_and(inside) && let Some(b) = a.now(n.clone(), &self.others().await).await.and_then(|n| n.area) {
+                            if !n.area.is_some_and(inside) && let Some(b) = a.now(n.clone(), &self.others().await, self.quiet()).await.and_then(|n| n.area) {
                                 at = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
                             }
                             on = format!(", on {} \"{}\"{}", n.role, n.name, if n.has(24) { "" } else { ", which is disabled" });
@@ -2381,9 +2393,7 @@ impl App {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         self.clear_way(&[(x, y)]).await;
         self.arrive().await;
-        d.move_to(x, y).await?;
-        d.flush().await?;
-        *d.aim.lock().unwrap() = Some((x, y));
+        d.hover(x, y).await?;
         Ok(format!("pointing at \"{name}\""))
     }
 
@@ -2393,14 +2403,18 @@ impl App {
         // By its number it is at hand from an earlier look, but may have moved since. Else, or if it has, it is looked for afresh.
         if a11y::numbered(on).is_some()
             && let Some(n) = a.find(on)
-            && let Some(n) = a.now(n, &self.others().await).await
+            && let Some(n) = a.now(n, &self.others().await, self.quiet()).await
         {
             return Ok(n);
         }
         let mut tried = None::<Instant>;
+        // The window may have been read already, as it still is.
+        let mut ahead = self.seen_ahead().await.and_then(|s| s.look).map(|l| Ok(l.window));
         loop {
-            let w = self.others().await;
-            let seen = a.look(&w, None).await;
+            let seen = match ahead.take() {
+                Some(l) => l,
+                None => a.look(&self.others().await, None).await,
+            };
             // A bare number is a control's, unless something is called so: "7" of a calculator.
             let number = || on.chars().all(|c| c.is_ascii_digit()).then(|| a.find(&format!("d{on}"))).flatten();
             let found = a.sought(on).map_err(|names| anyhow!("\"{on}\" could be any of: {}; say which", names.join(" | ")))?;
@@ -2457,6 +2471,14 @@ impl App {
         }
     }
 
+    /// Until the windows change, for `most` at the longest.
+    async fn windows_change(&self, most: Duration) {
+        match &self.desk {
+            Some(d) => d.news(most).await,
+            None => tokio::time::sleep(most).await,
+        }
+    }
+
     /// The windows, and what the one in use says. One that could be read before is given a moment: while its title changes it can't be found.
     async fn read_front(&self, a: &a11y::Desktop) -> Seen {
         let end = Instant::now() + Duration::from_millis(300);
@@ -2482,6 +2504,13 @@ impl App {
     }
 
     /// Brings the window a control is in to the front: what is worked on is to be seen.
+    /// Whether the window in use is what shows at the middle of this box.
+    async fn is_front(&self, area: Option<[f64; 4]>) -> bool {
+        let Some(b) = area else { return false };
+        let front = front(&self.windows().await).and_then(|w| w["id"].as_u64());
+        front.is_some() && front == Some(self.window_at((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).await)
+    }
+
     async fn bring(&self, n: &a11y::Node) {
         if let Some(id) = n.behind {
             let _ = self.raise(id).await;
@@ -2513,7 +2542,10 @@ impl App {
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
         self.arrive().await;
-        if button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some()) && a.press(n).await? {
+        let own = button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some());
+        let met = own && self.desk.is_some() && a.meets(n).await && self.is_front(n.area).await;
+        if own && !met && a.press(n).await? {
+            self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
         let (Some(b), Some(d)) = (n.area, &self.desk) else {
@@ -2830,8 +2862,11 @@ impl App {
         if self.here().await == Place::Desk {
             let d = self.desk.as_ref().unwrap();
             let words = to.filter(|t| !["top", "bottom"].contains(&t.to_lowercase().as_str())).or(Some(on).filter(|o| !o.is_empty() && self.point(o).is_none()));
+            let all = self.windows().await;
+            // By screens in a window that isn't a page there is only the wheel.
+            let plain = words.is_none() && to.is_none() && front(&all).is_some_and(|w| self.a11y.as_ref().is_some_and(|a| a.plain(w)));
             // Where the window can't be read the wheel and the keys still do.
-            if let Some(a) = self.looked().await {
+            if let Some(a) = if plain { None } else { self.looked().await } {
                 if let Some(w) = words {
                     return if a.reach(w).await { Ok(format!("\"{w}\" is in view")) } else { bail!("nothing called \"{w}\" to scroll to in this window") };
                 }
@@ -2846,8 +2881,7 @@ impl App {
                 Some(t) if t.eq_ignore_ascii_case("top") => d.key("ctrl+Home").await?,
                 Some(t) if t.eq_ignore_ascii_case("bottom") => d.key("ctrl+End").await?,
                 _ => {
-                    let w = self.windows().await;
-                    let f = front(&w).map(|w| ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0))).unwrap_or([0.0, 0.0, d.size().0 as f64, d.size().1 as f64]);
+                    let f = front(&all).map(|w| ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0))).unwrap_or([0.0, 0.0, d.size().0 as f64, d.size().1 as f64]);
                     let aim = d.aim.lock().unwrap().filter(|p| p.0 >= f[0] && p.0 < f[0] + f[2] && p.1 >= f[1] && p.1 < f[1] + f[3]);
                     let at = self.point(on).or(aim).unwrap_or((f[0] + f[2] / 2.0, f[1] + f[3] / 2.0));
                     self.cursor(at.0, at.1, "scroll");

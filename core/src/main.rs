@@ -48,7 +48,7 @@ pub fn debug(what: &str) {
     }
 }
 
-/// A step on the way to the model, with the clock every program here goes by, for `bench/before.py`. Nothing without `DIVE_DEBUG`.
+/// A step on the way to the model or from it, with the clock every program here goes by, for `bench/before.py` and `bench/after.py`. Nothing without `DIVE_DEBUG`.
 pub fn mark(step: &str) {
     use std::sync::LazyLock;
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("DIVE_DEBUG").is_some());
@@ -79,7 +79,7 @@ fn main() -> Result<()> {
     // A terminal inside Chrome or an Electron app hands this down, and whatever we open would then hide itself from us.
     // SAFETY: only one thread runs, so nobody reads the environment meanwhile.
     unsafe { std::env::remove_var("NO_AT_BRIDGE") };
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(start())
+    tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(|| system::swift(0, true)).build()?.block_on(start())
 }
 
 async fn start() -> Result<()> {
