@@ -162,8 +162,8 @@ impl Page {
     }
 }
 
-/// A control's kind, name and place.
-type Was = (&'static str, String, [f64; 4]);
+/// A control's kind, name and place, and the name it had before that.
+type Was = (&'static str, String, [f64; 4], String);
 
 pub struct Desktop {
     /// Our browser's process, which is read as a page instead and answers slowly while one loads.
@@ -1105,7 +1105,10 @@ impl Desktop {
             }
             if bare {
                 let at = n.area.map_or(String::new(), |a| format!(" at {:.0},{:.0}", a[0] + a[2] / 2.0, a[1] + a[3] / 2.0));
-                nameless.push(format!("d{id} {r}{at}{}", if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) }));
+                let st = if st.is_empty() { String::new() } else { format!(" ({})", st.join(", ")) };
+                nameless.push(format!("d{id} {r}{at}{st}"));
+                // For programs too, which else have only its place.
+                flat.push(format!("d{id} {r} \"\"{st}"));
                 nodes.push(n);
                 continue;
             }
@@ -1166,7 +1169,15 @@ impl Desktop {
             if had.len() > 4000 {
                 had.clear();
             }
-            had.extend(nodes.iter().filter_map(|n| Some((n.id, (n.role, n.name.clone(), n.area?)))));
+            for n in &nodes {
+                let Some(area) = n.area else { continue };
+                let before = match had.get(&n.id) {
+                    Some(w) if w.1 != n.name => w.1.clone(),
+                    Some(w) => w.3.clone(),
+                    None => String::new(),
+                };
+                had.insert(n.id, (n.role, n.name.clone(), area, before));
+            }
         }
         *self.last.lock().unwrap() = nodes;
         *self.words.lock().unwrap() = words;
@@ -1194,23 +1205,90 @@ impl Desktop {
         }))
     }
 
-    /// The control that went by this number, where the app has since made it anew: by its name, else what stands in its place as the same kind of thing
-    /// under much the same name ("3 new" for "2 new").
+    /// The control that went by this number or name, where the app has since made it anew or changed what it says: the number's by its name, else
+    /// what stands in its place as the same kind of thing under the same name but for how many there are ("Inbox (4)" for "Inbox (3)").
     pub fn again(&self, on: &str) -> Option<Node> {
-        let (role, name, at) = self.had.lock().unwrap().get(&numbered(on)?)?.clone();
+        let had = self.had.lock().unwrap();
+        let id = numbered(on);
+        let (id, (role, name, at, _)) = match id {
+            Some(id) => (id, had.get(&id)?),
+            None => {
+                let goes = |w: &Was| matching::score(on, &w.1, w.0).max(matching::score(on, &w.3, w.0));
+                had.iter().map(|w| (goes(w.1), w)).filter(|s| s.0 >= 84.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| (*s.1.0, s.1.1))?
+            }
+        };
         let l = self.last.lock().unwrap();
         let off = |n: &Node| n.area.map_or(f64::MAX, |a| (a[0] - at[0]).abs() + (a[1] - at[1]).abs());
-        let plain = |t: &str| matching::norm(t).chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
-        let same = l.iter().filter(|n| n.role == role && !name.is_empty() && n.name == name);
-        same.min_by(|a, b| off(a).total_cmp(&off(b))).or_else(|| l.iter().find(|n| n.role == role && off(n) < 4.0 && plain(&n.name) == plain(&name))).cloned()
+        // The number's by its name, wherever it is now.
+        if numbered(on).is_some() && let Some(n) = l.iter().filter(|n| n.role == *role && !name.is_empty() && n.name == *name).min_by(|a, b| off(a).total_cmp(&off(b))) {
+            return Some(n.clone());
+        }
+        let was = matching::countless(if numbered(on).is_some() { name } else { on });
+        l.iter().find(|n| n.role == *role && (n.id == id || off(n) < 4.0) && !was.is_empty() && matching::countless(&n.name) == was).cloned()
     }
 
-    /// What can be pressed at a place, as last seen: the smallest control there, else one that the place is just beside.
-    pub fn under(&self, x: f64, y: f64) -> Option<Node> {
+    /// What can be pressed at a place, as last seen: the smallest control there, else a small one that the place is just beside.
+    fn under(&self, x: f64, y: f64) -> Option<Node> {
         let l = self.last.lock().unwrap();
         let away = |a: [f64; 4]| (a[0] - x).max(x - a[0] - a[2]).max(a[1] - y).max(y - a[1] - a[3]).max(0.0);
         let near = l.iter().filter_map(|n| n.area.map(|a| (away(a), a[2] * a[3], n))).filter(|n| n.0 == 0.0 || n.0 <= 6.0 && n.1 < 2500.0);
         near.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|n| n.2.clone())
+    }
+
+    /// What a click at a place lands on, going by the last look, in words for after "clicked x,y"; and where to click: onto a small control that
+    /// it only just misses. Says nothing where nothing is known.
+    pub async fn at_place(&self, (x, y): (f64, f64), window: u64, windows: &[Value]) -> (String, (f64, f64)) {
+        let unknown = (String::new(), (x, y));
+        let (stood, frame) = (self.stood.lock().unwrap().0.clone(), self.page.lock().unwrap().frame.clone());
+        // Only of the window that was looked at, standing where it did then.
+        let (Some(was), Some(frame)) = (stood, frame) else { return unknown };
+        if was["id"] != window || !windows.iter().any(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k])) {
+            return unknown;
+        }
+        let told = |n: &Node| {
+            let what = if n.name.is_empty() { format!("a {} without a name (d{})", n.role, n.id) } else { format!("{} \"{}\"", n.role, clip(&n.name, 60)) };
+            format!(", on {what}{}", if n.has(SENSITIVE) { "" } else { ", which is disabled" })
+        };
+        let near = self.under(x, y);
+        if let Some(n) = near.as_ref().filter(|n| n.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])) {
+            return if self.stays(n).await { (told(n), (x, y)) } else { unknown };
+        }
+        // Where the place is by the window's own count, going by any control whose place is known both ways.
+        let Some(n) = near.clone().or_else(|| self.last.lock().unwrap().iter().find(|n| n.area.is_some()).cloned()) else { return unknown };
+        let Some(area) = n.area else { return unknown };
+        let at = (n.raw.0 as f64 + (x - area[0]) / n.scale, n.raw.1 as f64 + (y - area[1]) / n.scale);
+        match self.thing(&frame, at).await {
+            // Something else is there: words, or a drawing or picture, which is for clicking by place.
+            Some((name, false)) if name.is_empty() => unknown,
+            Some((name, false)) => (format!(", on \"{}\", which is no control", clip(&name, 60)), (x, y)),
+            Some(_) => match near {
+                Some(n) if self.stays(&n).await => match n.area {
+                    Some(b) => (told(&n), (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)),
+                    None => unknown,
+                },
+                _ => (", where no control was seen: look whether it did anything".into(), (x, y)),
+            },
+            None => unknown,
+        }
+    }
+
+    /// Whether a control is still where it was seen.
+    async fn stays(&self, n: &Node) -> bool {
+        self.extents(n.at.clone()).await == Some(n.raw)
+    }
+
+    /// The innermost thing at a place of a window: its name, and whether it has other things in it, so that the place is between them.
+    async fn thing(&self, frame: &Ref, (x, y): (f64, f64)) -> Option<(String, bool)> {
+        let mut at = frame.clone();
+        for _ in 0..40 {
+            let kids: Vec<Ref> = self.call(&at, ACC, "GetChildren", &()).await.ok()?;
+            let boxes = self.each(&kids, |k| self.extents(k.clone())).await;
+            let here = |b: &(i32, i32, i32, i32)| x >= b.0 as f64 && x < (b.0 + b.2) as f64 && y >= b.1 as f64 && y < (b.1 + b.3) as f64;
+            let inner = kids.iter().zip(boxes).filter_map(|(k, b)| b.filter(here).map(|b| (b.2 as i64 * b.3 as i64, k))).min_by_key(|k| k.0);
+            let Some((_, next)) = inner else { return Some((if kids.is_empty() { self.name(&at).await } else { String::new() }, !kids.is_empty())) };
+            at = next.clone();
+        }
+        None
     }
 
     /// A control of the last description where it is now: the page may have moved under it since. None if it is gone or out of view,

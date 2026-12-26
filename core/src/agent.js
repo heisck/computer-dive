@@ -121,7 +121,7 @@
       if (twice(el, n, set) || !hittable(el, b) || !n && r === "cell") { set.delete(el); continue; }
       // What can be pressed is told of also without a name.
       if (!n && !TEXTY.has(r) && r !== "slider") { was.set(idOf(el), [r, ""]); bare.push([b, idOf(el), r, icon(el), state(el)]); continue; }
-      seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n)]);
+      seen.add(n); const v = clean(value(el), 60), s = state(el); was.set(idOf(el), [r, norm(n), b[0] + b[2] / 2, b[1] + b[3] / 2, n]);
       if (el.localName === "select") s.push("options: " + clean([...el.options].map((o) => o.text.trim()).join(" | "), 160));
       const l = `${idOf(el)} ${r} "${n}"${v ? ` = "${v}"` : ""}${s.length ? ` (${s.join(", ")})` : ""}`;
       items.push([b, l]); told.set(el, [b, l, n]);
@@ -160,6 +160,8 @@
     items.sort((a, c) => Math.round(a[0][1] / 12) - Math.round(c[0][1] / 12) || a[0][0] - c[0][0]);
     for (const [, l] of items) { if (count >= max) { more++; continue; } lines.push(l); count++; }
     if (more) lines.push(`… ${more} more`);
+    // For programs a line for each of those without a name too, which else have only their place.
+    const nameless = bare.slice(0, 40).map(([, id, r]) => `${id} ${r} ""`);
     const notes = lines.length;
     if (bare.length) {
       // Its place in words: what stands beside it, else what is nearest above.
@@ -168,7 +170,7 @@
     }
     if (!aside) alerts();
     const v = document.querySelector("video"), se = document.scrollingElement;
-    return { title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
+    return { nameless, title: document.title, url: location.href, frames: others, w: innerWidth, h: innerHeight, scroll: se ? Math.round(scrollY / innerHeight * 10) / 10 : 0, pages: se ? Math.round(se.scrollHeight / innerHeight * 10) / 10 : 1,
       pieces, notes: lines.slice(notes), left: more, drawn: drawn / Math.max(1, innerWidth * innerHeight), busy: document.readyState === "loading",
       media: v && v.readyState ? { t: Math.round(v.currentTime), d: Math.round(v.duration) || 0, paused: v.paused } : null, lines };
   };
@@ -207,6 +209,55 @@
     return { q: w.join(" "), full, ord, hint };
   };
   const isVideoLink = (el) => el.localName === "a" && /\/watch\b|\/videos?\/[\w-]{5,}|\/shorts\/\w|youtu\.be\/\w|vimeo\.com\/\d/.test(el.href);
+  /** The innermost element at a point, through shadow roots and frames that can be seen into. */
+  const deep = (x, y) => {
+    let t = document.elementFromPoint(x, y);
+    for (let i = 0; t && i < 20; i++) {
+      let u = null;
+      if (t.shadowRoot) u = t.shadowRoot.elementFromPoint(x, y);
+      else if (t.localName === "iframe") { try { const r = t.getBoundingClientRect(); u = /** @type {any} */ (t).contentDocument?.elementFromPoint(x - r.x, y - r.y); if (u) { x -= r.x; y -= r.y; } } catch { /* from another site */ } }
+      if (!u || u === t) break;
+      t = u;
+    }
+    return t;
+  };
+  /** What a click on `t` presses, if anything: the control it is in, or what shows the hand. */
+  const control = (t) => {
+    let hand = null;
+    for (let p = t; p && p !== document.body && p !== document.documentElement; p = over(p)) {
+      if (p.matches?.(INTERACTIVE)) return p;
+      if (getComputedStyle(p).cursor === "pointer") hand = p;
+    }
+    return hand;
+  };
+  /** A name without how many there are of something, as matching.rs has it. */
+  const countless = (n) => norm(String(n).toLowerCase().replace(/\(\d+\+?\)|\b\d+\+? (new|unread|more|notifications?|messages?)\b/g, "$1"));
+  /** What a click at a point lands on. `frame`: the window's place on the screen, of which the point then is one; `x`, `y` of the answer: where to click. */
+  const under = (x, y, frame) => {
+    let [dx, dy] = [0, 0];
+    if (frame) {
+      // Only an unzoomed page with nothing at its sides can be placed in its window.
+      if (Math.abs(outerWidth - frame[2]) > 8 || Math.abs(innerWidth - frame[2]) > 8) return null;
+      [dx, dy] = [frame[0] + (frame[2] - innerWidth) / 2, frame[1] + frame[3] - innerHeight];
+    }
+    const px = x - dx, py = y - dy, t = deep(px, py);
+    if (!t || t.localName === "iframe") return null;
+    // A drawing or a picture is for clicking by place: nothing is made of it.
+    if (/^(canvas|video|object|embed)$/.test(t.localName)) return null;
+    const is = (kind, more) => ({ is: kind, x, y, ...more });
+    const told = (el, more) => is("control", { role: role(el), name: name(el), disabled: !!(/** @type {any} */ (el).disabled || el.ariaDisabled === "true"), ...more });
+    const hit = control(t);
+    if (hit) return told(hit);
+    const beneath = document.elementsFromPoint(px, py).map(control).find((e) => e && !e.contains(t) && !t.contains(e));
+    if (beneath) return is("covered", { name: name(beneath), by: cover([px, py, 0, 0]) });
+    if (t.localName === "img" || t.closest?.("svg")) return null;
+    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return is("words", { name: clean(t.textContent, 60) });
+    for (const d of [3, 6]) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const near = control(deep(px + a * d, py + b * d)), r = near?.getBoundingClientRect();
+      if (r && r.width * r.height < 2500) return told(near, { x: r.x + r.width / 2 + dx, y: r.y + r.height / 2 + dy });
+    }
+    return is("nothing");
+  };
   const find = (on, opt = {}) => {
     on = String(on ?? "").trim();
     if (/^#?\d+$/.test(on)) {
@@ -238,6 +289,12 @@
       // A video's thumbnail and title are separate links; the title tells more.
       if (c?.el.href) c = l.filter((d) => d.el.href === c.el.href).reduce((a, d) => (name(d.el).length > name(a.el).length ? d : a), c);
       return c ? { el: c.el, s: c.s, n: 1 } : null; }
+    // Its words have changed since it was seen: what stands where it stood, if it still is the same thing but for a count.
+    if (!cands.some((c) => c.s >= 45) && !field) for (const w of was.values()) {
+      if (w[2] === undefined || score(p.full, null, w[1], w[0]) < 84) continue;
+      const el = control(deep(w[2], w[3]));
+      if (el && role(el) === w[0] && countless(w[4]) && countless(name(el)) === countless(w[4])) return { el, s: 100, n: 1 };
+    }
     cands.sort((a, c) => c.s - a.s || a.b[1] - c.b[1]);
     const best = cands[0]; const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
     return { el: best.el, s: best.s, n };
@@ -476,5 +533,5 @@
   const readSoon = (q, ms) => until(() => read(q), ms);
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();

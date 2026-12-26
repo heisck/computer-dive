@@ -1844,33 +1844,51 @@ impl App {
         (f("x") + f("ox"), f("y") + f("oy"))
     }
 
+    /// What is at a place that is about to be clicked, to be told with the click, and where to click: a small control that the place only just
+    /// misses is what was meant. Costs a question or two, and nothing is said where nothing is known, as of a canvas.
+    async fn at_place(&self, x: f64, y: f64) -> (String, (f64, f64)) {
+        let unknown = (String::new(), (x, y));
+        let window = self.went.load(Ordering::SeqCst);
+        let ours = match self.browser_ready() {
+            Some(b) => match &self.desk {
+                Some(_) => self.windows().await.into_iter().find(|w| w["id"] == window && b.owns(w)).map(|w| (b, Some(["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0))))),
+                None => Some((b, None)),
+            },
+            None => None,
+        };
+        if let Some((b, frame)) = ours {
+            let Ok(v) = b.eval(&format!("__dive.under({x},{y},{})", json!(frame))).await else { return unknown };
+            let named = |k: &str| clip(s(&v, k), 60);
+            let note = match s(&v, "is") {
+                "control" => format!(", on {} \"{}\"{}", s(&v, "role"), named("name"), if v["disabled"] == true { ", which is disabled" } else { "" }),
+                "covered" => format!(", on \"{}\", which lies over \"{}\"", named("by"), named("name")),
+                "words" => format!(", on \"{}\", which is no control", named("name")),
+                "nothing" => ", where no control was seen: look whether it did anything".into(),
+                _ => return unknown,
+            };
+            return (note, (v["x"].as_f64().unwrap_or(x), v["y"].as_f64().unwrap_or(y)));
+        }
+        // A canvas or a picture has no controls to tell of.
+        if self.desk.is_none() || *self.place.lock().unwrap() != Place::Desk || self.blind.load(Ordering::Relaxed) || self.pictorial.load(Ordering::Relaxed) {
+            return unknown;
+        }
+        match &self.a11y {
+            Some(a) => a.at_place((x, y), window, &self.others().await).await,
+            None => unknown,
+        }
+    }
+
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
-            let mut on = String::new();
+            let (note, at) = self.at_place(x, y).await;
             if self.desk.is_some() {
-                // Looked up in what is known already, so that it costs nothing; a canvas or picture has no controls to tell of.
-                let mut at = (x, y);
-                if *self.place.lock().unwrap() == Place::Desk && let Some(a) = &self.a11y && !self.blind.load(Ordering::Relaxed) && !self.pictorial.load(Ordering::Relaxed) {
-                    match a.under(x, y) {
-                        Some(n) => {
-                            let inside = |b: [f64; 4]| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
-                            // Just beside a small control: onto it, where it is now.
-                            if !n.area.is_some_and(inside) && let Some(b) = a.now(n.clone(), &self.others().await).await.and_then(|n| n.area) {
-                                at = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
-                            }
-                            on = format!(", on {} \"{}\"{}", n.role, n.name, if n.has(24) { "" } else { ", which is disabled" });
-                        }
-                        None if !a.names().is_empty() => on = ", where no control was seen: look whether it did anything".into(),
-                        None => {}
-                    }
-                }
                 self.press_all(&[at], button, count).await?;
             } else {
-                self.cursor(x, y, "click");
-                self.browser().await?.click(x, y, button, count).await?;
+                self.cursor(at.0, at.1, "click");
+                self.browser().await?.click(at.0, at.1, button, count).await?;
             }
-            return Ok(format!("clicked {x:.0},{y:.0}{on}"));
+            return Ok(format!("clicked {x:.0},{y:.0}{note}"));
         }
         if on.is_empty() {
             bail!("click needs a target");
@@ -2006,10 +2024,12 @@ impl App {
             if let Some(n) = found.or_else(|| a.find_words(on)).or_else(number) {
                 return Ok(n);
             }
-            if a.gone(on).await {
-                if let Some(n) = a.again(on) {
-                    return Ok(n);
-                }
+            let gone = a.gone(on).await;
+            // Made anew, or saying another count than when it was seen.
+            if (gone || a11y::numbered(on).is_none()) && let Some(n) = a.again(on) {
+                return Ok(n);
+            }
+            if gone {
                 bail!("{on} is no longer there; look again");
             }
             // Elsewhere on the page, perhaps.
@@ -2676,6 +2696,9 @@ impl App {
             }
         };
         let mut lines = read(&v);
+        if who == "program" {
+            lines.extend(texts(&v["nameless"]));
+        }
         if !aside {
             self.pictorial.store(v["drawn"].as_f64().unwrap_or(0.0) > 0.2, Ordering::Relaxed);
         }

@@ -188,6 +188,12 @@ pub fn uncounted(title: &str) -> &str {
     }
 }
 
+/// A name without how many there are of something, which changes by itself: "Inbox (3)", "2 new messages".
+pub fn countless(name: &str) -> String {
+    static COUNT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\(\d+\+?\)|\b\d+\+? (new|unread|more|notifications?|messages?)\b").expect("regex"));
+    norm(&COUNT.replace_all(&name.to_lowercase(), "$1"))
+}
+
 /// The one of `all` that fits best, by its score and name. Two that fit about equally and are called differently can't be told apart, and
 /// pressing either could be wrong: then their names are what comes back.
 pub fn best<T>(least: f32, all: impl IntoIterator<Item = (f32, String, T)>) -> Result<Option<T>, Vec<String>> {
@@ -393,6 +399,12 @@ mod tests {
         assert_eq!(of("Add to", &["Add to cart", "Add to cart"]), Ok(Some("Add to cart".into())));
         assert_eq!(of("Nothing", &["Add"]), Ok(None));
         assert_eq!(nearest("Generate a key", ["Save", "Keys", "Generate"]), ["Keys", "Generate"]);
+    }
+    #[test]
+    fn counts() {
+        assert_eq!(countless("Inbox (3)"), countless("Inbox (41)"));
+        assert_eq!(countless("2 new messages"), countless("5 new messages"));
+        assert!(countless("Page 2") != countless("Page 3") && countless("Delete 1 file") != countless("Delete 20 files"));
     }
     #[test]
     fn titles() {
