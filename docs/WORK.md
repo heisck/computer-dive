@@ -167,6 +167,71 @@ Asked for on the 25th in the evening: everything around the model in millisecond
 **The floor.** First sign of an almost empty request: 746 ms (696 to 811, 10 runs); with our instructions 1193, with about 3000 new tokens besides 1399, with a long conversation behind it 1444. So under a second from picture to act is out of reach with requests of our size;
 about 0.45 s of it is ours. Of all that is sent nearly everything is read from the cache (160.9 million tokens read, 6.1 written, 0.01 neither). From the end of an answer to the next request: 82 ms at the median, 30 to 404, on a busy laptop.
 
+## H. Looking without waiting
+Asked for on the 26th: a fixed clock ("150 ms still", "450 ms nothing changed") is too slow for pages that are ready and no use for screens that never rest.
+| | Part | Done when |
+|---|---|---|
+| H1 | When what is needed is there, and when we look | Known for each kind of page, in our own browser, Chrome and Firefox, and on public sites. |
+| H2 | Something quicker than the clock | Kept if it is quicker with no more wrong acts; the rest thrown out. |
+| H3 | Screens that never rest | A play tells how it went, its program is replaced without a gap, a thing is followed by its looks, a picture says what moves. |
+
+### Result, H1
+Fourteen kinds of pages of our own (`bench/kinds.py`; each click tells when what it brings is there), 1920×1080 at 125 %, two runs a cell. "Good": what the model needs was in what was sent. "Late": from its being there to "sent", ms, median of the good ones.
+
+| | Good, old | Good, new | Late, old | Late, new |
+|---|--:|--:|--:|--:|
+| Own browser, click then text or picture | 32 of 52 | **48 of 52** | 192 | 202 |
+| Chrome, the same | 44 of 52 | 44 of 52 | 283 | 258 |
+| Firefox, the same | 44 of 52 | 44 of 52 | 401 | 371 |
+| Ending with `wait(1500)`, own / Chrome / Firefox | 24 of 26 each | 24 of 26 each | 301 / 286 / 328 | 317 / 313 / 325 |
+
+- **What is still sent too early:** answers that take 2 s (own browser, which now says `[still loading]`), and in Chrome and Firefox those that take 0.8 s or 2 s with nothing on the screen to show for it. Nothing tells those from a click that does nothing, which is told after about 450 ms.
+- **Eleven public sites** (two steps each, three loads; read by polling beside it, which slows them): in Chrome 80 % of the new text was there after 1267 ms at the median, the last movement came at 2406, we looked at 2256; Firefox 2426, 4122, 2014. The look had 80 % of the text in 44 of 57 and 30 of 53 steps.
+
+### Result, H2
+**Can an early answer be taken back? Yes, but it costs more than it saves.** A message written while a request is out is only sent after that answer. An interrupt is through in 4 to 22 ms (once 142). With the real model (12 rounds) the first sign then came 2976 ms after the corrected message at the median, against 2112 for an ordinary step, with twice the new tokens (about 4500 against 2250). All 12 answers were right.
+
+Each rule was played over the recorded steps on the public sites; a wrong look costs one more step (mean ms from the click to the next right act):
+
+| | Chrome | Firefox | |
+|---|--:|--:|---|
+| As it was | 4107 | 4637 | |
+| Sent at once | 4317 | 4766 | thrown out |
+| Sent at once, taken back if more comes | 4505 | 5319 | thrown out |
+| As it was, taken back if more comes | 4337 | 5340 | thrown out |
+| Waiting for the page's own "busy" | 4107 | 4643 to 4660 | thrown out |
+| Small movements waited for as well, up to 0.9 / 2 s | 4123 / 4131 | 4656 / 4684 | thrown out |
+| A perfect clock | 3823 | 4484 | can't be had |
+
+So even a perfect clock would save 0.15 to 0.3 s a step there; the rest is the model and the page. What was kept:
+- **Own browser: what the page asked for because of the act is waited for,** up to 1.2 s, instead of 45 ms of quiet. What it asks for over and over is not. That is the 32 -> 48 above. Pages that were ready are as quick as before (98 -> 94 ms). A look that was too early before now comes later: that is what the median "sent" of 236 -> 504 ms is.
+- **The window's text is read ahead after 100 ms of rest instead of 150.** At once 545 -> 410 ms, in pieces 782 -> 647, slow answer 686 -> 514; 0 wrong in 50. After 60 ms: 2 wrong in 60 against 1, thrown out.
+- **What never rests is taken after 200 ms at most.** Film, click and picture 913 -> 374 ms, game 689 -> 452 (busy laptop, 6 runs). Again at the end, against a version that had part of it: film 321 -> 291, turning sign 402 -> 328 (p95 719 -> 1416), waits 33 -> 19 and 22 -> 10; 0 wrong.
+
+### Result, H3
+- **How a play went comes with its report:** up to six small pictures of the seconds before the last movement, and what the program did last.
+- **The next program takes over between two frames,** with what the first one kept in `mem`: 34 to 123 ms between their frames under load. With `tell: 6` it reports and plays on; a bare `-` leaves the play to it, and the model hears when it ends.
+- **A thing is followed by its looks** (`s.cut`), 3 to 4 ms for the whole screen on a quiet laptop: found on its way in every frame, 351 of 351 with every processor busy.
+- **A picture of what moves says what, where and how fast,** worked out beside the encoding and waited for 40 ms at most.
+- **From the frame to the act** (nothing else running, one run of 6 s each, ms, median/p95), old -> new: ball 9.7/13.0 -> 10.4/13.1, running 6.2/8.3 -> 6.0/7.2, maze 4.4/4.7 -> 4.3/6.4, pieces 4.5/5.7 -> 4.3/5.2, wandering figure 8.1/11.0 -> 8.9/12.6. No quicker, as good as no dearer.
+
+**With the real model it is not shown to be better.** Four plays each of at most 100 s, old and new in turn (the new one was still being worked on between them):
+
+| | Old: how far | New: how far | Old: turns | New: turns |
+|---|---|---|---|---|
+| Running, m | 455, 431, 17, 315 | 200, 151, 24, 127 | 3, 3, 2, 6 | 7, 4, 6, 3 |
+| Ball, hits | 19, 39, 48, 37 | 12, 50, 10, 4 | 2, 3, 3, 2 | 9, 3, 4, 4 |
+| Maze, dots of 39 | 39, 13, 39, 17 | 3, 39, 39, 39 | 5, 5, 4, 3 | 3, 4, 5, 5 |
+| Pieces, rows (3 plays) | 0, 5, 2 | 17, 3, 4 | 3, 2, 2 | 5, 5, 4 |
+
+Better in the maze and with the pieces, worse in the two games that begin by themselves. In the plays read, those were over before the first program came, and it went by whether that program loaded the page anew. They now begin with the first key (`&ready`), but only one old play was made that way (37 hits) before half of the allowance was used. The new one takes more turns and is sent more pictures. Pictures asked for: old 10, new 6.
+
+From reading those plays:
+- A program played on for up to 40 s in a game that was over. Now it is told after 5 s when nothing moves any more, or nothing comes of its keys; the latter also ends it if nobody looks.
+- `io.log('ball', x, y)` told only "ball". Now all of it.
+
+**Held by:** `tests/plays.py` (old: at least 5 checks wrong), `tests/waits.py` (old: 4 more wrong), `bench/kinds.py`, `bench/games.py`, unit tests in `looks.rs`.
+
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
 - The language of the programs: 100 lines run in 2 ms.
@@ -180,3 +245,4 @@ To be filled in once it stands.
 ## Found on the way
 - **Text pasted over a selection stood beside it.** Long text goes in through the accessibility interface, which puts it at the caret and leaves what is selected: "select all, paste" left the old text behind the new one, and saved both. Now such text is pasted when something is selected. `tests/over_selection.py`: old 3 of 3 wrong, now none.
 - `tests/goes_on.py` failed in 5 of 6 runs on the joined state without a fault in the core: it counted the listener's requests as the model's. Now it counts only the model's.
+- `tests/goes_on.py` still passed for the wrong reason: the stand-in never answered the listener, so nothing said during a program reached it, and the first request was counted instead. The stand-in answers now; old and new pass.
