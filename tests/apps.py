@@ -46,8 +46,8 @@ x = r({"do": "type", "on": "", "text": s}); check("text the keyboard hasn't got"
 end = time.time() + 14
 while time.time() < end:
     time.sleep(1); x = r({"do": "click", "on": "Show clipboard", "double": True}); time.sleep(.2)
-    if "the user's own words" in str(out["First Things"][-1:]): break
-check("and the user's clipboard is as it was", "the user's own words" in str(out["First Things"][-1:]), (x, out["First Things"][-1:]))
+    if "the user's own words" in "".join(out["First Things"][-1:]): break
+check("and the user's clipboard is as it was", "the user's own words" in "".join(out["First Things"][-1:]), (x, out["First Things"][-1:]))
 b = window("Second Things"); time.sleep(1.6); c.act({"do": "window", "op": "raise", "on": "Second Things"}); time.sleep(.3); out["Second Things"].clear(); out["First Things"].clear()
 seen = c.ask({"t": "look", "window": "First Things"})[0]["r"]; n = re.search(r'(d\d+) button "Move to Trash"', seen); check("a window behind can be read", n and "behind" in seen.split("\n")[0], seen)
 x = r({"do": "click", "on": n[1] if n else "?"}); front = c.look()["r"].split("\n")[0]
