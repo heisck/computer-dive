@@ -11,14 +11,18 @@ Colour <span role=combobox aria-label=Colour tabindex=0 aria-expanded=false id=c
 <ul><li class=row><input type=checkbox aria-label="Select message from Nadia Orlov" id=k><span id=row>Nadia Orlov</span></ul>
 <p><label>Label <input id=lagging></label> <button id=keep>Keep</button> <button id=save1>Save</button> <button id=ask>Rename</button> <button id=slow>Work</button> <button id=info>About</button> <span id=sign></span></p>
 <p><button id=entry>New entry</button> <button id=may>Pictures</button> <span id=album>Album</span> <button id=tight>Read on</button> <textarea aria-label=Notes>Two lines,
-the "second" one</textarea> <button>After it</button></p><p><button id=tucked>Tucked away</button></p><dialog id=form><h2>New entry</h2><button id=done>Keep entry</button></dialog>
-<div style="height:900px"></div><div id=end><button>Shown at once</button></div>
+the "second" one</textarea> <button>After it</button></p>
+<p><label>Country <select id=co></select></label> <label>Size <select id=sz><option>Small<option>Large, in store<option>Large, online</select></label> <label>Exact time <input type=time step=1 id=z></label></p>
+<table><tr><td>Curtain<td>Green</table><h3 id=ship>Shipping</h3><p><button id=tucked>Tucked away</button></p><dialog id=form><h2>New entry</h2><button id=done>Keep entry</button></dialog>
+<div style="height:900px"></div><p><a href="#policy" onclick="say('policy')">Shipping policy</a></p><div id=end><button>Shown at once</button></div>
 <div id=bar style="position:fixed;top:0;left:0;right:0;height:80px;background:#ffd;z-index:3" hidden>A bar that stays</div>
 <div class=box role=dialog aria-label="About this" id=about hidden><p>Made for a test.</p><button id=shut aria-label=Close>x</button></div>
-<div class=veil id=veil hidden></div><div class=box role=dialog aria-modal=true aria-label="Rename file" id=box hidden><button id=cancel>Cancel</button> <button id=apply>Apply</button></div>
+<div class=veil id=veil hidden></div><div class=box role=dialog aria-modal=true aria-label="Rename file" id=box hidden><button id=cancel>Cancel</button> <button id=apply>Apply</button> <button id=state>Status</button></div>
+<div role=menu id=pop style="position:fixed;left:460px;top:190px;background:#fff;border:1px solid;z-index:9" hidden><div role=menuitem tabindex=-1>Open</div><div role=menuitem tabindex=-1 id=finish>Done with it</div></div>
 <script>
 const $=(i)=>document.getElementById(i), say=(x)=>{said.textContent=x;document.title="Rounds: "+x}, said=$("said");
-for(const i of ["t","d","s","e","m","r"]) $(i).onchange=()=>say(i+"="+$(i).value);
+$("co").innerHTML=["American Samoa",...Array.from({length:60},(_,i)=>"Land "+(i+10)),"Ghana","Samoa"].map(c=>`<option>${c}`).join("");
+for(const i of ["t","d","s","e","m","r","co","sz","z"]) $(i).onchange=()=>say(i+"="+$(i).value);
 const list=(at,names,ms,then)=>setTimeout(()=>{at.replaceChildren(...names.map(n=>{const o=document.createElement(at.role=="menu"?"button":"div");o.role=at.role=="menu"?"menuitem":"option";o.className="opt";o.tabIndex=-1;o.textContent=n;o.onclick=()=>{at.hidden=true;then(n)};return o}));at.hidden=false},ms);
 $("c").onclick=()=>{ $("c").ariaExpanded="true"; list($("cl"),["Red","Green","Blue"],250,n=>{$("c").textContent=n;$("c").ariaExpanded="false";say("c="+n)}) };
 $("who").onclick=()=>list($("wl"),["nobody","Priya Nair","Tom Wu"],250,n=>{$("who").textContent="Assignee: "+n;say("who="+n)});
@@ -28,6 +32,9 @@ $("load").onclick=()=>{ $("figure").textContent="Loading…"; setTimeout(()=>$("
 $("row").onclick=()=>say("opened Nadia"); $("k").onchange=()=>say("ticked Nadia");
 $("save1").onclick=()=>say("saved"); $("ask").onclick=()=>{$("veil").hidden=$("box").hidden=false}; $("cancel").onclick=()=>{$("veil").hidden=$("box").hidden=true;say("cancelled")}; $("apply").onclick=()=>{$("veil").hidden=$("box").hidden=true;say("applied")};
 $("info").onclick=()=>setTimeout(()=>$("about").hidden=false,900); $("shut").onclick=()=>{$("about").hidden=true;say("shut")};
+$("ship").onclick=()=>say("shipping");
+// A list that a dialog opens, put at the end of the page as many libraries do.
+$("state").onclick=()=>$("pop").hidden=false; $("finish").onclick=()=>{$("pop").hidden=true;say("state done")};
 // Keeping takes a moment, and all that time the dialog has the only "New entry" that can be seen by name.
 let entries=0; $("entry").onclick=()=>{ $("form").showModal(); say("entry "+ ++entries) }; $("done").onclick=()=>setTimeout(()=>$("form").close(),500);
 // The page goes by underneath a bar: what lies under it looks to be there and can't be clicked where it is.

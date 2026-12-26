@@ -45,7 +45,7 @@ const FINAL: [&str; 26] = [
 const SENT: [&str; 5] = ["message", "email", "reply", "comment", "form"];
 
 /// Names of this many points may be what was meant; below this two that score alike can't be told apart.
-const SURE: f32 = 90.0;
+pub const SURE: f32 = 90.0;
 
 /// The words of `n` that tell it from others, at least one.
 fn telling(n: &str) -> Vec<&str> {

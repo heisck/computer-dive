@@ -153,6 +153,11 @@ impl Node {
         matches!(self.role, "button" | "toggle") && (self.has(EXPANDABLE) || self.has(HAS_POPUP))
     }
 
+    /// A cell that can be worked in.
+    pub fn cell(&self) -> bool {
+        self.role == "cell" && self.has(FOCUSABLE)
+    }
+
     pub fn holds(&self, x: f64, y: f64) -> bool {
         self.area.is_some_and(|b| x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3])
     }
@@ -166,6 +171,7 @@ pub enum Part {
     Day,
     Hour,
     Minute,
+    Second,
     /// Morning or afternoon.
     Half,
 }
@@ -179,13 +185,14 @@ impl Part {
             _ if n.starts_with("am/pm") => Part::Half,
             Some((_, hi)) if hi >= 9999.0 => Part::Year,
             Some((_, hi)) if (28.0..32.0).contains(&hi) => Part::Day,
+            Some((_, 59.0)) if n.starts_with("second") => Part::Second,
             Some((_, 59.0)) => Part::Minute,
             Some((_, 23.0)) => Part::Hour,
             Some((_, 2.0)) => Part::Half,
             Some((_, 12.0)) if n.starts_with("hour") => Part::Hour,
             Some((_, 12.0)) => Part::Month,
             _ if role != "spinner" => return None,
-            _ => [("year", Part::Year), ("month", Part::Month), ("day", Part::Day), ("hour", Part::Hour), ("minute", Part::Minute)].into_iter().find(|w| n.starts_with(w.0))?.1,
+            _ => [("year", Part::Year), ("month", Part::Month), ("day", Part::Day), ("hour", Part::Hour), ("minute", Part::Minute), ("second", Part::Second)].into_iter().find(|w| n.starts_with(w.0))?.1,
         })
     }
 }
@@ -837,13 +844,13 @@ impl Desktop {
     }
 
     /// What is chosen in a drop-down and what else there is.
-    async fn options(&self, at: &Ref) -> (String, Vec<String>) {
+    async fn options(&self, at: &Ref, most: usize) -> (String, Vec<String>) {
         let mut all: Vec<Ref> = self.call(at, ACC, "GetChildren", &()).await.unwrap_or_default();
         // They are in a list of their own.
         if let [list] = &all[..] {
             all = self.call(list, ACC, "GetChildren", &()).await.unwrap_or_default();
         }
-        all.truncate(30);
+        all.truncate(most);
         let got = self.each(&all, |o| async move { tokio::join!(self.name(o), self.state(o)) }).await;
         let chosen = got.iter().find(|o| o.1 >> SELECTED & 1 == 1).map(|o| o.0.clone()).unwrap_or_default();
         (chosen, got.into_iter().map(|o| o.0).filter(|n| !n.is_empty()).collect())
@@ -1057,7 +1064,7 @@ impl Desktop {
         // What there is to choose from in the drop-downs, which they only show once they are open.
         let drops: Vec<&Item> = picked.iter().filter(|p| p.0.7 == COMBO && above(p.0, PAGE).is_some()).map(|p| p.0).take(8).collect();
         let places: Vec<Ref> = picked.iter().map(|p| p.0.0.clone()).collect();
-        let options = join_all(drops.iter().map(|i| self.options(&i.0)));
+        let options = join_all(drops.iter().map(|i| self.options(&i.0, 30)));
         // Qt's go by what is chosen in them; what they are for is in the words beside them.
         let labels = join_all(picked.iter().filter(|p| p.0.7 == COMBO && kit == "Qt" && !p.0.6.is_empty()).take(12).map(|p| async { Some((p.0.0.clone(), self.label(&p.0.0).await?)) }));
         let (boxes, whole, (url, (tabs, tab), screens), options, labels) = tokio::join!(self.each(&places, |i| self.extents(i.clone())), self.extents(frame.clone()), about, options, labels);
@@ -1152,11 +1159,16 @@ impl Desktop {
             }
         }
         for m in &mut moments {
+            // In whatever language: the second one that goes to 59 is the seconds. What has a part twice isn't one date or time but several.
+            if let Some(p) = m.parts.iter_mut().filter(|p| p.1 == Part::Minute).nth(1) {
+                p.1 = Part::Second;
+            }
+            let twice = m.parts.iter().enumerate().any(|(n, p)| m.parts[..n].iter().any(|q| q.1 == p.1));
             // Nothing else is in it, but for a button that opens a calendar.
             let q = by[&m.at];
             let bare = picked.iter().filter(|p| !m.all.contains(&p.0.0) && p.1 != "text" && up(p.0).take(6).any(|q| q.0 == m.at)).count() == 0;
             let fields = m.all.iter().filter(|r| by[*r].7 != 43).count();
-            m.node = moment(&m.parts.iter().map(|p| (p.1, p.2.clone())).collect::<Vec<_>>()).filter(|_| bare && fields == m.parts.len()).map(|(what, value)| (q, what, value));
+            m.node = moment(&m.parts.iter().map(|p| (p.1, p.2.clone())).collect::<Vec<_>>()).filter(|_| bare && !twice && fields == m.parts.len()).map(|(what, value)| (q, what, value));
         }
         moments.retain(|m| m.node.is_some());
         for (n, m) in moments.iter().enumerate() {
@@ -1597,11 +1609,14 @@ impl Desktop {
         self.page.lock().unwrap().busy
     }
 
-    /// What has come into the window that wasn't there `before` and can be chosen by this name.
-    pub fn choice(&self, name: &str, before: &HashSet<Ref>) -> Option<Node> {
+    /// What has come into the window that wasn't there `before` and may be chosen by this name, each with how well it fits: the best first, and of those alike the one nearest to `by`.
+    pub fn choice(&self, name: &str, before: &HashSet<Ref>, by: &Node) -> Vec<(f32, Node)> {
         let (l, words) = (self.last.lock().unwrap(), self.words.lock().unwrap());
         let new = l.iter().filter(|n| !["textbox", "combobox", "link"].contains(&n.role)).chain(words.iter()).filter(|n| !n.rim && n.area.is_some() && !before.contains(&n.at));
-        new.map(|n| (matching::score(name, &n.name, n.role), n)).filter(|s| s.0 >= 60.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1.clone())
+        let mut fit: Vec<(f32, Node)> = new.map(|n| (matching::score(name, &n.name, n.role), n.clone())).filter(|s| s.0 >= 60.0).collect();
+        let far = |n: &Node| n.area.zip(by.area).map_or(0.0, |(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs());
+        fit.sort_by(|a, b| b.0.total_cmp(&a.0).then(far(&a.1).total_cmp(&far(&b.1))));
+        fit
     }
 
     /// The names of what has come into the window that wasn't there `before`.
@@ -1624,9 +1639,9 @@ impl Desktop {
         self.last.lock().unwrap().iter().any(|n| !n.parts.is_empty())
     }
 
-    /// All that is in the window last looked at.
-    pub fn there(&self) -> HashSet<Ref> {
-        self.last.lock().unwrap().iter().chain(self.words.lock().unwrap().iter()).map(|n| n.at.clone()).collect()
+    /// All that is in the window last looked at. `open`: but for the entries of lists and menus.
+    pub fn there(&self, open: bool) -> HashSet<Ref> {
+        self.last.lock().unwrap().iter().filter(|n| !open || !matches!(n.role, "listitem" | "menuitem")).chain(self.words.lock().unwrap().iter()).map(|n| n.at.clone()).collect()
     }
 
     /// Whether a drop-down that is shut takes the letters of what is to be chosen: those that the browser itself makes, and Qt's.
@@ -1636,7 +1651,7 @@ impl Desktop {
 
     /// What there is to choose from in a drop-down that says so while it is shut, and what is chosen.
     pub async fn choices(&self, n: &Node) -> (String, Vec<String>) {
-        self.options(&n.at).await
+        self.options(&n.at, 2000).await
     }
 
     /// Whether it isn't where it was found any more.
@@ -1995,13 +2010,13 @@ impl Desktop {
         hit == n.at || self.property::<Ref>(&hit, ACC, "Parent").await.is_some_and(|p| p == n.at)
     }
 
-    /// Whether a click on the middle of this would meet another part of the page: a bar that stays at the top while the page goes by underneath, say.
-    /// Chrome guesses at first and only knows when it is asked again a moment later.
-    pub async fn beneath(&self, n: &Node) -> bool {
+    /// What a click on the middle of this meets in the page, and this itself, each with all that it is in. Chrome guesses at first and only knows when it is
+    /// asked again a moment later.
+    async fn met(&self, n: &Node) -> Option<(Vec<Ref>, Vec<Ref>, Ref)> {
         const WINDOW: u32 = 1;
-        let Some(page) = self.page.lock().unwrap().at.clone().filter(|p| p.0 == n.at.0 && !n.rim && n.behind.is_none() && n.raw.2 > 0) else { return false };
+        let page = self.page.lock().unwrap().at.clone().filter(|p| p.0 == n.at.0 && !n.rim && n.behind.is_none() && n.raw.2 > 0)?;
         let middle = (n.raw.0 + n.raw.2 / 2, n.raw.1 + n.raw.3 / 2, WINDOW);
-        let Ok(hit) = self.call::<_, Ref>(&page, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await else { return false };
+        let hit = self.call::<_, Ref>(&page, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await.ok()?;
         let round = |at: Ref| async {
             let mut all = vec![at];
             while all.len() < 24 && all.last() != Some(&page) && let Some(up) = self.above(all.last().unwrap()).await {
@@ -2010,8 +2025,20 @@ impl Desktop {
             all
         };
         let (met, mine) = tokio::join!(round(hit), round(n.at.clone()));
+        (met.last() == Some(&page)).then_some((met, mine, page))
+    }
+
+    /// Whether a click on the middle of this would meet another part of the page: a bar that stays at the top while the page goes by underneath, say.
+    pub async fn beneath(&self, n: &Node) -> bool {
         // What it is in or stands right beside belongs to it, as the drawing of a tick box does.
-        met.last() == Some(&page) && !met.contains(&n.at) && !mine.contains(&met[0]) && !mine.get(1).is_some_and(|up| *up != page && met.contains(up))
+        self.met(n).await.is_some_and(|(met, mine, page)| !met.contains(&n.at) && !mine.contains(&met[0]) && !mine.get(1).is_some_and(|up| *up != page && met.contains(up)))
+    }
+
+    /// Whether the browser itself says that a click there meets this.
+    pub async fn open_to(&self, n: &Node) -> bool {
+        self.met(n).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        self.met(n).await.is_some_and(|m| m.0.contains(&n.at))
     }
 
     /// Scrolls so that this stands in the middle of the page, and gives where it is then.
