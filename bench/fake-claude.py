@@ -37,6 +37,7 @@ for line in sys.stdin:
     note(sent="ask", letters=len(said), picture=sum(n for k, n in parts(content) if k == "image"), said=said[:200], last=said[-20000:])
     out({"type": "system", "subtype": "init"}); start()
     code = next((c for a, c in asks.items() if a in said), None)
+    if code in ("FAIL", "LIMIT"): out({"type": "result", "subtype": "error", "is_error": True, "result": "the service is not to be reached" if code == "FAIL" else "You've hit your limit", "usage": {}, "duration_ms": 1}); continue
     if code and pc:
         ids += 1; tool = f"toolu_{os.getpid()}_{ids}"
         event({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": tool, "name": "mcp__pc__go"}})
