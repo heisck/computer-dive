@@ -1009,8 +1009,8 @@ impl Frames {
     }
 
     /// Goes through the newest frame row by row without a copy of all of it: `add` gets what there is so far, which row it is, and its bytes. Gives back the
-    /// frame's number with it.
-    pub fn each_row<T>(&self, new: impl Fn() -> T, mut add: impl FnMut(&mut T, usize, &[u8])) -> (T, u64) {
+    /// frame's number with it, and when it was drawn.
+    pub fn each_row<T>(&self, new: impl Fn() -> T, mut add: impl FnMut(&mut T, usize, &[u8])) -> (T, u64, Instant) {
         let mut row = vec![];
         loop {
             // SAFETY: as in `rows`.
@@ -1018,7 +1018,8 @@ impl Frames {
                 let p = self.map.as_ptr();
                 let rd = |i: usize| (p as *const AtomicU64).add(i).as_ref().unwrap().load(Ordering::Acquire);
                 let (seq, w, h) = (rd(0), rd(1) as usize, rd(2) as usize);
-                let from = HEAD + (seq % 3) as usize * w * h * 4;
+                let slot = (seq % 3) as usize;
+                let (from, drawn) = (HEAD + slot * w * h * 4, rd(4 + slot));
                 row.resize(w * 4, 0u8);
                 let mut all = new();
                 for y in 0..h {
@@ -1026,7 +1027,8 @@ impl Frames {
                     add(&mut all, y, &row);
                 }
                 if rd(0) < seq + 2 {
-                    return (all, seq);
+                    let ago = Duration::from_micros(crate::reflex::now_us().saturating_sub(drawn));
+                    return (all, seq, Instant::now() - ago);
                 }
             }
         }

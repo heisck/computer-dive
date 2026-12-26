@@ -1357,7 +1357,8 @@ impl Desktop {
 
     /// A control of the last description where it is now: the page may have moved under it since. None if it is gone or out of view,
     /// or its window is not where it stood. `quiet`: for how long nothing has moved on the screen, if anybody looks at it.
-    pub async fn now(&self, mut n: Node, windows: &[Value], quiet: Duration) -> Option<Node> {
+    /// `idle`: how long ago the last act was over, whose effect on the page may be told of only later.
+    pub async fn now(&self, mut n: Node, windows: &[Value], quiet: Duration, idle: Duration) -> Option<Node> {
         let (was, view) = self.stood.lock().unwrap().clone();
         if was.is_some_and(|was| !windows.iter().any(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k]))) {
             return None;
@@ -1366,7 +1367,14 @@ impl Desktop {
         if self.state(&n.at).await >> SHOWING & 1 == 0 {
             return None;
         }
-        let raw = self.still(&n.at, AT_REST.saturating_sub(quiet)).await.filter(|b| b.2 > 0)?;
+        let raw = match self.extents(n.at.clone()).await? {
+            // Just where it was seen, and nothing has been done that could be moving it.
+            b if b == n.raw && idle > SCROLLED => b,
+            _ => self.still(&n.at, AT_REST.saturating_sub(quiet)).await?,
+        };
+        if raw.2 <= 0 {
+            return None;
+        }
         let now = moved(area, n.raw, raw, n.scale);
         (n.area, n.raw) = (Some(now), raw);
         // Partly out of the page, a click there would land on what is around it.
