@@ -89,7 +89,20 @@ A budget of 100, `disabled` and an effort `minimal` are refused by the service (
 | medium (208 runs) | 1190 | 2202, 2546 | 3705 (11175), 4608 (13361) | 206 of 208 |
 | high | 1154 | 2656, 2936 | 4648 (11342), 5734 (14870) | 104 |
 
-So more effort is no better here and slower. Whether the third line holds in whole jobs on a real desktop is measured below.
+So more effort is no better here and slower. The third line does not hold in whole jobs:
+
+**Whole jobs** (`tests/varied.py`, 17 jobs, 1920×1080 at 125 %, both wordings at the same moment, load 5 to 56; two builds of the joined state that differ only in the paragraph on thinking; the new one had been put into that paragraph in our own words and also said not to write down what came of the last step). 47 pairs: three rounds, but "sheet", "writer", "slides" and "terminal" only two, since the allowance had reached its limit.
+
+| 47 jobs each | Time to done, median (p95), mean | Right | Turns a job | Pictures asked for | Turns with a thought | A program begins, median (p95) |
+|---|--:|--:|--:|--:|--:|--:|
+| low, as before: think only after a failure | 7 s (28), 9.4 | 44 | 2.60 | 44 | 61 of 122 | 1632 ms (3155) |
+| low, never think, let the program do the sums | 7 s (27), 10.5 | 43 | 2.74 | 53 | 60 of 129 | 2056 ms (3138) |
+
+- Pair by pair the new one took 1.1 s longer on average (95 %: 0.6 s shorter to 2.8 s longer), quicker in 18, the same in 10, slower in 19. Right: 2 points less often (95 %: 11 less to 4 more), so the runs can't tell whether it keeps within the 4 to 5 points.
+- It thinks as often as before. What it saves in the few requests that need long thought doesn't show in jobs like these, where few do.
+- With the new one a clear request was answered twice with nothing but `-`, and nothing was done; with the old one never.
+- **Kept: the old wording**, since the new one isn't quicker.
+- "typos" was wrong in 5 of 6 runs. In four of them, with both wordings, it was our own fault: see "Found on the way". The two builds were left as they were for the comparison, so it is in both columns. One "shopping" of the new wording counts as wrong although its program was right: the file may have been read before the editor had written it (it does so 16 to 143 ms after the key, 50 tries, none lost). `varied.py` now waits up to 2 s for it; no job in the table was judged that way that writes a file.
 
 ## F. Voice
 | | What is wrong | Done when |
@@ -159,3 +172,5 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 To be filled in once it stands.
 
 ## Found on the way
+- **Text pasted over a selection stood beside it.** Long text goes in through the accessibility interface, which puts it at the caret and leaves what is selected: "select all, paste" left the old text behind the new one, and saved both. Now such text is pasted when something is selected. `tests/over_selection.py`: old 3 of 3 wrong, now none.
+- `tests/goes_on.py` failed in 5 of 6 runs on the joined state without a fault in the core: it counted the listener's requests as the model's. Now it counts only the model's.
