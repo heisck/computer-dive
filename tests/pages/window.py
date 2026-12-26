@@ -1,5 +1,5 @@
 """A window with what apps are hard to use for: buttons with only a picture, sliders, a long list, a field that hides from readers."""
-import sys
+import sys, time
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Gdk
@@ -22,4 +22,6 @@ def build(app):
     s = Gtk.ScrolledWindow(vexpand=True); l = Gtk.Box(orientation=1); s.set_child(l); b.append(s)
     for i in range(130): l.append(Gtk.CheckButton(label=f"Row {i + 1}"))
     w.present(); shy.grab_focus()
+    # Known to the desktop, and drawn only this many seconds later.
+    if len(sys.argv) > 2: w.get_display().sync(); time.sleep(float(sys.argv[2]))
 app = Gtk.Application(application_id="dive.test." + sys.argv[1].replace(" ", "")); app.connect("activate", build); app.run([])

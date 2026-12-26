@@ -205,7 +205,8 @@
   const deep = (x, y) => {
     let t = document.elementFromPoint(x, y);
     for (let i = 0; t && i < 20; i++) {
-      let u = /** @type {any} */ (null);
+      /** @type {Element | null} */
+      let u = null;
       if (t.shadowRoot) u = t.shadowRoot.elementFromPoint(x, y);
       else if (t.localName === "iframe") { try { const r = t.getBoundingClientRect(); u = /** @type {any} */ (t).contentDocument?.elementFromPoint(x - r.x, y - r.y); if (u) { x -= r.x; y -= r.y; } } catch { /* from another site */ } }
       if (!u || u === t) break;

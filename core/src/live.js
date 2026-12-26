@@ -68,7 +68,8 @@
     erase: (id) => { host("erase", { id }); },
     widget: (id, html, o) => { host("widget", { ...o, id, html }); },
     reflex: (fn, o) => {
-      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; const mem = ${JSON.stringify(o?.mem ?? {})}, play = ${fn}; function frame(s, io) { log ??= io.log; return play(s, io, mem); }` : fn });
+      if (fn === null) return host("reflex", { code: null });
+      const got = host("reflex", { ...o, code: typeof fn === "function" ? `${around(String(fn))}let log; globalThis.mem = { ...globalThis.__mem, ...${JSON.stringify(o?.mem ?? {})} }; const play = ${fn}; function frame(s, io) { log ??= io.log; return play(s, io, globalThis.mem); }` : fn });
       // What came of it, to take apart; put in a text it reads as it came.
       try { const r = JSON.parse(got); return r && typeof r === "object" ? Object.defineProperty(r, "toString", { value: () => got }) : got; } catch { return got; }
     },
@@ -140,7 +141,7 @@
         const b = new URL(base), dir = b.pathname.slice(0, b.pathname.lastIndexOf("/") + 1);
         s = s.startsWith("//") ? b.protocol + s : s.startsWith("/") ? b.origin + s : s.startsWith("?") ? b.origin + b.pathname + s : s.startsWith("#") ? b.origin + b.pathname + b.search + s : b.origin + dir + s;
       }
-      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^\/?#@]*)@)?([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
+      const m = /^([a-z][\w+.-]*:)(?:\/\/(?:([^/?#@]*)@)?([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
       if (!m) throw new TypeError(`"${s.slice(0, 80)}" is not an address`);
       const [, protocol, user = "", host = "", path, search = "", hash = ""] = m, port = /:(\d*)$/.exec(host)?.[1] ?? "";
       const out = [];

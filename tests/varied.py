@@ -45,7 +45,7 @@ def job(name, ask, launch, part, right, settle=3, secs=170, too=()):
     if not done: c.ask({"t": "stop"}); th.join(15)
     a = acts(); extra = [x["title"] for x in windows() if x["id"] not in before]; r = out[0] if out else {}
     elsewhere = [round(x - t, 1) for x in a[1:] if next((i for b, i in seen if b > x + .3), w["id"]) not in its]
-    ok, what = right(); (out_ / "logs").mkdir(exist_ok=True); (out_ / f"logs/{tag}.json").write_text(json.dumps({"name": name, "ok": ok, "done": done, "secs": t1, "acts": len(a), "first": a[0] - t if a else None, "turn": r, "what": str(what)})); focus(w["id"]); time.sleep(.6); d.shot(shots / f"{tag}-{name}-2.png")
+    soon(lambda: right()[0], 2); ok, what = right(); (out_ / "logs").mkdir(exist_ok=True); (out_ / f"logs/{tag}.json").write_text(json.dumps({"name": name, "ok": ok, "done": done, "secs": t1, "acts": len(a), "first": a[0] - t if a else None, "turn": r, "what": str(what)})); focus(w["id"]); time.sleep(.6); d.shot(shots / f"{tag}-{name}-2.png")
     check(f"{name}: done right", ok, what); check(f"{name}: comes to an end", done and not r.get("error"), f"{t1:.0f} s", r.get("error") or "", (r.get("said") or r.get("text") or "")[:200])
     check(f"{name}: first step soon", bool(a) and a[0] - t < 10, f"{a[0] - t:.1f} s" if a else "none"); check(f"{name}: done in that window, in front", bool(a) and not elsewhere, len(a), "steps, elsewhere at", elsewhere[:8])
     if gone and t + t1 - gone > 5: check(f"{name}: comes back to the front", bool(back), f"{back - gone:.1f} s" if back else "never")

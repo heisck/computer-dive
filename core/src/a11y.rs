@@ -951,6 +951,7 @@ impl Desktop {
         let sheet_now = match &grid { Some(g) => self.sheet(g).await, None => None };
         let options: HashMap<Ref, (String, Vec<String>)> = drops.iter().map(|i| i.0.clone()).zip(options).collect();
         let busy = page.is_some_and(|p| bits(&p.9) >> BUSY & 1 == 1);
+        crate::mark(if busy { "busy" } else { "loaded" });
         let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens, busy };
         let off = mine.map(|w| {
             let [x, y, wide, high] = ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0));
@@ -1693,13 +1694,16 @@ impl Desktop {
         self.call::<_, bool>(&n.at, "org.a11y.atspi.Component", "GrabFocus", &()).await.unwrap_or(false)
     }
 
-    /// Inserts at the caret in one call, whatever the characters.
     /// All that a field or a terminal says is in it. None where it doesn't say.
     pub async fn contents(&self, n: &Node) -> Option<String> {
         self.call(&n.at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.ok()
     }
 
+    /// Inserts at the caret in one call, whatever the characters. Not where something is selected: that would stay beside it instead of being replaced.
     pub async fn insert(&self, n: &Node, text: &str) -> bool {
+        if self.call::<_, i32>(&n.at, "org.a11y.atspi.Text", "GetNSelections", &()).await.unwrap_or(0) > 0 {
+            return false;
+        }
         let caret: i32 = self.property(&n.at, "org.a11y.atspi.Text", "CaretOffset").await.unwrap_or(-1);
         caret >= 0 && self.call::<_, bool>(&n.at, "org.a11y.atspi.EditableText", "InsertText", &(caret, text, text.len() as i32)).await.unwrap_or(false)
     }
