@@ -1544,10 +1544,13 @@ impl Desktop {
             }
         }
         const WINDOW: u32 = 1;
+        // Firefox tells places in the window's own count, but takes the one to scroll to in pixels of the screen.
+        let k = if self.kit(&page).await == "Chromium" { 1.0 } else { f64::from_bits(self.dense.load(Ordering::Relaxed)) };
+        let sent = |n: i32| (n as f64 * k).round() as i32;
         let mut asked = false;
         for (n, (at, b)) in some.iter().enumerate() {
             let to = b.1 - (by * view.3 as f64).round() as i32;
-            if !self.call::<_, bool>(at, "org.a11y.atspi.Component", "ScrollToPoint", &(WINDOW, b.0, to)).await.unwrap_or(false) {
+            if !self.call::<_, bool>(at, "org.a11y.atspi.Component", "ScrollToPoint", &(WINDOW, sent(b.0), sent(to))).await.unwrap_or(false) {
                 continue;
             }
             asked = true;
