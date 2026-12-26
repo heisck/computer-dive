@@ -143,6 +143,12 @@ step("what plays in ours is reached from the user's browser", "media('pause')", 
 go(f"open('{base}/start')")
 # A guessed wait isn't over because an address came to stand in the browser's bar.
 go(f"open('{base}/bar')"); go("click('Begin')"); r = go("see(''); wait(5000)"); check(f"the browser's own bar doesn't end a wait ({go.ms:.0f} ms)", 1500 < go.ms < 4500, r)
+# A page may change its own address just as another is opened: that is written anew then, and the old page isn't the new one.
+wrong = []
+for n in range(12):
+    go(f"open('{base}/bar')"); go("click('Begin')"); time.sleep(.3 + n % 6 * .12); r = go(f"open('{base}/p{n}')")
+    if "opened" not in r or "WMWM" in r.split("[tab")[0] or "/barhttp" in r: wrong.append((n, r[:200]))
+check("a page that changes its address meanwhile isn't mixed up with the next", not wrong, (len(wrong), wrong[:2]))
 # Loading still when the time is up: said as it is, not that it never came.
 r = go(f"open('{base}/late')"); check("a page still on its way is not said to have missed", "still loading" in r and "FAILED" not in r, r[:300])
 c.close(); srv.shutdown(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

@@ -187,6 +187,52 @@ Asked for on the 25th in the evening: everything around the model in millisecond
 **The floor.** First sign of an almost empty request: 746 ms (696 to 811, 10 runs); with our instructions 1193, with about 3000 new tokens besides 1399, with a long conversation behind it 1444. So under a second from picture to act is out of reach with requests of our size;
 about 0.45 s of it is ours. Of all that is sent nearly everything is read from the cache (160.9 million tokens read, 6.1 written, 0.01 neither). From the end of an answer to the next request: 82 ms at the median, 30 to 404, on a busy laptop.
 
+### Result, G3
+**`bench/after.py`, 1920×1080 at 125 %, own browser, 20 rounds a cell; "busy" is as many loops as there are processors; ms, median/p95. Both sides ran with the new shell extension, so this is the core alone. "Ours" is the time until the place is known, before the cursor sets off; "app has it" is from the statement to the event in the app.**
+
+| | Ours, quiet | busy | App has it, quiet | busy |
+|---|--:|--:|--:|--:|
+| Click by name | 9.1/17.0 → 2.8/13.1 | 11.3/32.0 → 5.2/16.6 | 112/120 → 81/92 | 117/133 → 87/96 |
+| Click by number | 8.6/46.6 → 2.0/3.4 | 9.2/15.4 → 4.0/9.5 | 112/150 → 80/82 | 113/122 → 84/88 |
+| Click by place | 11.6/32.0 → 0.1/0.2 | 20.0/39.5 → 0.1/0.3 | 128/154 → 87/104 | 142/169 → 112/154 |
+| Typing into a field | 18.7/39.0 → 5.5/12.0 | 41.8/70.0 → 15.7/32.5 | 121/143 → 85/93 | 145/174 → 99/121 |
+| Paste | 24.3/43.1 → 4.8/16.6 | 37.8/56.3 → 8.6/13.6 | 139/165 → 100/116 | 200/213 → 142/182 |
+| Drag | 20.7/86.8 → 3.3/68.4 | 15.5/80.6 → 2.8/95.0 | 94/272 → 78/236 | 93/279 → 76/269 |
+| Key | | | 12.7/26.4 → 1.1/11.5 | 27.6/39.4 → 2.1/30.1 |
+| Scroll | | | 12.4/17.7 → 2.0/18.2 | 20.2/98.2 → 4.6/13.5 |
+| Window to the front | | | 12.1/34.7 → 11.0/17.9 | 20.0/29.2 → 24.3/32.3 |
+| Tab | | | 14.9/20.2 → 10.5/15.3 | 25.0/53.4 → 23.4/34.0 |
+| Words on the screen | | | 17.4/29.5 → 14.8/20.6 | 38.4/53.5 → 27.6/34.2 |
+| GTK app, click by name (10 rounds) | | | 375/385 → 90/104 | 383/408 → 106/129 |
+| GTK app, click by number (10 rounds) | | | 470/479 → 194/200, then 92/96 | 492/515 → 207/215 |
+
+- **Of a click 75 ms is the cursor's flight**, on purpose; it was 100 before, so about 25 ms of each gain is that. Without the panel there is no flight.
+- **10 ms, always the same: reached quiet at the median, not at p95 and not for all when busy** (typing 15.7, drag p95 68 to 95). What stays: reading a GTK window, finding room for words (about 15), opening things, the browser's own answer.
+- **GTK by number:** the last figure is one quiet run after the 100 ms of watching fell away; not measured busy.
+- **Asking what lies at a place costs a click nothing measurable** (alone, before → after asking while the cursor flies): own browser 103.9/124.8 → 107.1/114.3, GTK 104.5/122.0 → 107.6/115.9; with 12 loops 132.4/187.2 → 135.9/238.9 and 127.9/186.5 → 130.8/175.6. The answer takes 1.7 to 2.7 ms, with load 7.0, p95 33.
+
+**Is it the JSON, the script, the screen or the cursor?** Not JSON: 1 to 5 µs; taking a program of 651 letters apart as it comes 14 to 22 µs. Not the script: 100 statements in 2 ms. A program's first piece comes about 52 ms after its block opens and already holds 16 to 33 letters, so another format would not start sooner. What did cost was the end: the closing `"}` comes 86 ms (p95 139) after the last real letters; a call now starts at its bracket. The largest part of a click is the cursor.
+
+| What was wrong | Before → after | Held by |
+|---|---|---|
+| A click by place gave up on hearing what is there | 125 %, 6 loops: 20 of 112 → 0 of 112, later 1 of 112; runs that failed 6 of 8 → 0 of 8, twice | `tests/places.py` |
+| A fade in the browser's own bar ended a guessed wait | 8 of 80 → 0 of 80 | `tests/waits.py`, `tests/theirs.py` |
+| A guessed wait ended while the old page was gone and the new one not there | with 6 loops 3 of 14 wrong → 0 of 24 | `tests/front.py`, `tests/chain.py` |
+| A window acted on before it was drawn was left for the one before it | about 1 run in 5 when busy → none seen in 24 | `tests/front.py` |
+| A tab that closed itself was still taken for the one in use | 34 of 40 failed → 0 of 40 | `tests/live.py` |
+| Firefox at 125 %: "2 screens" were 1.7 | failed 6 of 6 → 0 of 4 | `tests/theirs.py firefox`, `tests/desk_control.py` |
+| The pointer in a game while the user moves elsewhere | 9 misses in 842 → 0 in 1230 | `tests/pointer.py` |
+| GTK buttons pressed in the order 1, 3, 2 when the list moved meanwhile; came with G3 itself, by clicking some at once and others by their own action | 61 of 84 → 0 of 72 (before G3 0 of 36); no neighbour hit in any | `tests/shifts.py` |
+
+**Tried and left out:** following a button that moves with the cursor and clicking it there: kept the order better, but hit the neighbour 3 times in 48.
+
+**Open or unsteady**
+- Under X11 clicks were lost when the user, over another window, moved in that very moment (179 of 600, still 170 after G3): such an app looks where the pointer is only when it gets to the click, and the user's motion had taken it away. A left click there now holds the pointer for 16 ms as a drag does. `tests/x11_click.py`: 9 of 160 → 2 of 240; with their clicks as well 23 of 300 → 0 of 300. Price: while they move, their pointer shows another picture in about 23 % of the frames of those clicks instead of 6 % (X11 apps only). Double and right clicks go as before.
+- Firefox, numbers from one look clicked while the list shifts: sometimes the neighbour (old 2 of 11, new alike).
+- `tests/arrive.py`: 82 % seen within two frames, it wants 90; all 80 clicks seen.
+- `tests/pointer.py` can miss its least number of hits when very busy (5 hits, no miss).
+- GTK click by place and drag have no figures: the bench pressed beside its pad in half the rounds. Corrected, not run again.
+
 ## H. Looking without waiting
 Asked for on the 26th: a fixed clock ("150 ms still", "450 ms nothing changed") is too slow for pages that are ready and no use for screens that never rest.
 | | Part | Done when |
@@ -271,3 +317,8 @@ To be filled in once it stands.
   not yet given the real one its own back. It now waits up to 300 ms while the two differ: 15 of 50 without, 1 of 50 with it side by side, then 1 of 100 (one frame).
   Price: a pointer that the user takes onto something with another picture during a click changes up to 0.3 s late.
 - `tests/goes_on.py` still passed for the wrong reason: the stand-in never answered the listener, so nothing said during a program reached it, and the first request was counted instead. The stand-in answers now; old and new pass.
+- **A date could not be filled in by its field's name** in a browser that splits it into day, month and year (Chrome): all three fitted and none was taken. Broken by the stricter rule for names; the parts of one date now count as one field. `tests/unasked.py`, at both sizes.
+- **Every step took 24 s when the screen could not be captured** (3 tries of 8 s; the desktop's video service stood still or was started anew). In the old code too. It is waited for once, for 3 s, then tried again at the side while the work goes on without pictures. `tests/unseeing.py`: a step 24.2 to 28.0 s before, 0.14 to 0.19 s now.
+- **Tests that were wrong themselves:** `speech.py` played a tone as the reading, which the cleaner rightly takes for noise; `talk_to_me.py` played the user as a sound of the computer, so the listener was told not to trust the words (2 of 3 runs were ignored for it, now 0 of 3); `pointer.py` asked for a number of clicks that a very busy computer has no frames for.
+- **Known and left:** at a load near 27, a drag that the user begins at the moment Dive holds the pointer elsewhere can begin 10 pixels late (1 of 8 runs): GNOME makes one of the way back and the first step. When the listening service fails for a moment, "Saying stop doesn't work right now" is shown, also if it is back at once.
+- **An address could land beside the old one in the browser's field, or the old page be taken for the new one,** when a page changes its own address just as another is opened. In the old build too (Firefox, 125 %, two loops: 9 of 48 at least). The field is read before Enter, and once more filled if it holds something else; the same page under another address isn't the new one. 0 of 48; opening takes as long as before (Firefox 473 → 469 ms, Chrome 413 → 446, medians of 20, quiet). A page that fails to load is waited for until its tab has a name. `tests/theirs.py`, 8 of 8 runs at both sizes.

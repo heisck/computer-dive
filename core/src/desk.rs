@@ -53,6 +53,8 @@ pub struct Desk {
     /// Counts what we do that may change them.
     acts: AtomicU64,
     frames: tokio::sync::Mutex<Eyes>,
+    /// The capture won't begin; it is being tried at the side.
+    unseeing: AtomicBool,
     /// When somebody last needed to see the screen, and word of it.
     used: Mutex<Option<Instant>>,
     pub looked: tokio::sync::Notify,
@@ -207,7 +209,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         d.listen().await?;
         Ok(d)
@@ -775,7 +777,33 @@ impl Desk {
         }
     }
 
-    pub async fn frames(&self) -> Result<Arc<Frames>> {
+    /// The capture, begun if need be. One that won't begin is waited for once and then seen to at the side: every look would wait for it anew.
+    pub async fn frames(self: &Arc<Self>) -> Result<Arc<Frames>> {
+        if self.unseeing.load(Ordering::SeqCst) {
+            bail!("the screen can't be captured just now");
+        }
+        let begun = tokio::time::timeout(Duration::from_secs(3), self.capture()).await.context("screen capture did not start").flatten();
+        if let Err(e) = &begun
+            && !self.unseeing.swap(true, Ordering::SeqCst)
+        {
+            crate::trace(&format!("no screen capture: {e:#}"));
+            let me = Arc::downgrade(self);
+            tokio::spawn(async move {
+                while let Some(d) = me.upgrade() {
+                    if d.capture().await.is_ok() {
+                        crate::trace("the screen is captured again");
+                        d.unseeing.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    drop(d);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+        }
+        begun
+    }
+
+    async fn capture(&self) -> Result<Arc<Frames>> {
         let mut g = self.frames.lock().await;
         self.needed();
         // The capture ends by itself when the screen changes size.

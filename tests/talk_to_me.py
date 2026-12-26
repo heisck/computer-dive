@@ -17,7 +17,7 @@ READ = "The sky was clear this morning, so I walked along the river and thought 
 says = {n: voiced(n, w) for n, w in {"on": "I'm not seeing you right now, so talk to me from now on.", "ask": "How many minutes are there in three hours?", "off": "Okay, please stop talking to me now, just write.",
         "again": "What is the capital of France?", "clone": "I want to clone my voice.", "read": READ, "same": "Okay, talk, let me hear if it sounds the same."}.items()}
 sh("pactl", "load-module", "module-null-sink", "sink_name=room"); sh("pactl", "load-module", "module-remap-source", "master=room.monitor", "source_name=mic"); sh("pactl", "set-default-source", "mic")
-sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true")
+sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true", "sink_input_properties=application.name=computer-dive")
 c = Core("--no-ui", env={"DIVE_HOME": os.environ.get("DIVE_HOME") or str(REPO)}); c.ui.close(); ui = c.connect("ui"); c.ui = ui; shown = []
 threading.Thread(target=lambda: [shown.append((time.time(), json.loads(l))) for l in ui], daemon=True).start()
 log = until(lambda: glob.glob(os.environ["XDG_STATE_HOME"] + "/computer-dive/sessions/*.jsonl"))[0]
@@ -28,8 +28,9 @@ def listen():
     while b := p.stdout.read(160):
         if max(map(abs, struct.unpack(f"<{len(b) // 2}h", b))) > 150: loud.append(time.time())
 threading.Thread(target=listen, daemon=True).start()
-def say(n): sh("paplay", "--device=room", says[n]); return time.time()
-def written(t, s=40): return until(lambda: next(((a, m["text"]) for a, m in shown if a > t and m["t"] == "say" and m.get("text")), None), s) or (0, "")
+# The room is no sound of the computer's: told that some is playing, the listener takes what is said for that. So it goes by the name that isn't counted.
+def say(n): sh("paplay", "--client-name=computer-dive", "--device=room", says[n]); return time.time()
+def written(t, s=40): return until(lambda: next(((a, m["text"]) for a, m in shown if a > t and m["t"] == "say" and m.get("text") and m.get("tone") != "warn"), None), s) or (0, "")
 def spoken(t, s=20): return until(lambda: next((x for x in loud if x > t), None), s)
 def silent(s=2): until(lambda: not loud or time.time() - loud[-1] > s, 60)
 is_on = lambda: (data / "speech.json").exists() and json.load(open(data / "speech.json"))["on"]

@@ -28,6 +28,8 @@ const ARRIVE: Duration = Duration::from_millis(70 + 5);
 const ASKING: Duration = Duration::from_millis(80);
 /// The same where it is just beside a small control: the answer then says where to click, not only what to tell.
 const BESIDE: Duration = Duration::from_millis(400);
+/// GTK does what a button's own action is for 250 ms after it was asked.
+const LIT: Duration = Duration::from_millis(280);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -78,6 +80,8 @@ pub struct App {
     commands: Mutex<HashSet<i32>>,
     /// The real pointer and keyboard can only do one thing at a time.
     hands: tokio::sync::Mutex<()>,
+    /// When a button was last pressed by its own action.
+    lit: Mutex<Option<Instant>>,
     /// The reflex program that plays, also between the model's programs.
     play: Mutex<Option<Play>>,
     /// How the last one went, until the model is told.
@@ -569,6 +573,7 @@ impl App {
             stopped: Notify::new(),
             commands: Default::default(),
             hands: Default::default(),
+            lit: Default::default(),
             play: Default::default(),
             strip: Default::default(),
             scenes: Default::default(),
@@ -2715,8 +2720,11 @@ impl App {
         // Nor does the row of a table do by itself what a click on it does.
         let own = button == "left" && count == 1 && n.role != "text" && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
-        let met = own && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        // Right after such an action the next button goes by its own too: a click would come before what that one does.
+        let lit = self.lit.lock().unwrap().is_some_and(|t| t.elapsed() < LIT);
+        let met = own && !lit && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         if own && !met && a.press(n).await? {
+            *self.lit.lock().unwrap() = Some(Instant::now());
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
