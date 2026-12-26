@@ -24,6 +24,8 @@ pub enum Place {
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
 const ARRIVE: Duration = Duration::from_millis(70 + 5);
+/// How long a click by place waits to hear what is there when it doesn't wait for the cursor either.
+const ASKING: Duration = Duration::from_millis(15);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -1125,7 +1127,8 @@ impl App {
     }
 
     /// Presses places one after the other, as fast as an app can take them.
-    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
+    /// `tell`: says what the one place is on, looked up while the cursor flies.
+    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32, tell: bool) -> Result<String> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         let _h = self.hands.lock().await;
         if let Some(&(x, y)) = places.first() {
@@ -1134,9 +1137,11 @@ impl App {
         // To tell afterwards whether they did anything.
         let _ = d.frames().await;
         self.clear_way(places).await;
-        let page = self.arm(places.len() as u32 * count).await;
+        let asked = async { if tell { self.at_place(places[0]).await } else { (String::new(), places[0]) } };
+        let (page, (note, first)) = tokio::join!(self.arm(places.len() as u32 * count), asked);
         self.arrive().await;
         for (i, &(x, y)) in places.iter().enumerate() {
+            let (x, y) = if i == 0 { first } else { (x, y) };
             if i == 0 || i + 1 == places.len() {
                 let now = self.glance();
                 let mut p = self.pressed.lock().unwrap();
@@ -1153,7 +1158,7 @@ impl App {
             }
         }
         Self::felt(page).await;
-        Ok(())
+        Ok(note)
     }
 
     /// Drags like `press_all` clicks. On its own, so a halt can't leave the button held down; it is over in a moment.
@@ -1683,7 +1688,7 @@ impl App {
                 let all: Vec<String> = a["many"].as_array().into_iter().flatten().map(|t| on(&json!({"on": t}))).collect();
                 let places: Vec<_> = all.iter().map_while(|t| self.point(t)).collect();
                 if places.len() == all.len() && self.desk.is_some() && !self.careful {
-                    self.press_all(&places, button, count).await?;
+                    self.press_all(&places, button, count, false).await?;
                     return Ok(format!("clicked {} places", all.len()));
                 }
                 let mut did = vec![];
@@ -1824,7 +1829,11 @@ impl App {
                 self.set_place(Place::Web);
                 let t = b.active()?.target;
                 let end = Instant::now() + Duration::from_millis(wait);
-                let v = b.script(&t, text, end).await?;
+                let v = match b.script(&t, text, end).await {
+                    // It closed before the script could begin.
+                    Err(e) if e.to_string() == crate::cdp::GONE => b.script(&b.active()?.target, text, end).await?,
+                    v => v?,
+                };
                 let out = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
                 *self.returned.lock().unwrap() = v.clone();
                 Ok(if v.is_null() { "script ran".into() } else { format!("script returned: {}", crate::prompt::outside(&out.chars().take(4000).collect::<String>())) })
@@ -2261,8 +2270,17 @@ impl App {
     }
 
     /// What is at a place that is about to be clicked, to be told with the click, and where to click: a small control that the place only just
-    /// misses is what was meant. Costs a question or two, and nothing is said where nothing is known, as of a canvas.
-    async fn at_place(&self, x: f64, y: f64) -> (String, (f64, f64)) {
+    /// misses is what was meant. The click isn't held up for it: nothing is said by an app that is slow to answer, nor where nothing is known, as of a canvas.
+    async fn at_place(&self, at: (f64, f64)) -> (String, (f64, f64)) {
+        let lands = self.pointer.lock().unwrap().lands;
+        let until = lands.unwrap_or_else(Instant::now).max(Instant::now() + ASKING);
+        tokio::time::timeout_at(until.into(), self.on_what(at)).await.unwrap_or_else(|_| {
+            crate::mark("untold");
+            (String::new(), at)
+        })
+    }
+
+    async fn on_what(&self, (x, y): (f64, f64)) -> (String, (f64, f64)) {
         let unknown = (String::new(), (x, y));
         let window = self.went.load(Ordering::SeqCst);
         let ours = match self.browser_ready() {
@@ -2297,14 +2315,15 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
-            let (note, at) = self.at_place(x, y).await;
-            if self.desk.is_some() {
-                self.press_all(&[at], button, count).await?;
+            let note = if self.desk.is_some() {
+                self.press_all(&[(x, y)], button, count, true).await?
             } else {
-                self.cursor(at.0, at.1, "click");
+                self.cursor(x, y, "click");
+                let (note, at) = self.at_place((x, y)).await;
                 self.arrive().await;
                 self.browser().await?.click(at.0, at.1, button, count).await?;
-            }
+                note
+            };
             return Ok(format!("clicked {x:.0},{y:.0}{note}"));
         }
         if on.is_empty() {
@@ -2945,7 +2964,7 @@ impl App {
     async fn felt(page: Option<Arc<Browser>>) {
         if let Some(b) = page {
             // The press may have opened another page, and then there is nothing to wait for.
-            let _ = tokio::time::timeout(Duration::from_millis(300), b.eval("__dive.felt()")).await;
+            let _ = tokio::time::timeout(Duration::from_millis(400), b.eval("__dive.felt()")).await;
         }
     }
 
@@ -3426,17 +3445,18 @@ impl App {
     /// What never moves says nothing of how far a job is, and what never stops isn't over.
     async fn worked(&self) {
         let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
-        let (mut at, mut run) = (v.now().since, None::<(Instant, Instant)>);
+        let (mut at, mut run) = (v.now().any, None::<(Instant, Instant)>);
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             if !v.lives() {
                 // It only follows for a while.
                 let Some(again) = self.watching(None).await else { return std::future::pending().await };
-                at = again.now().since;
+                at = again.now().any;
                 v = again;
             }
-            let moved = v.now().since;
+            // A sign that turns while the job is on moves by itself: here that counts.
+            let moved = v.now().any;
             if moved != at {
                 at = moved;
                 run = Some(run.filter(|r| moved - r.1 < Duration::from_secs(1)).map_or((moved, moved), |r| (r.0, moved)));

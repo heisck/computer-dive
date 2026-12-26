@@ -1,5 +1,5 @@
 //! The agent's own browser: tabs, page descriptions and page-level actions.
-use crate::cdp::{Cdp, Launch};
+use crate::cdp::{Cdp, GONE, Launch};
 use crate::matching;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -153,7 +153,7 @@ impl Browser {
     /// A page that navigates away mid-call is retried in the new document until `deadline`.
     pub async fn eval_in(&self, target: &str, expr: &str, deadline: Instant) -> Result<Value> {
         loop {
-            let tab = self.tab(target).ok_or_else(|| anyhow!("that tab was closed"))?;
+            let tab = self.tab(target).ok_or_else(|| anyhow!(GONE))?;
             let r = self.try_eval(&tab, expr).await;
             match r {
                 Ok(v) => return Ok(v),
@@ -178,7 +178,7 @@ impl Browser {
         let code = format!("(async (setTimeout, setInterval, requestAnimationFrame, fetch) => {{ {code}\n }})(...__dive.waits())");
         let r = loop {
             self.eval_in(target, "1", deadline).await?;
-            let tab = self.tab(target).ok_or_else(|| anyhow!("that tab was closed"))?;
+            let tab = self.tab(target).ok_or_else(|| anyhow!(GONE))?;
             match self.try_eval(&tab, &code).await {
                 // The page was replaced before it could begin, so it hasn't run at all.
                 Err(e) if ["Cannot find context", "uniqueContextId"].iter().any(|k| e.to_string().starts_with(k)) && Instant::now() < deadline => self.edit(target, |t| t.context = None),
@@ -213,7 +213,12 @@ impl Browser {
 
     pub async fn eval(&self, expr: &str) -> Result<Value> {
         let t = self.active()?;
-        self.eval_in(&t.target, expr, Instant::now() + Duration::from_secs(5)).await
+        let r = self.eval_in(&t.target, expr, Instant::now() + Duration::from_secs(5)).await;
+        // A page that closed itself just now, as by a click on its button: the one behind it is meant.
+        match self.active() {
+            Ok(now) if now.target != t.target && r.as_ref().is_err_and(|e| e.to_string() == GONE) => self.eval_in(&now.target, expr, Instant::now() + Duration::from_secs(5)).await,
+            _ => r,
+        }
     }
 
     /// Our own world in a frame, with the helpers in it.

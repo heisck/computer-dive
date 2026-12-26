@@ -132,6 +132,7 @@
     toString() { return this.all.map((p) => p.map((x) => encodeURIComponent(x).replace(/%20/g, "+")).join("=")).join("&"); }
   }
   class URL {
+    protocol = ""; host = ""; hostname = ""; port = ""; pathname = ""; hash = "";
     constructor(url, base) {
       let s = String(url).trim();
       if (!/^[a-z][\w+.-]*:/i.test(s)) {

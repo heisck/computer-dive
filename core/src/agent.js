@@ -205,7 +205,7 @@
   const deep = (x, y) => {
     let t = document.elementFromPoint(x, y);
     for (let i = 0; t && i < 20; i++) {
-      let u = null;
+      let u = /** @type {any} */ (null);
       if (t.shadowRoot) u = t.shadowRoot.elementFromPoint(x, y);
       else if (t.localName === "iframe") { try { const r = t.getBoundingClientRect(); u = /** @type {any} */ (t).contentDocument?.elementFromPoint(x - r.x, y - r.y); if (u) { x -= r.x; y -= r.y; } } catch { /* from another site */ } }
       if (!u || u === t) break;
@@ -241,7 +241,7 @@
     const beneath = document.elementsFromPoint(px, py).map(control).find((e) => e && !e.contains(t) && !t.contains(e));
     if (beneath) return is("covered", { name: name(beneath), by: cover([px, py, 0, 0]) });
     if (t.localName === "img" || t.closest?.("svg")) return null;
-    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return is("words", { name: clean(t.textContent, 60) });
+    if (t !== document.body && t !== document.documentElement && [...t.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())) return is("words", { name: clean(t.textContent, 60) });
     for (const d of [3, 6]) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const near = control(deep(px + a * d, py + b * d)), r = near?.getBoundingClientRect();
       if (r && r.width * r.height < 2500) return told(near, { x: r.x + r.width / 2 + dx, y: r.y + r.height / 2 + dy });
@@ -483,15 +483,18 @@
     el.scrollBy({ top: by * el.clientHeight * 0.85 }); return true;
   };
   // A press by the real pointer gets here a moment after it was made; what follows it must not overtake it.
-  let felt = Promise.resolve();
+  let pressed = Promise.resolve(), forget = () => {};
   const arm = (times) => {
-    felt = new Promise((done) => {
-      const up = () => { if (--times <= 0) { for (const t of ENDS) removeEventListener(t, up, true); setTimeout(done); } };
+    forget();
+    pressed = new Promise((done) => {
+      const up = () => { if (--times <= 0) { forget(); setTimeout(done); } };
       const ENDS = ["pointerup", "pointercancel", "dragend"];
       for (const t of ENDS) addEventListener(t, up, true);
-      setTimeout(() => { times = 0; up(); }, 250);
+      forget = () => { for (const t of ENDS) removeEventListener(t, up, true); };
     });
   };
+  /** Asked once the press has been made: that may be a while after `arm`, as when the cursor was waited for. */
+  const felt = () => Promise.race([pressed, new Promise((r) => setTimeout(r, 250))]).then(() => forget());
   const heat = () => {
     // YouTube's "most replayed" curve: x runs 0..1000 over the video, smaller y = more replays. The first seconds are always high.
     const d = [...document.querySelectorAll("[class*=heat-map] path,[class*=heatmap] path")].map((p) => p.getAttribute("d") || "").sort((a, b) => b.length - a.length)[0]; if (!d) return null;
@@ -530,5 +533,5 @@
   const readSoon = (q, ms) => until(() => read(q), ms);
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt: () => felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
+  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();
