@@ -218,7 +218,7 @@ Each rule was played over the recorded steps on the public sites; a wrong look c
 So even a perfect clock would save 0.15 to 0.3 s a step there; the rest is the model and the page. What was kept:
 - **Own browser: what the page asked for because of the act is waited for,** up to 1.2 s, instead of 45 ms of quiet. What it asks for over and over is not. That is the 32 -> 48 above. Pages that were ready are as quick as before (98 -> 94 ms). A look that was too early before now comes later: that is what the median "sent" of 236 -> 504 ms is.
 - **The window's text is read ahead after 100 ms of rest instead of 150.** At once 545 -> 410 ms, in pieces 782 -> 647, slow answer 686 -> 514; 0 wrong in 50. After 60 ms: 2 wrong in 60 against 1, thrown out.
-- **What never rests is taken after 200 ms at most.** Film, click and picture 913 -> 374 ms, game 689 -> 452 (busy laptop, 6 runs). Again at the end, against a version that had part of it: film 321 -> 291, turning sign 402 -> 328 (p95 719 -> 1416), waits 33 -> 19 and 22 -> 10; 0 wrong.
+- **What never rests is taken after 200 ms at most.** Film, click and picture 913 -> 374 ms, game 689 -> 452 (busy laptop, 6 runs). Again at the end, against a version that had part of it: film 321 -> 291, game 489 -> 302, turning sign 402 -> 328 (p95 719 -> 1416), after a wait 22 -> 10, 83 -> 21, 33 -> 19; 0 wrong. **Longer:** from the user's words to "sent" on such screens, 72 -> 82, 73 -> 105, 13 -> 20.
 
 ### Result, H3
 - **How a play went comes with its report:** up to six small pictures of the seconds before the last movement, and what the program did last.
@@ -243,6 +243,7 @@ From reading those plays:
 - `io.log('ball', x, y)` told only "ball". Now all of it.
 
 **Held by:** `tests/plays.py` (old: at least 5 checks wrong), `tests/waits.py` (old: 4 more wrong), `bench/kinds.py`, `bench/games.py`, unit tests in `looks.rs`.
+**Unsteady on a busy laptop, in the old build too:** `tests/waits.py` (a wait now and then ends just before what it was for), `tests/reflex.py`, `tests/arrive.py` (72 to 84 % within two frames, wanted 90; old 80), `tests/theirs.py firefox`. One run of `waits.py` in six on the last build saw no movement at all; not found out why.
 
 ## Not changed, on purpose
 - The listener keeps judging every half-heard phrase with the present model: a smaller one could miss what the user says.
