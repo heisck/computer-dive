@@ -28,8 +28,10 @@ const ARRIVE: Duration = Duration::from_millis(70 + 5);
 const ASKING: Duration = Duration::from_millis(80);
 /// The same where it is just beside a small control: the answer then says where to click, not only what to tell.
 const BESIDE: Duration = Duration::from_millis(400);
-/// GTK does what a button's own action is for 250 ms after it was asked.
+/// GTK does what a button's own action is for 250 ms after it was asked; asked again before that, it does it only once. What comes of a press, a list that
+/// moves up, may come a good while later.
 const LIT: Duration = Duration::from_millis(280);
+const SHIFTS: Duration = Duration::from_millis(700);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -80,8 +82,8 @@ pub struct App {
     commands: Mutex<HashSet<i32>>,
     /// The real pointer and keyboard can only do one thing at a time.
     hands: tokio::sync::Mutex<()>,
-    /// When a button was last pressed by its own action.
-    lit: Mutex<Option<Instant>>,
+    /// The button of an app that was last pressed, when, and whether by its own action.
+    lit: Mutex<Option<(Instant, a11y::Ref, bool)>>,
     /// The reflex program that plays, also between the model's programs.
     play: Mutex<Option<Play>>,
     /// How the last one went, until the model is told.
@@ -1482,7 +1484,7 @@ impl App {
             }
             let r = self.act_inner(a).await;
             if at.is_some() && r.is_ok() {
-                self.arrived().await;
+                self.arrived(at).await;
             }
             // What only waits or reads brings nothing to the front, so if another window is there now, that wasn't the work.
             if !matches!(s(a, "do"), "say" | "wait" | "read" | "screenshot") && !(stays(a) && self.gone_elsewhere().await) {
@@ -1547,13 +1549,21 @@ impl App {
 
     /// A window that was clicked on comes to the front a moment later on a busy desktop; until then it would seem that the user went there, or what is
     /// typed would go to the one before. False if it doesn't come.
-    async fn arrived(&self) -> bool {
+    async fn arrived(&self, at: Option<(f64, f64)>) -> bool {
         let went = self.went.load(Ordering::SeqCst);
         if went == 0 || self.bench.lock().unwrap().as_ref().is_none_or(|b| b.id == went) {
             return true;
         }
         let end = Instant::now() + Duration::from_millis(400);
         while !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
+            // Right after a window was brought up the one it covers may still have been told of as the upper one: then it was clicked, not that.
+            if let Some(at) = at
+                && let Some(w) = front(&self.windows().await).and_then(|w| w["id"].as_u64())
+                && w == self.window_at(at).await
+            {
+                self.went.store(w, Ordering::SeqCst);
+                return true;
+            }
             if Instant::now() > end {
                 return false;
             }
@@ -2679,13 +2689,22 @@ impl App {
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
         self.arrive().await;
+        // What was done before may have moved it while the cursor was on its way.
+        let moved = if a.shifted(n).await { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let n = moved.as_ref().unwrap_or(n);
         let own = button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
-        // Right after such an action the next button goes by its own too: a click would come before what that one does.
-        let lit = self.lit.lock().unwrap().is_some_and(|t| t.elapsed() < LIT);
-        let met = own && !lit && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        // Nor can it where the button before may yet move the others, and a click would come before what that one does by its own.
+        let last = self.lit.lock().unwrap().clone();
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && l.1 != n.at);
+        if let Some(l) = last.filter(|l| l.1 == n.at && l.2) {
+            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
+        }
+        let met = own && !next && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        if own {
+            *self.lit.lock().unwrap() = Some((Instant::now(), n.at.clone(), !met));
+        }
         if own && !met && a.press(n).await? {
-            *self.lit.lock().unwrap() = Some(Instant::now());
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2715,7 +2734,7 @@ impl App {
                 d.apart(x, y).await;
             }
             self.click(on, "left", 1, wait, None).await?;
-            if !self.arrived().await {
+            if !self.arrived(place).await {
                 bail!("the window at {on} was clicked but did not come to the front, so nothing was typed");
             }
             ""
@@ -3108,6 +3127,20 @@ impl App {
         Ok(format!("drew a line through {} places", all.len()))
     }
 
+    /// Where one end of a drag is on the screen, and what to call it: a place, or a thing by its name.
+    async fn drag_end(&self, on: &str, desk: bool, wait: u64) -> Result<((f64, f64), String)> {
+        if let Some(p) = self.point(on) {
+            return Ok((p, on.into()));
+        }
+        if !desk {
+            let v = self.web_target(on, wait).await?;
+            return Ok((Self::screen(&v), format!("\"{}\"", s(&v, "name"))));
+        }
+        let n = self.desk_node(on, wait).await?;
+        let b = n.area.ok_or_else(|| anyhow!("it isn't known where \"{}\" is", n.name))?;
+        Ok(((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0), format!("\"{}\"", n.name)))
+    }
+
     async fn drag(&self, from: &str, to: &str, wait: u64) -> Result<String> {
         if self.point(from).is_some() {
             self.confirm(format!("Drag from {from} to {to}"), "it can't be told what is there").await?;
@@ -3124,12 +3157,12 @@ impl App {
             }
             return Ok("dragged".into());
         }
-        if self.here().await == Place::Desk {
-            let (a, b) = (self.desk_node(from, wait).await?, self.desk_node(to, wait).await?);
-            let mid = |n: &a11y::Node| n.area.map(|b| (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)).ok_or_else(|| anyhow!("it isn't known where \"{}\" is", n.name));
-            let (p, q, d) = (mid(&a)?, mid(&b)?, self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?);
+        let desk = self.here().await == Place::Desk;
+        if desk || self.point(from).or(self.point(to)).is_some() {
+            let d = self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?;
+            let ((p, a), (q, b)) = (self.drag_end(from, desk, wait).await?, self.drag_end(to, desk, wait).await?);
             self.drag_by(&d, p, q).await?;
-            return Ok(format!("dragged \"{}\" to \"{}\"", a.name, b.name));
+            return Ok(format!("dragged {a} to {b}"));
         }
         let (a, b) = (self.web_target(from, wait).await?, self.web_target(to, wait).await?);
         let p = |v: &Value| (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0));

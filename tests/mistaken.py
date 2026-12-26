@@ -27,6 +27,8 @@ def out():
 end = time.time() + 30
 while not any(w["focused"] and w["title"] == "Rows" for w in windows()) and time.time() < end: time.sleep(.1)
 time.sleep(3.2)   # past the time in which a window is new
+r = go("for (const n of ['cart', 'list', 'list', 'cart', 'cart', 'list']) click('Add to ' + n); wait(900)"); got = out()
+check("buttons pressed at once count each time and in their order", got == ["Add to " + n for n in ("cart", "list", "list", "cart", "cart", "list")], got, r[:300])
 r = go("const row = see('Delete')[1].id; click(row); wait(400); click(row)"); got = out()
 check("the number of a button that went with its row presses no other row's", got == ["Delete two"] and "no longer there" in r, got, r[:300])
 r = go("type('Add', 'milk')"); got = out(); check("where a name fits two buttons, the only field gets nothing", not got and "could be any of" in r, got, r[:300])

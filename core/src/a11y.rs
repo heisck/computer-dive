@@ -1403,6 +1403,11 @@ impl Desktop {
         Some(n)
     }
 
+    /// Whether it isn't where it was found any more.
+    pub async fn shifted(&self, n: &Node) -> bool {
+        n.area.is_some() && self.extents(n.at.clone()).await.is_some_and(|b| b != n.raw)
+    }
+
     /// Whether the control that went by this number is no more.
     pub async fn gone(&self, on: &str) -> bool {
         let Some(at) = self.numbered_ref(on) else { return false };
