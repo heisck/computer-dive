@@ -19,7 +19,10 @@ for game in [a for a in args if a in GAMES] or list(GAMES):
             while not over.is_set():
                 if m := re.search(BEST[game], c.look()["r"].split("\n")[0]): best.append(int(m[1]))
                 time.sleep(.3)
-        th = threading.Thread(target=follow); th.start(); t = time.time(); stop = threading.Timer(LIMIT, lambda: c.ask({"t": "stop"}, limit=5)); stop.start(); out = c.say(GAMES[game], limit=LIMIT + 60); took = time.time() - t; stop.cancel(); over.set(); th.join()
+        th = threading.Thread(target=follow); th.start(); t = time.time(); stop = threading.Timer(LIMIT, lambda: c.ask({"t": "stop"}, limit=5)); stop.start(); out = c.say(GAMES[game], limit=LIMIT + 60)
+        # `-` leaves the play to its program, which goes on, and the model hears when it ends: until the time is up.
+        while (([v for v in out if v.get("t") == "turn"] or [{}])[-1].get("reply") or "-").strip() == "-" and time.time() - t < LIMIT: time.sleep(1)
+        took = time.time() - t; stop.cancel(); over.set(); th.join()
         turn = [v for v in out if v.get("t") == "turn"]; log = "\n".join(p.read_text() for p in set(logs.glob("*.jsonl")) - had); c.close()
         code = re.findall(r'"name":"mcp__pc__go"', log); given = len(re.findall(r'\(picture\)|"type":"image"', log)); asked = len(re.findall(r"picture\(", log)); plays = len(re.findall(r"reflex\(", log))
         print(f"{game:7}{which}: best {max(best):4} | {took:4.0f} s | turns {sum(v.get('steps', 0) for v in turn)} | programs {len(code)} | pictures sent {given}, asked for {asked} | reflexes {plays} | ended: {(turn or [{}])[-1].get('reply', '')[:120]!r}", flush=True)
