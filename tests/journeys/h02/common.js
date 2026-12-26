@@ -1,3 +1,4 @@
+/* global keep */
 // The cabins: id, name, price a night, sleeps, shore, heating, dogs allowed, hue.
 const CABINS = [["alder","Alder Hut",62,2,"North shore","Wood stove",false,140],["bracken","Bracken Loft",71,2,"East shore","Wood stove",false,30],["curlew","Curlew Cottage",78,4,"North shore","Wood stove",true,200],
   ["dipper","Dipper Den",55,2,"South shore","Panel heaters",true,260],["eider","Eider Lodge",68,3,"East shore","Electric stove",true,90],["fern","Fern Shieling",84,4,"West shore","Wood stove",true,110],

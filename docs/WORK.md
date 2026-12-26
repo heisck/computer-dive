@@ -315,9 +315,11 @@ Old is work/after as it was (a5cc1bf), new the same with this section's changes,
 | Rounds with a thought, a job; thinking tokens | 3.56; 198 | 3.03; 183 |
 
 Pair by pair the time is 8 % less (95 %: 15 to 0), rounds 10 % (17 to 2). In all 802 → 727 s (−9 %); without the pair that differs most 738 → 692 s (−6 %). Of the 13 medians 8 are lower, 4 higher and 1 about the same (median of the changes −6 %).
-Six of the jobs worked on, 3 rounds: 467 → 376 s (−20 %), but without the job with dates in Firefox (median 40 → 12 s) 336 → 335 s; wrong clicks 13 → 7, right 17 → 18 of 18. **So the gain lies where a date, a drop-down or a dialog is in the way; elsewhere a job takes as long as before.**
+Six of the jobs worked on, 3 rounds: 467 → 376 s (−20 %), but without the job with dates in Firefox (median 40 → 12 s) 336 → 335 s; wrong clicks 10 → 0, right 17 → 18 of 18. **So the gain lies where a date, a drop-down or a dialog is in the way; elsewhere a job takes as long as before.**
 
-After the review's corrections, against work/after at 1f7c33a, one round of all 29 jobs (30 requests): 624 → 554 s (−11 %; without the job that differs most 577 → 533 s, −8 %), wrong clicks 19 → 5, right 29 → 30 of 30. Pair by pair −9 %, but with one round that is −20 to +3 %: the gain is of the same size as before, not proved anew by this run alone. The median job changes by 3 %, 15 are quicker and 11 slower.
+After the review's corrections, against work/after at 1f7c33a, one round of all 29 jobs (30 requests): 624 → 554 s (−11 %; without the job that differs most 577 → 533 s, −8 %), wrong clicks 16 → 2, right 29 → 30 of 30. Pair by pair −9 %, but with one round that is −20 to +3 %: the gain is of the same size as before, not proved anew by this run alone. The median job changes by 3 %, 15 are quicker and 11 slower.
+
+The wrong clicks of these two were first counted as 13 → 7 and 19 → 5: the phone shop's job took a click on a dish for wrong when its name was told with the price. Counted anew from the same runs; the job is corrected.
 
 ### Where a round's time goes
 Of 224 rounds (median ms): until the model's first sign 1848, thinking 513, writing 134, running and looking 1021. From "sent" to the first statement 2385 at the median over 557 rounds, 2020 with neither picture nor thought; a picture adds about 300, a thought about 300, the size (from 7 500–19 000 tokens to 47 000–70 000) 480. Nothing we send makes a round much shorter, so **the only big lever is not needing it**. Below is what made the model look, or try again, in the logs.
@@ -414,7 +416,6 @@ Four readings of the whole change, each of one part, before it is let out. Every
 | The page closing while many are clicked or something is pasted: the same was done in the next tab. | before |
 | `click` of all things of one name could go on for ever where each press makes another. | before |
 | `open('booking.com')` was content with a page of that name in the browser. | before |
-
 | Two buttons of a list pressed one after the other while it moves up: the second press hit the neighbour, in Firefox and, on a very busy computer, in GTK. The next one of a list is now pressed by its own action, which can't miss (`follows` in `app.rs`): 28 of 28 lists right in Firefox and Chrome. In GTK that comes 250 ms later, so any other button still gets the mouse. | before, and this work |
 | Dragging a thing by its name to a place wasn't possible: "not found", and the AI needed two or three more programs. | before |
 | A drag to a place that is no number ("NaN,NaN") left the pointer such that no later click arrived. Refused now, in all four places it could come from. | before |

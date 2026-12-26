@@ -1,3 +1,4 @@
+/* global keep */
 // Lessons: id, module, title, length, chapters [time, name, what is said].
 const LESSONS = [
   ["l11",1,"Inside the hive","9 min",[["0:00","Welcome","A colony is one queen, some thousands of workers and, in summer, a few hundred drones."],["2:40","The frames","Brood sits in the middle, pollen around it, honey above."]]],
