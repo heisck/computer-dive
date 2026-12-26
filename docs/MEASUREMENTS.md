@@ -818,6 +818,22 @@ zero: cleaning 7 s at once took 1.9 s on one idle-pinned fast core instead of 6.
 processor time, 11 s with four. A voice learnt before is cleaned and learnt again at the next start of the speaking process, once, which makes that start some seconds
 longer.
 
+**Recorded in real rooms** (2026-12-26). DAPS (Mysore, CC BY-NC 4.0; only measured on, nothing of it is kept): studio speech played and recorded with an iPad in an office
+and in a conference room and with an iPhone in a living room. 8 speakers, 6 to 9 s each, 19 recordings, each learnt as it was and cleaned (the panel's way:
+`Run`, then `usable`). Likeness here is the cosine of WeSpeaker ResNet34 embeddings with the studio recording of the same words, so it compares only within this table.
+Cells are as it was / cleaned.
+
+| | | recording: BAK | pause, dB | likeness | copy: BAK | floor, dB | likeness | with another recording |
+|---|--:|---|---|---|---|---|---|---|
+| iPad, office | 8 | 2.94 / 4.02 | -31 / -69 | 0.92 / 0.88 | 3.69 / 3.98 | -25 / -33 | 0.59 / 0.62 | 0.60 / 0.59 |
+| iPad, conference room | 8 | 3.05 / 4.14 | -31 / -69 | 0.93 / 0.91 | 4.00 / 4.11 | -31 / -36 | 0.62 / 0.64 | 0.61 / 0.61 |
+| iPhone, living room | 3 | 3.09 / 4.16 | -27 / -69 | 0.90 / 0.86 | 3.80 / 4.08 | -28 / -37 | 0.54 / 0.55 | 0.53 / 0.57 |
+| all | 19 | 3.01 / 4.09 | -30 / -69 | 0.92 / 0.89 | 3.84 / 4.05 | -28 / -35 | 0.59 / 0.62 | 0.59 / 0.60 |
+
+None was refused (12 to 30 dB stayed above what was taken out; refused is under 2). Words wrong in the copies: 3 and 3 of 285. A copy made from the studio
+recording itself (8 speakers): BAK 4.15, floor -49 dB, likeness 0.71, with another recording 0.69, 1 word of 120. So on real recordings too the copy's background gets
+better and the likeness does not suffer; what the room does to the voice itself (its echo) stays, and such a copy is less like than one from a studio.
+
 ## Not measured yet
 
 Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
