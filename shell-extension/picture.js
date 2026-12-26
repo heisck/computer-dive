@@ -143,12 +143,19 @@ export class Picture {
         this.actor.set({translation_x: x, translation_y: y});
     }
 
-    /** Shows the real one again once the user has moved it and its picture has come to rest. */
+    /** Whether the real one has its own picture back. A busy app takes a while to give it that. */
+    _looksSame() {
+        const real = this._tracker.get_sprite(), was = this._was?.texture, hot = this._tracker.get_hot();
+        return real === was || !!real && !!was && real.get_width() === was.get_width() && real.get_height() === was.get_height() &&
+            hot.every((v, i) => v === this._was?.hot[i]);
+    }
+
+    /** Shows the real one again once the user has moved it and its picture has come to rest: later if that is another than before. */
     _later() {
         if (this._timer || !this._standing)
             return;
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
-            if (this._standing && (this._away || !this._moved || now() - this._changedAt < SETTLE_MS))
+            if (this._standing && (this._away || !this._moved || now() - this._changedAt < (this._looksSame() ? SETTLE_MS : WATCH_MS)))
                 return this._moved ? GLib.SOURCE_CONTINUE : (this._timer = 0, GLib.SOURCE_REMOVE);
             this._timer = 0;
             this._hide();

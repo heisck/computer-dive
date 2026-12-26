@@ -1479,8 +1479,8 @@ impl Desktop {
                 let r = role(what, states >> EDITABLE & 1 == 1);
                 let name = if name.is_empty() { self.text_of(at, "Description").await } else { name };
                 let to = if r == "link" { self.call::<_, String>(at, "org.a11y.atspi.Hyperlink", "GetURI", &(0i32,)).await.unwrap_or_default() } else { String::new() };
-                let value = if r == "textbox" && what != 40 { self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, 200i32)).await.unwrap_or_default() } else { String::new() };
-                (r, clip(&name, 200), states, value, to)
+                let value = if r == "textbox" && what != 40 { self.held(at).await } else { String::new() };
+                (r, clip(&name, 200), states, clip(&value, 200), to)
             })
             .await;
         let mut ids = self.ids.lock().unwrap();
@@ -1624,9 +1624,9 @@ impl Desktop {
         self.page.lock().unwrap().bar.clone()
     }
 
-    /// What a field holds now.
+    /// What a field holds now. Asked for all of it: Firefox gives nothing at all when asked for more than there is.
     pub async fn held(&self, at: &Ref) -> String {
-        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, 2000i32)).await.unwrap_or_default()
+        self.call::<_, String>(at, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await.unwrap_or_default()
     }
 
     /// The address of the page last looked at.

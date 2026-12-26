@@ -2,7 +2,7 @@
 # Run with: scripts/headless.sh python3 tests/tolerant.py
 import os, pathlib, subprocess, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from lib import Core
+from chain import windows, Core
 
 # A program whose command is not its name, installed before the core looks what there is.
 run = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
@@ -79,7 +79,11 @@ def pressed(name, code, want):
     ok = got == want
     fails += not ok
     print("ok  " if ok else "FAIL", name, "" if ok else f"{got} {r[:200]!r}")
-time.sleep(4)
+# On a busy machine the window takes a while: until it is in front, a name is looked for in whatever else is.
+end = time.time() + 30
+while not any(w["focused"] and w["title"] == "Keys and Things" for w in windows()) and time.time() < end:
+    time.sleep(.2)
+time.sleep(1)
 pressed("a name with words to spare", 'click("Generate a new key")', ["Generate key"])
 pressed("what is waited for is what is clicked", 'wait("Generate the key"); click("Generate the key")', ["Generate key"])
 check("Delete is not Delete all", 'click("Delete", {ms: 500})', 'no "Delete"')
@@ -92,6 +96,16 @@ pressed("a number without its letter", 'click(see().find(x => x.name === "Refres
 check("another window by another name", 'window("raise", "keys"); window("raise", "Keys and Things"); log("came")', "came")
 pressed("far below what shows", 'click("Far Away")', ["Far Away"])
 pressed("after a dialog of another program has closed, its opener is gone on in", 'click("Choose"); wait("Take it"); click("Take it"); wait(700); click("Refresh")', ["Pick", "Refresh"])
+# A window is told of before it has grown to its size, and the pointer would meet what lies under it: its buttons are pressed by their own action.
+c.ask({"t": "go", "code": 'window("raise", "Keys and Things"); wait(400)'}, limit=60)
+check("a button of a window that has just come is not clicked by place", 'click("Choose"); wait("Take it"); click("Take it")', 'pressed button "Take it"')
+end = time.time() + 10
+while any(w["title"] == "Pick one" for w in windows()) and time.time() < end:
+    time.sleep(.2)
+left = [w["title"] for w in windows() if w["title"] == "Pick one"]
+fails += bool(left)
+print("FAIL" if left else "ok  ", "and it has done what it is for: the window is gone")
+out()
 check("a program is opened by its command", 'log(open("quillcmd"))', "")
 check("and it is in front", 'log(see().length >= 0 && room() !== null); wait("Fancy Writer"); log("there")', "there")
 app.kill()

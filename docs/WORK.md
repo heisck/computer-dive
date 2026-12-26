@@ -34,14 +34,16 @@ Rules for all of it
 | B4 | A job for a certain time lived in a running program and was lost. | Kept on disk, not in its memory. It runs once at its time. If that has passed while it was off, it says so when it is back and asks whether to do it now. It can be listed and taken back. |
 
 ### Result (B)
-- **B1** (`tests/clipboard.py`, 36 of 36). Cause: the old content went back 60 ms after *any* transfer. Now it goes back from the side: once the text is seen in the field, else 20 s after the key (a field that can be read) or 10 s (one that can't, which the answer says); not at all if something else was copied meanwhile. 0 to 2000 ms busy, with a history, three in a row: right text each time (before: the old one, 40 of 40 at 300 ms). With a clipboard-reading GNOME extension, at load 30 to 50: 35 of 36, the three in a row once came short within 8 s (not seen again in two runs that allowed 20 s; cause not found). Open limit: an app that can't be read and is busy for over 10 s still gets the old text; if Dive ends inside those seconds the old content is lost.
-- **B2** (`tests/cancel.py`). The next program starts 4 to 7 ms after `cancel()` (game, one that never yields, wait, wait for text, page script, command, loop), a long drag lets go after 9 ms (before: a 20 s game program ran on). "screen capture failed": the main checkout's `core/target/release/dive` is older than its `eyes/dive_eyes.py`, which ends silently without an input pipe; rebuild it before comparing. The error now says how the helper ended. A long drag through the extension needs the new extension (next login).
-- **B3** (`tests/own_panels.py`, also at 125 %). Widgets and the recording panel send their controls with their bounds; they are listed as `p1 button "…"` and `click` presses them by number or name; clicks by place pass through as before. A name an app has too means our own while the panel is up.
-- **B4** (`tests/timed.py` with the stand-in model, `timed.rs` unit tests with the clock given). `later()`/`unplan()`, kept in `timed.json` in the data folder.
-- **Not checked**: no run with the real model (the shared allowance was low); a job falling due while another is running; a real suspend or locked screen. Dive has to be on and the computer awake at the time (it does not wake it). `tests/reflex.py` "clicking as fast as it goes" failed at load 15 to 25 (161 and 248 of 300), and as much with the build before these changes (185): to be run again on a quiet machine.
+- **B1** (`tests/clipboard.py`, 41 of 41). Cause: the old content went back 60 ms after *any* transfer. Now it goes back from the side: once the text is seen in the field, else 20 s after the key (a field that can be read) or 30 s (one that can't, which the answer says); not at all if something else was copied meanwhile. 0 to 2000 ms busy, with a history, three in a row: right text each time (before: the old one, 40 of 40 at 300 ms). Before Dive clicks or presses a paste key, and when it ends, the old content goes back at once: without that a paste of the user's own words right after found Dive's text (`tests/apps.py` failed on it). Three in a row: a history that reads late was taken for the app, so the next paste replaced the text (`three pastes with a history that reads late`); that this was what happened once at load 30 to 50 is not shown, it did not come again. Open: an app that can't be read and is busy for over 30 s, or one that asks more than half a second after a slow history, still gets the old text.
+- **B2** (`tests/cancel.py`). The next program starts 4 to 7 ms after `cancel()` (game, one that never yields, wait, wait for text, page script, command, loop, and what a sound set off), a long drag lets go after 9 ms (before: a 20 s game program ran on). "screen capture failed": the main checkout's `core/target/release/dive` is older than its `eyes/dive_eyes.py`, which ends silently without an input pipe; rebuild it before comparing. The error now says how the helper ended. A long drag through the extension needs the new extension (next login).
+- **B3** (`tests/own_panels.py`, also at 125 %). Widgets and the recording panel send their controls with their bounds; they are listed as `p1 button "…"` and `click` presses them by number or name; clicks by place pass through as before. A name an app has too means our own while the panel is up. The recording panel reported its buttons as they stood while it unfolded (Record 22 x 14 and 100 px off), and pressing by name missed them; they are now reported where they end up (`ui/tests/web.test.mjs`).
+- **B4** (`tests/timed.py` with the stand-in model, `timed.rs` unit tests with the clock given). `later()`/`unplan()`, kept in `timed.json` in the data folder. A job due while another runs waits up to a minute, then goes along beside it; while the screen is locked it is kept and then asked about; a clock that jumps over the time asks.
+- **Also found**: raising a window that is not yet drawn said "raise did nothing" after 0.8 s, and the click after it was refused (`tests/apps.py`, now 3 s). A minimised window was reported before the focus had left it (`tests/front.py`). `tests/apps.py` went on after its own raise had failed, in the old build too: the test was wrong there. A game program sent while the one before it was ending went into a queue nobody read and was refused with "run it again" (20 of 40 back to back, since the play is kept between programs); it now gets a new play (`tests/reflex.py`).
+- **Measured**: `tests/reflex.py` alone on the machine, old and new by turns, three each, all passed: clicks in 5 s 539, 540, 539 old and 540, 545, 538 new; reaction 65.8 to 66.4 ms old, 65.4 to 66.8 ms new; no ball lost. `ui/tests/host_test.py` 70 and, without the extension, 57 checks.
+- **Not checked**: no run with the real model; a real suspend (only a clock that jumps). Dive has to be on and the computer awake at the time (it does not wake it).
 
 ## C. Programs that fail
-119 of 2,420 failed; 71 of them through our code (4 corrected before). The table of causes is in the section "Causes" below.
+119 of 2,420 failed; 71 of them through our code (4 corrected before).
 | | What is wrong | Done when |
 |---|---|---|
 | C1 | `open`, `tab` and `window` refuse names that Dive itself has shown. | A name it has shown is always taken, by one common way of comparing names. |
@@ -50,13 +52,25 @@ Rules for all of it
 | C4 | Controls that are there but can't be reached, off for a moment, or listed twice. | Each has a check that failed before. |
 | C5 | By name or by place? Names say when they miss, places don't. | One way through: a name where there is one, and a place is turned into the control under it at no cost that can be measured; a place that hit nothing is said so. |
 
-**Result (branch work/names).** C1: windows, apps and tabs are compared one way (`matching::title`, `matching::window`); app
-names a program calls itself, commands and window classes count. No test of its own yet. C2: while a page is still being sent
-Chrome tells no address for it, so `open` waited 10 s and said it had not come; it now goes by the address field and says
-"still loading" (check in `tests/theirs.py`). C3, C4: `tests/tolerant.py`, old build failed 16 of 21 and new 0 (then one mislabelled check was dropped: 20 now). C5: a click
-by place on the desktop says which control it was, or that none was seen; looked up in the last look, so no further question to
-an app; the added time was not measured and no test holds it. Still to do: the same for place clicks in our own browser; checks for C1, the file
-dialog, `media` and doubled fields; measured timing; runs with the real model.
+**Result (branch work/names).** Held by `tests/tolerant.py` (old build fails 17 of 26, now 0), `tests/places.py` (13 of 18, now 0; both
+also at 125 %), `tests/theirs.py` (Chrome 51 of 51, also at 125 %) and `matching.rs` `both_sides` (one table of cases, `tests/matching.json`,
+for the core's rules and the pages' `matching.js`).
+- **C1.** Windows, apps and tabs are compared one way (`matching::title`, `matching::window`): names a program calls itself, commands and
+  window classes count, a window's title ends in the browser's name, a number no tab stands at is part of a name.
+- **C2.** While a page is being sent the browser tells no address for it, so it goes by the address field and says "still loading". Firefox
+  gave nothing for that field, being asked for more text than there is: 10 of 10 opens of a slow page said "has not come up" after 10 to 12 s,
+  before this work and with half of it. The same fault kept a field's text from `see(…, {all: true})`.
+- **C3, C4.** Loose names that still can't press the wrong thing (ties are told), closest names in errors, old and bare numbers, the missing
+  parts of the language, a control that is off for a moment or far below, a field listed twice, a dialog that has closed, media in both browsers.
+- **C5.** A click by place says what it was on and goes onto a small control it only just misses, on the desktop and in our own browser; a
+  name that changed its count is found where it was; a control without a name has a number. 60 clicks a run by place, old and new by turns:
+  median 12.9 and 10.1 ms before, 8.1 and 7.9 now (p95 18.2 and 15.3 -> 14.7 and 12.5); in our browser 34.7 and 28.4 -> 29.8 and 24.7.
+- **Found in the joined version and corrected.** A click by name on a GTK button in a window that had just opened could go to the window
+  under it while GNOME was still growing it (seen 1 of 16 at normal speed): for 3 s after a window comes its buttons are pressed by their
+  action. A minimized window could still pass for the one in front for a moment.
+- **Seen once under load, not traced:** `tests/chain.py` 1 of 3 runs (its browser window was not in front); `tests/theirs.py firefox` 2 of 4
+  runs failed in tab and scroll steps at load 29 (51 of 51 in the other two).
+- **Not run:** the real model.
 
 ## D. Time
 | | What is wrong | Done when |
@@ -71,6 +85,10 @@ Result (D2 to D4; D1 was handed to the helper on what comes before the model):
 - D2: only a bare `wait(n)` straight after an action ended early. Now any wait up to 5 s does, as the first statement, after a look, in a block or a helper; loops, a second turn of one call site, and waits where nothing new comes stay whole. Over 5 s it ends only once the screen was at work for 2 s and then still for 3 s, and nothing plays; a time the user named stays whole. Test pages, content at 1.5 s: 5.1 s -> 1.6 to 1.75 s; `click; say; wait(3000)` 3.15 -> 0.35 s; after a condition wait 4.6 -> 0.95 s; a 20 s wait for a job of 3.5 s -> 5.8 s. `tests/waits.py`.
 - D3: an app with nothing to read was waited for every time; now once per process: reopen 440-540 ms -> 29-42 ms. A file opened in a slow app was reported before its window was there; now it returns when shown (already shown: 640-845 -> 94 ms). `tests/opening.py`.
 - D4: half sentences said during a job now wait for their rest (1.5 s pause, 4 s at most); a job said to be done isn't reminded of. Replay of the logged sessions: 1194 messages during work -> 730, 0 lost, 0 of 539 whole sentences delayed; halves delayed 2.1 s median. Idle speech is left as it was: holding it would delay real requests. `tests/halves.py`.
+- D1: its result is under G1.
+- After the joining, each found by a check that failed first: a wait ended while a waiting sign was still going round, since the screen watch leaves out what moves by itself (first statement: 1.3 s, with nothing there yet); a wait for a command left running ended at what came up on the screen (523 ms of 4 s); the last thing such a command printed could be missing from its file; the list of windows to compare with came back empty on a busy desktop, so another app was reported as the one opened (2 of 4 with the desktop held up by a throwaway change to the extension, 0 of 4 after; the check reads what is said but doesn't hold the desktop up); a file opened in an app that takes over 3 s was reported before its window was there (the limit is 8 s now, and a window that already had the file is brought forward after 3 s: 8.1 s before that); on a busy page the user's mouse was not known to be theirs, as its moves arrive several at a time (stalls of 60 to 250 ms: 3 of 3 missed). `tests/waits.py`, `tests/live.py`, `tests/opening.py`, `tests/this.py`.
+- The checks that failed in the old build too. `live.py` "the rest of it is there later": Dive, the command's file said `exit 0` before its last line was read. `looking.py` "a whole one is as before": the test, which wanted 1280 where a whole picture is as wide as the screen. `this.py` (3): the test, at 125 % it pointed in window places where the screen counts 1.25 times as many, so they failed there and passed at 100 %; the missed hand on a busy page above was found beside it. `snap.py`: the test, a worktree has neither the venv nor the recordings (`local()` in `tests/lib.py`, also for `voice.py` and `over_video.py`).
+- At the end `waits`, `live`, `looking`, `this`, `snap`, `opening`, `halves` and `holding` passed at 100 % and at 125 % (1920×1080), one run each, load 4 to 15. Under load 6 to 34 one plain `wait(1200)` in `live.py` once ended at 1.14 s; 16 traced repeats waited in full and the cause is not found. `voice.py` and `over_video.py` were changed only in where they look and were not run. No run with the real model.
 
 ## E. Thinking
 Sonnet 5.6 can't be told not to think, and has no fast mode (asked for, it ran as `standard`; the documentation names other models, billed as extra credits).
@@ -174,3 +192,7 @@ To be filled in once it stands.
 ## Found on the way
 - **Text pasted over a selection stood beside it.** Long text goes in through the accessibility interface, which puts it at the caret and leaves what is selected: "select all, paste" left the old text behind the new one, and saved both. Now such text is pasted when something is selected. `tests/over_selection.py`: old 3 of 3 wrong, now none.
 - `tests/goes_on.py` failed in 5 of 6 runs on the joined state without a fault in the core: it counted the listener's requests as the model's. Now it counts only the model's.
+- **The user's pointer showed another picture for some frames while they moved it and Dive clicked** (up to about 0.2 s, a text cursor). In the old build too
+  (4 of 48 trials, new 9 of 46, at a load of 14 to 18). The picture that stands in for the pointer was taken away 60 ms after the last change, though a busy app had
+  not yet given the real one its own back. It now waits up to 300 ms while the two differ: 15 of 50 without, 1 of 50 with it side by side, then 1 of 100 (one frame).
+  Price: a pointer that the user takes onto something with another picture during a click changes up to 0.3 s late.

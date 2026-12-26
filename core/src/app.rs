@@ -2070,7 +2070,7 @@ impl App {
         }
         if let Some(f) = file.as_ref().filter(|f| !matching::shows(f)) {
             // The app that is for this kind of file, which may already be open.
-            let before = self.windows().await;
+            let before = self.windows_before().await;
             let o = tokio::process::Command::new("xdg-open").arg(f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await?;
             if !o.success() {
                 bail!("no app here opens {}", f.display());
@@ -2114,7 +2114,7 @@ impl App {
     /// whatever is typed next goes there.
     async fn open_app(&self, name: &str, file: &PathBuf, new: bool) -> Result<String> {
         let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
-        let at = self.windows().await;
+        let at = self.windows_before().await;
         let (was, before): (_, Vec<u64>) = (front(&at).map(id), at.iter().map(id).collect());
         // One that is open already comes to the front, as from the dock; launching it again can leave it behind.
         let mine = apps::windows(&at, name).into_iter().filter(|_| !new).max_by_key(|w| w["z"].as_i64()).map(id);
@@ -2190,19 +2190,22 @@ impl App {
         let (whole, name) = (file.to_string_lossy(), file.file_name().unwrap_or_default().to_string_lossy());
         let id = |w: &Value| w["id"].as_u64().unwrap_or(0);
         let was = front(before).map(id);
+        let holds = |w: &Value| matching::holds_file(s(w, "title"), &name) || matching::holds_file(s(w, "title"), &whole);
         // Where it goes into a window that stays in front without saying so, or nothing tells of windows, this is all there is to go by.
-        let end = Instant::now() + Duration::from_millis(if before.is_empty() { 600 } else { 3000 });
+        // An app may take several seconds to start, longer on a busy computer.
+        let (began, patience) = (Instant::now(), Duration::from_millis(if before.is_empty() { 600 } else { 8000 }));
         let mut raised = 0;
-        while Instant::now() < end {
+        while began.elapsed() < patience {
             tokio::time::sleep(Duration::from_millis(30)).await;
             let all = self.windows().await;
             if let Some(f) = front(&all)
-                && (matching::holds_file(s(f, "title"), &name) || matching::holds_file(s(f, "title"), &whole) || was != Some(id(f)))
+                && (holds(f) || was != Some(id(f)))
             {
                 return self.readable(before.iter().any(|w| id(w) == id(f))).await;
             }
-            // GNOME may open the window behind the current one; bring it forward.
-            if let Some(w) = all.iter().filter(|w| w["w"] != 0).map(id).find(|i| !before.iter().any(|w| id(w) == *i))
+            // GNOME may open the window behind the current one; bring it forward. So may one that had the file already, after a while without a new one.
+            let new = all.iter().filter(|w| w["w"] != 0).find(|w| !before.iter().any(|b| id(b) == id(w)));
+            if let Some(w) = new.or_else(|| all.iter().find(|w| holds(w) && began.elapsed() > Duration::from_secs(3))).map(id)
                 && raised != w
             {
                 raised = w;
@@ -2565,6 +2568,14 @@ impl App {
         }
     }
 
+    /// The windows before something is opened. What is new is told from these, and none at all would make every window new: a busy desktop is waited for.
+    async fn windows_before(&self) -> Vec<Value> {
+        if let Some(d) = &self.desk {
+            let _ = d.windows_in(Duration::from_secs(3)).await;
+        }
+        self.windows().await
+    }
+
     /// Until the windows change, for `most` at the longest.
     async fn windows_change(&self, most: Duration) {
         match &self.desk {
@@ -2637,7 +2648,8 @@ impl App {
         self.bring(n).await;
         self.arrive().await;
         let own = button == "left" && count == 1 && n.role != "text" && !(n.web && n.behind.is_none() && self.desk.is_some());
-        let met = own && self.desk.is_some() && a.meets(n).await && self.is_front(n.area).await;
+        // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
+        let met = own && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         if own && !met && a.press(n).await? {
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
@@ -3431,6 +3443,8 @@ impl App {
         let rest = async {
             let quiet = match done {
                 _ if !guess => return std::future::pending().await,
+                // A command left running says nothing on the screen of how far it is.
+                Some("start") | None if !self.commands.lock().unwrap().is_empty() => return std::future::pending().await,
                 // So long a wait is for a job: over only once it has been seen at work and then done.
                 _ if max > LONG_WAIT => return self.worked().await,
                 Some("click" | "press" | "key" | "open" | "back" | "forward" | "tab" | "scroll" | "hover" | "drag") => 150,
@@ -3481,7 +3495,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(12)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             let m = v.now();
-            if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= m.quiet() {
+            if (!new || m.far > crate::change::NEW / 10.0) && m.any.elapsed() >= m.quiet() {
                 return;
             }
             // The capture may be begun anew, as it is just after its first start.
@@ -3961,6 +3975,10 @@ impl App {
                     let mut group = group;
                     loop {
                         let over = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
+                        // The command can be over before the last of what it printed has been read.
+                        if over.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(200), &mut reader).await;
+                        }
                         let mut all = text.lock().unwrap().clone();
                         if let Ok(r) = &over {
                             group.2 = false;
@@ -3997,11 +4015,9 @@ impl App {
     pub async fn reflex(&self, code: &str, area: Option<[i32; 4]>, seconds: f32, tell: Option<f32>, quit: Arc<AtomicBool>) -> Result<String> {
         self.confirm("Let a program use the mouse and keyboard".into(), &format!("up to {seconds} s")).await?;
         let d = self.desk.clone().ok_or_else(|| anyhow!("reflexes need the desktop"))?;
-        let (done, told) = tokio::sync::oneshot::channel();
-        let order = reflex::Order { code: code.into(), seconds: seconds.clamp(1.0, 600.0), tell: tell.map(|t| t.max(0.5)), quit, done };
         let last = self.play.lock().unwrap().take();
         let mut before = None;
-        let kept = match last {
+        let mut kept = match last {
             Some(p) if p.over.borrow().is_none() && (area.is_none() || area == p.area) => Some(p),
             Some(p) => {
                 before = p.over.borrow().clone().flatten();
@@ -4010,37 +4026,53 @@ impl App {
             }
             None => None,
         };
-        let play = match kept {
-            Some(p) => p,
-            None => {
-                let area = match area {
-                    Some(a) => Some(a),
-                    None => self.play_area().await,
-                };
-                if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
-                    // Keys must reach the page, not the address bar.
-                    b.focus_page().await?;
-                }
-                let me = self.me.upgrade().ok_or_else(|| anyhow!("closed"))?;
-                let ((orders, get), (tell, over), quit) = (std::sync::mpsc::channel(), watch::channel(None), Arc::new(AtomicBool::new(false)));
-                let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
-                tokio::spawn(async move {
-                    let _h = me.hands.lock().await;
-                    let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
-                    tell.send_replace(Some(how));
-                });
-                Play { orders, quit, over, area }
+        let (r, strip) = loop {
+            let (play, old) = match kept.take() {
+                Some(p) => (p, true),
+                None => (self.new_play(d.clone(), area).await?, false),
+            };
+            let (done, told) = tokio::sync::oneshot::channel();
+            let order = reflex::Order { code: code.into(), seconds: seconds.clamp(1.0, 600.0), tell: tell.map(|t| t.max(0.5)), quit: quit.clone(), done };
+            let sent = play.orders.send(order).is_ok();
+            let mut over = play.over.clone();
+            *self.play.lock().unwrap() = Some(play);
+            if sent && let Ok(told) = told.await {
+                break told;
             }
+            // The one that played was ending as this came, and never took it: a new one does.
+            let ended = old && !quit.load(Ordering::Relaxed) && tokio::time::timeout(Duration::from_secs(2), over.wait_for(Option::is_some)).await.is_ok_and(|r| r.is_ok());
+            if !ended {
+                bail!("the program before it ended just now; run it again");
+            }
+            before = over.borrow().clone().flatten();
         };
-        let sent = play.orders.send(order).is_ok();
-        *self.play.lock().unwrap() = Some(play);
-        let Some((r, strip)) = (if sent { told.await.ok() } else { None }) else { bail!("the program before it ended just now; run it again") };
         *self.strip.lock().unwrap() = strip;
         let mut r = serde_json::to_value(r?)?;
         if let Some(b) = before {
             r["before"] = format!("the one before it had ended: {b}").into();
         }
         Ok(r.to_string())
+    }
+
+    /// Takes the frames, the keyboard and the mouse for the programs that will be sent to it.
+    async fn new_play(&self, d: Arc<Desk>, area: Option<[i32; 4]>) -> Result<Play> {
+        let area = match area {
+            Some(a) => Some(a),
+            None => self.play_area().await,
+        };
+        if self.here().await == Place::Web && let Some(b) = self.browser_ready() {
+            // Keys must reach the page, not the address bar.
+            b.focus_page().await?;
+        }
+        let me = self.me.upgrade().ok_or_else(|| anyhow!("closed"))?;
+        let ((orders, get), (tell, over), quit) = (std::sync::mpsc::channel(), watch::channel(None), Arc::new(AtomicBool::new(false)));
+        let (epoch, stop) = (self.epoch.load(Ordering::SeqCst), quit.clone());
+        tokio::spawn(async move {
+            let _h = me.hands.lock().await;
+            let how = reflex::run(d, area, (me.epoch.clone(), epoch), stop, get).await;
+            tell.send_replace(Some(how));
+        });
+        Ok(Play { orders, quit, over, area })
     }
 
     /// Ends the program that plays; gives back what to wait for until it has let go of the keyboard and mouse.

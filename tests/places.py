@@ -69,7 +69,7 @@ click("on words beside a small control: not moved", f"click('{at('Plus', -5)}')"
 click("on a drawing beside a small control: not moved", f"click('{at('paint', 299, 27)}')", ["PAINT"], "clicked", "button")
 click("on a drawing: nothing is made of it", f"click('{at('paint')}')", ["PAINT"], "clicked", "control")
 click("on one without a name", f"click('{at('Nameless')}')", ["Nameless"], "a button without a name (d")
-click("one without a name has a number", 'click(see("button").find(b => !b.name).id)', ["Nameless"], "clicked")
+click("one without a name has a number", 'click(see("button").find(b => !b.name).id)', ["Nameless"], "clicked button")
 click("a count has changed: still the same control", 'click("Inbox (3)"); wait(400); click("Inbox (3)")', ["Inbox (3)", "Inbox (3)"], 'clicked button "Inbox (4)"')
 click("another word: not the same control", 'click("Play"); wait(400); click("Play", {ms: 800})', ["Play"], 'no "Play"')
 app.kill()

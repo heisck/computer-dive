@@ -48,6 +48,8 @@ pub struct Desk {
     known: Mutex<Option<Known>>,
     /// Told anew.
     told: tokio::sync::Notify,
+    /// Every window there has been, and when the last new one was first told of.
+    came: Mutex<(Option<HashSet<u64>>, Option<Instant>)>,
     /// Counts what we do that may change them.
     acts: AtomicU64,
     frames: tokio::sync::Mutex<Eyes>,
@@ -133,6 +135,8 @@ struct Known {
 
 /// For so long what the extension has told of the windows is gone by without asking.
 const HOLDS: Duration = Duration::from_secs(2);
+/// So long a window is new: GNOME may still be growing it to its size, and a click at its place then goes to what lies under it.
+const NEW: Duration = Duration::from_secs(3);
 
 fn clock() -> u64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -203,7 +207,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), acts: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         d.listen().await?;
         Ok(d)
@@ -218,9 +222,11 @@ impl Desk {
                 let Some(d) = me.upgrade() else { return };
                 let Ok((n, s)) = m.body().deserialize::<(u64, String)>() else { continue };
                 {
+                    let all: Vec<Value> = serde_json::from_str(&s).unwrap_or_default();
+                    d.note(&all);
                     let mut k = d.known.lock().unwrap();
                     match k.as_mut() {
-                        Some(k) if n > k.n => (k.n, k.all, k.at) = (n, serde_json::from_str(&s).unwrap_or_default(), Instant::now()),
+                        Some(k) if n > k.n => (k.n, k.all, k.at) = (n, all, Instant::now()),
                         Some(k) if n == k.n => {}
                         // The extension was started anew, or it isn't known yet what this follows.
                         _ => *k = None,
@@ -244,9 +250,11 @@ impl Desk {
             match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "Now", &()).await {
                 Ok(r) => {
                     let (n, input, s) = r.body().deserialize::<(u64, u64, String)>()?;
+                    let told: Vec<Value> = serde_json::from_str(&s)?;
+                    self.note(&told);
                     let mut k = self.known.lock().unwrap();
                     // A later change may have been told of while this was on its way.
-                    let all = match k.take() { Some(k) if k.n >= n => (k.n, k.all), _ => (n, serde_json::from_str(&s)?) };
+                    let all = match k.take() { Some(k) if k.n >= n => (k.n, k.all), _ => (n, told) };
                     *k = Some(Known { n: all.0, all: all.1, at: Instant::now(), acts, input });
                     return Ok(k.as_ref().map(|k| k.all.clone()).unwrap_or_default());
                 }
@@ -255,7 +263,28 @@ impl Desk {
             }
         }
         let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "GetWindows", &()).await?;
-        Ok(serde_json::from_str(&r.body().deserialize::<String>()?)?)
+        let all: Vec<Value> = serde_json::from_str(&r.body().deserialize::<String>()?)?;
+        self.note(&all);
+        Ok(all)
+    }
+
+    fn note(&self, all: &[Value]) {
+        let mut came = self.came.lock().unwrap();
+        let ids = all.iter().filter_map(|w| w["id"].as_u64());
+        match &mut came.0 {
+            // What is there when first asked has been there for long.
+            None => came.0 = Some(ids.collect()),
+            Some(was) => {
+                if ids.fold(false, |new, id| was.insert(id) | new) {
+                    came.1 = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Whether a window has only just come.
+    pub fn newcomer(&self) -> bool {
+        self.came.lock().unwrap().1.is_some_and(|t| t.elapsed() < NEW)
     }
 
     /// Mutter creates the virtual keyboard on first use and apps miss that first press, so spend it on an unmapped key.

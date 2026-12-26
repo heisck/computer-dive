@@ -3,13 +3,13 @@ A private speaker plays the "video", a simulated room carries it to a private mi
 from lib import *
 import socket, threading
 if not os.environ.get("DIVE_HEADLESS"): sys.exit("run it through scripts/headless.sh: it plays sound")
-clips, rt = str(REPO / "voice/tests/clips"), os.environ["XDG_RUNTIME_DIR"]
+clips, rt = str(local("voice/tests/clips")), os.environ["XDG_RUNTIME_DIR"]
 VIDEO, SAID = ["folder", "gmail", "draw", "weather"], ["open", "tabs", "stop", "goback"]
 sh = lambda *a: subprocess.run(a, check=True, capture_output=True, text=True).stdout
 sh("pactl", "load-module", "module-null-sink", "sink_name=room"); sh("pactl", "set-default-source", "room.monitor")
 sh("pactl", "load-module", "module-loopback", "source=quiet.monitor", "sink=room", "latency_msec=40", "source_dont_move=true", "sink_dont_move=true")
 s = socket.socket(socket.AF_UNIX); s.bind(rt + "/v.sock"); s.listen(1)
-p = subprocess.Popen([str(REPO / "stt/.venv/bin/python"), "-u", str(REPO / "voice/dive_voice.py")], env={**os.environ, "DIVE_SOCK": rt + "/v.sock", "DIVE_TOKEN": "x"}, stderr=subprocess.DEVNULL)
+p = subprocess.Popen([str(local("stt/.venv/bin/python")), "-u", str(REPO / "voice/dive_voice.py")], env={**os.environ, "DIVE_SOCK": rt + "/v.sock", "DIVE_TOKEN": "x"}, stderr=subprocess.DEVNULL)
 c, _ = s.accept(); f = c.makefile("rw"); got = []; ready = threading.Event()
 def follow():
     for l in f:
