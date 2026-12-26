@@ -446,12 +446,6 @@ impl Brain {
             self.rotate().await?;
         }
         let mut msg = String::new();
-        if !running {
-            // The model has no clock of its own, and times are asked for and spoken of.
-            let n = crate::timed::book().lock().unwrap().waiting();
-            let jobs = match n { 0 => String::new(), 1 => "; 1 timed job waits, later() lists it".into(), n => format!("; {n} timed jobs wait, later() lists them") };
-            msg += &format!("(Now {}{jobs}.)\n", crate::timed::spoken(crate::timed::now()));
-        }
         let notes = std::mem::take(&mut *self.notes.lock().unwrap());
         if !notes.is_empty() {
             msg += &format!("({})\n", notes.join("; "));
@@ -540,6 +534,9 @@ impl Brain {
                 self.job.lock().unwrap().add(format!("[on the screen: {}]", screen.lines().next().unwrap_or_default().chars().take(200).collect::<String>()));
             }
             msg += &format!("\n\n<screen>\n{}\n</screen>", prompt::outside(&screen));
+            // The model has no clock of its own, and times are asked for and spoken of. Last, so that what was said stays first.
+            let jobs = match crate::timed::book().lock().unwrap().waiting() { 0 => String::new(), 1 => "; 1 timed job waits, later() lists it".into(), n => format!("; {n} timed jobs wait, later() lists them") };
+            msg += &format!("\n(Now {}{jobs}.)", crate::timed::spoken(crate::timed::now()));
             *self.turn.lock().unwrap() = Turn { asked: Some(t0), ok: true, page: self.app.page(), ..Default::default() };
             if self.app.epoch.load(Ordering::SeqCst) != epoch {
                 // Halted before the model heard of it.
