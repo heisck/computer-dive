@@ -42,8 +42,14 @@ pub struct Desk {
     tapped: Mutex<Option<(Instant, (f64, f64))>>,
     /// While the user has the mouse themselves.
     pub hold: Hold,
-    /// When we last pressed a key that GNOME may not have come to yet.
-    keyed: Mutex<Option<Instant>>,
+    /// When we last pressed a key that GNOME may not have come to yet, in ms of the clock that it goes by too.
+    keyed: Mutex<Option<u64>>,
+    /// The windows as our extension last told of them; it does so whenever they change.
+    known: Mutex<Option<Known>>,
+    /// Told anew.
+    told: tokio::sync::Notify,
+    /// Counts what we do that may change them.
+    acts: AtomicU64,
     frames: tokio::sync::Mutex<Eyes>,
     /// When somebody last needed to see the screen, and word of it.
     used: Mutex<Option<Instant>>,
@@ -112,6 +118,27 @@ struct Owed {
     since: u64,
 }
 
+struct Known {
+    /// Counts their changes.
+    n: u64,
+    all: Vec<Value>,
+    /// When that was said, and what we had done by the time it was asked for.
+    at: Instant,
+    acts: u64,
+    /// When GNOME last had something from the keyboard or the mouse, on the same clock as `keyed`.
+    input: u64,
+}
+
+/// For so long what the extension has told of the windows is gone by without asking.
+const HOLDS: Duration = Duration::from_secs(2);
+
+fn clock() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` is ours and lives through the call.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+}
+
 type Kinds = Vec<(String, Vec<u8>)>;
 /// How long an app may take to ask for what is pasted before that is said.
 const PASTE_WAIT: Duration = Duration::from_secs(5);
@@ -174,9 +201,59 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), acts: Default::default(), frames: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
+        d.listen().await?;
         Ok(d)
+    }
+
+    /// Hears of every change of the windows.
+    async fn listen(self: &Arc<Self>) -> Result<()> {
+        let mut news = Proxy::new(&self.bus, SHELL, "/org/computerdive/Shell", SHELL).await?.receive_signal("Windows").await?;
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(m) = news.next().await {
+                let Some(d) = me.upgrade() else { return };
+                let Ok((n, s)) = m.body().deserialize::<(u64, String)>() else { continue };
+                {
+                    let mut k = d.known.lock().unwrap();
+                    match k.as_mut() {
+                        Some(k) if n > k.n => (k.n, k.all, k.at) = (n, serde_json::from_str(&s).unwrap_or_default(), Instant::now()),
+                        Some(k) if n == k.n => {}
+                        // The extension was started anew, or it isn't known yet what this follows.
+                        _ => *k = None,
+                    }
+                }
+                d.told.notify_waiters();
+            }
+        });
+        Ok(())
+    }
+
+    /// Something was done just now that may have changed the windows: what is known of them doesn't hold any longer.
+    pub fn acted(&self) {
+        self.acts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Asks how the windows are now, after all that we did so far.
+    pub async fn ask_windows(&self) -> Result<Vec<Value>> {
+        let acts = self.acts.load(Ordering::SeqCst);
+        if !self.lacks.lock().unwrap().contains("Now") {
+            match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "Now", &()).await {
+                Ok(r) => {
+                    let (n, input, s) = r.body().deserialize::<(u64, u64, String)>()?;
+                    let mut k = self.known.lock().unwrap();
+                    // A later change may have been told of while this was on its way.
+                    let all = match k.take() { Some(k) if k.n >= n => (k.n, k.all), _ => (n, serde_json::from_str(&s)?) };
+                    *k = Some(Known { n: all.0, all: all.1, at: Instant::now(), acts, input });
+                    return Ok(k.as_ref().map(|k| k.all.clone()).unwrap_or_default());
+                }
+                Err(e) if e.to_string().contains("UnknownMethod") => drop(self.lacks.lock().unwrap().insert("Now")),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "GetWindows", &()).await?;
+        Ok(serde_json::from_str(&r.body().deserialize::<String>()?)?)
     }
 
     /// Mutter creates the virtual keyboard on first use and apps miss that first press, so spend it on an unmapped key.
@@ -219,11 +296,12 @@ impl Desk {
             .interface("org.gnome.Mutter.RemoteDesktop.Session")
             .with_flags(zbus::message::Flags::NO_REPLY_EXPECTED)
             .build(body)?;
-        self.bus.send(&m).await?;
-        Ok(())
+        let sent = self.bus.send(&m).await;
+        self.acted();
+        Ok(sent?)
     }
 
-    /// Returns once the compositor has handled everything sent so far.
+    /// Returns once the compositor has handled everything sent so far. Any other answer of GNOME's tells the same: it takes things in their order.
     pub async fn flush(&self) -> Result<()> {
         self.bus.call_method(Some(RD), "/org/gnome/Mutter/RemoteDesktop", Some("org.freedesktop.DBus.Peer"), "Ping", &()).await?;
         Ok(())
@@ -258,6 +336,13 @@ impl Desk {
         // Told to the shell first, so it can tell our motion from the user's.
         self.expect(x, y).await;
         self.send_in(&s, "NotifyPointerMotionAbsolute", &(s.stream.as_str(), x * s.dense, y * s.dense)).await
+    }
+
+    /// Rests the pointer there, and returns once it is there.
+    pub async fn hover(&self, x: f64, y: f64) -> Result<()> {
+        self.move_to(x, y).await?;
+        *self.aim.lock().unwrap() = Some((x, y));
+        if self.held.load(Ordering::Relaxed) { Ok(()) } else { self.flush().await }
     }
 
     /// The user gets their pointer back now, if it is staying somewhere for us.
@@ -305,7 +390,9 @@ impl Desk {
         }
         // For this the session is needed too: with it goes the leave to use the pointer.
         self.session().await?;
-        match self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), method, body).await {
+        let answer = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), method, body).await;
+        self.acted();
+        match answer {
             Ok(m) => Ok(Some(m.body().deserialize()?)),
             Err(e) => {
                 crate::trace(&format!("the shell can't {method}, so it is done with the real pointer: {e}"));
@@ -401,15 +488,24 @@ impl Desk {
             // Or the shell would take it for the user's, which means stop.
             self.expect(-1.0, -1.0).await;
         }
-        *self.keyed.lock().unwrap() = Some(Instant::now());
+        *self.keyed.lock().unwrap() = Some(clock());
         self.send("NotifyKeyboardKeysym", &(sym, down)).await
     }
 
     /// Until our last key has got to its window. On a busy computer that takes a while, and until then it goes to whatever comes to the front.
     pub async fn keys_there(&self) {
         let Some(at) = self.keyed.lock().unwrap().take() else { return };
-        // GNOME counts the time since it last handled a key, ours too.
-        while at.elapsed() < Duration::from_secs(1) && self.idle().await.is_some_and(|t| t > at.elapsed()) {
+        // GNOME says when it last handled a key, ours too.
+        while clock() - at < 1000 {
+            let asked = self.ask_windows().await;
+            let input = self.known.lock().unwrap().as_ref().map(|k| k.input);
+            let input = match (asked, input) {
+                (Ok(_), Some(t)) => t,
+                _ => match self.idle().await { Some(t) => clock() - t.as_millis() as u64, None => return },
+            };
+            if input >= at {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
@@ -425,7 +521,7 @@ impl Desk {
         for m in mods.iter().rev() {
             self.sym(*m, false).await?;
         }
-        self.flush().await
+        Ok(())
     }
 
     /// Whether the keyboard has all of `text` and it is short enough for it.
@@ -527,7 +623,7 @@ impl Desk {
                 tokio::time::sleep(Duration::from_millis(4)).await;
             }
         }
-        self.flush().await
+        Ok(())
     }
 
     /// Turns the wheel at a place; with an extension too old for that, wherever the pointer is.
@@ -549,19 +645,22 @@ impl Desk {
         }
     }
 
+    /// The windows as they are; asked for only after something we did, or where the extension doesn't tell of them by itself.
     pub async fn windows(&self) -> Result<Vec<Value>> {
         self.windows_in(Duration::from_millis(300)).await
     }
 
     /// The windows, once a busy desktop gets round to saying which there are.
     pub async fn windows_in(&self, wait: Duration) -> Result<Vec<Value>> {
-        let r = tokio::time::timeout(
-            wait,
-            self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "GetWindows", &()),
-        )
-        .await??;
-        let s: String = r.body().deserialize()?;
-        Ok(serde_json::from_str(&s)?)
+        if let Some(k) = &*self.known.lock().unwrap() && k.acts == self.acts.load(Ordering::SeqCst) && k.at.elapsed() < HOLDS {
+            return Ok(k.all.clone());
+        }
+        tokio::time::timeout(wait, self.ask_windows()).await?
+    }
+
+    /// Returns as soon as the windows are told of anew, or after `most`.
+    pub async fn news(&self, most: Duration) {
+        let _ = tokio::time::timeout(most, self.told.notified()).await;
     }
 
     /// How long the user has not touched keyboard and mouse. What we do with them counts too.
@@ -572,19 +671,23 @@ impl Desk {
     }
 
     pub async fn focus_window(&self, id: u64) -> Result<bool> {
-        let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "FocusWindow", &(id,)).await?;
+        let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "FocusWindow", &(id,)).await;
+        self.acted();
+        let r = r?;
         Ok(r.body().deserialize()?)
     }
 
     /// Opens an app as a click in the dock does. False when our extension isn't there to do it, or is an older one.
     pub async fn open_app(&self, id: &str, another: bool) -> bool {
         let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "OpenApp", &(id, another)).await;
+        self.acted();
         r.is_ok_and(|m| m.body().deserialize().unwrap_or(false))
     }
 
     /// False when our extension isn't there to do it.
     pub async fn window_action(&self, id: u64, what: &str) -> Result<bool> {
         let r = self.bus.call_method(Some(SHELL), "/org/computerdive/Shell", Some(SHELL), "WindowAction", &(id, what)).await;
+        self.acted();
         Ok(match r {
             Ok(m) => m.body().deserialize()?,
             Err(_) => false,

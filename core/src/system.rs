@@ -21,6 +21,36 @@ pub fn first(pid: Option<u32>) {
     });
 }
 
+/// Has a thread (0: this one) get the processor within a fraction of a millisecond when it has something to do, however busy the computer is. It asks for
+/// short turns, which come sooner; it gets no more of the processor for it. What this thread starts later doesn't inherit it. Older kernels ignore it.
+pub fn swift(thread: u32, on: bool) {
+    #[repr(C)]
+    struct Attr { size: u32, policy: u32, flags: u64, nice: i32, priority: u32, runtime: u64, rest: [u64; 2], clamps: [u32; 2] }
+    const RESET_ON_FORK: u64 = 1;
+    // SAFETY: plain calls; `a` is ours and lives through them.
+    unsafe {
+        // Not one that has been given a priority of its own.
+        if libc::sched_getscheduler(thread as i32) & !0x4000_0000 != libc::SCHED_OTHER {
+            return;
+        }
+        let nice = libc::getpriority(libc::PRIO_PROCESS, thread);
+        let a = Attr { size: size_of::<Attr>() as u32, policy: 0, flags: RESET_ON_FORK, nice, priority: 0, runtime: if on { 100_000 } else { 0 }, rest: [0; 2], clamps: [0; 2] };
+        libc::syscall(libc::SYS_sched_setattr, thread, &a, 0);
+    }
+}
+
+/// The same for what stands between us and the apps: GNOME and the bus our messages go by.
+pub async fn swift_way(bus: &zbus::Connection, on: bool) {
+    const BUS: &str = "org.freedesktop.DBus";
+    for name in ["org.gnome.Shell", BUS] {
+        if let Ok(m) = bus.call_method(Some(BUS), "/org/freedesktop/DBus", Some(BUS), "GetConnectionUnixProcessID", &(name,)).await
+            && let Ok(pid) = m.body().deserialize::<u32>()
+        {
+            swift(pid, on);
+        }
+    }
+}
+
 /// Runs a system tool. `DIVE_DRY=1` only says what would run, so tests never touch the real Wi-Fi or Bluetooth.
 async fn tool(args: &[&str]) -> Result<String> {
     if std::env::var_os("DIVE_DRY").is_some() {
@@ -371,7 +401,6 @@ async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
     let shape = |w: &Value| ["x", "y", "w", "h", "workspace", "minimized"].map(|k| w[k].clone());
     let end = Instant::now() + Duration::from_millis(if op == "close" { 3000 } else { 800 });
     while Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(20)).await;
         // Without our extension there is nothing to go by.
         let Ok(all) = d.windows().await else { return Ok(format!("{op} {which}; whether it did can't be told here")) };
         let done = match (op, all.iter().find(|w| w["id"] == was["id"])) {
@@ -384,6 +413,7 @@ async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
         if done {
             return Ok(format!("{op} {which}"));
         }
+        d.news(Duration::from_millis(20)).await;
     }
     match op {
         "close" => bail!("{which} is still open; it may be asking about something"),

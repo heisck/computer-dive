@@ -1,4 +1,5 @@
 // Window boxes for the agent, focusing by id, and keeping Computer Dive's own windows on top and out of the way.
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -20,12 +21,32 @@ function appName(window) {
 }
 
 export class Windows {
-    constructor() {
+    /** The list as it was last told, and how many times it has changed. */
+    text = '';
+    n = 0;
+    _soon = 0;
+
+    /** @param {() => void} tell called when the list may have changed, once for all that changes in one go */
+    constructor(tell) {
         this._watched = new Map(); // window → signal ids
+        this._soonTell = () => (this._soon ||= GLib.idle_add(GLib.PRIORITY_HIGH, () => (this._soon = 0, tell(), GLib.SOURCE_REMOVE)));
         this._signals = [
             [global.display, global.display.connect('window-created', (_d, window) => this._watch(window))],
+            [global.display, global.display.connect('notify::focus-window', this._soonTell)],
+            [global.display, global.display.connect('restacked', this._soonTell)],
+            [global.workspace_manager, global.workspace_manager.connect('active-workspace-changed', this._soonTell)],
         ];
         all().forEach(window => this._watch(window));
+    }
+
+    /** Takes the list anew; whether it is another than before. */
+    changed() {
+        const text = JSON.stringify(this.list());
+        if (text === this.text)
+            return false;
+        this.text = text;
+        this.n++;
+        return true;
     }
 
     list() {
@@ -85,8 +106,10 @@ export class Windows {
         this._watched.set(window, [
             // The class of a new window can arrive after the window itself.
             window.connect('notify::wm-class', () => this._keepAbove(window)),
-            window.connect('unmanaged', () => this._unwatch(window)),
+            window.connect('unmanaged', () => (this._unwatch(window), this._soonTell())),
+            ...['notify::title', 'notify::minimized', 'notify::wm-class', 'position-changed', 'size-changed', 'workspace-changed'].map(what => window.connect(what, this._soonTell)),
         ]);
+        this._soonTell();
         this._keepAbove(window);
     }
 
@@ -105,6 +128,8 @@ export class Windows {
 
     destroy() {
         cancel();
+        if (this._soon)
+            GLib.source_remove(this._soon);
         this._signals.forEach(([object, id]) => object.disconnect(id));
         [...this._watched.keys()].forEach(window => this._unwatch(window));
     }

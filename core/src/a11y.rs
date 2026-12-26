@@ -1254,8 +1254,8 @@ impl Desktop {
     }
 
     /// A control of the last description where it is now: the page may have moved under it since. None if it is gone or out of view,
-    /// or its window is not where it stood.
-    pub async fn now(&self, mut n: Node, windows: &[Value]) -> Option<Node> {
+    /// or its window is not where it stood. `quiet`: for how long nothing has moved on the screen, if anybody looks at it.
+    pub async fn now(&self, mut n: Node, windows: &[Value], quiet: Duration) -> Option<Node> {
         let (was, view) = self.stood.lock().unwrap().clone();
         if was.is_some_and(|was| !windows.iter().any(|w| ["id", "x", "y", "w", "h"].iter().all(|k| w[*k] == was[*k]))) {
             return None;
@@ -1264,7 +1264,7 @@ impl Desktop {
         if self.state(&n.at).await >> SHOWING & 1 == 0 {
             return None;
         }
-        let raw = self.still(&n.at, AT_REST).await.filter(|b| b.2 > 0)?;
+        let raw = self.still(&n.at, AT_REST.saturating_sub(quiet)).await.filter(|b| b.2 > 0)?;
         let now = moved(area, n.raw, raw, n.scale);
         (n.area, n.raw) = (Some(now), raw);
         // Partly out of the page, a click there would land on what is around it.
@@ -1353,6 +1353,11 @@ impl Desktop {
 
     pub fn names(&self) -> Vec<String> {
         self.last.lock().unwrap().iter().filter(|n| !n.name.is_empty() && n.name.len() < 40 && !n.rim).map(|n| n.name.clone()).collect()
+    }
+
+    /// Whether this is the window last looked at, and no page was in it.
+    pub fn plain(&self, window: &Value) -> bool {
+        !self.paged() && self.stood.lock().unwrap().0.as_ref().is_some_and(|w| w["id"] == window["id"] && w["title"] == window["title"])
     }
 
     /// Whether the window last looked at holds a page, a browser's or an app's.

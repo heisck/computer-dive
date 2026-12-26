@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 
 const ESCAPE = 0xff1b;
 const EXPECT_MS = 250;
+const ESC_MS = 3000; // ours is seen within a frame, but on a busy computer that can take a while; the first one seen ends it
 const MOVE_PX = 10; // ignore a nudged desk; a hand moving the mouse passes this at once
 const STILL_MS = 300;
 const MONITOR_NAME = 'org.gnome.Orca.KeyboardMonitor';
@@ -30,11 +31,11 @@ export class Takeover {
 
     // The next motion to (x, y) is the agent's. Expect(-1, -1) marks the next Esc as the agent's.
     expect(x, y) {
-        const until = nowMs() + EXPECT_MS;
+        const now = nowMs();
         if (x < 0 && y < 0)
-            this._escOursUntil = until;
+            this._escOursUntil = now + ESC_MS;
         else
-            this._expected = [...this._expected.filter(e => e.until > nowMs()), {x, y, until}].slice(-32);
+            this._expected = [...this._expected.filter(e => e.until > now), {x, y, until: now + EXPECT_MS}].slice(-32);
     }
 
     /** Whether the user has moved the mouse just now. */

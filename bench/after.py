@@ -29,7 +29,7 @@ def build(app):
         for n, put in zip(names, (r.set_start_widget, r.set_end_widget)):
             x = kind(); put(x); x.update_property([Gtk.AccessibleProperty.LABEL], [n]) if kind is Gtk.Entry else x.set_label(n)
             if kind is Gtk.Entry: x.connect("changed", lambda *_: tell("input"))
-            else: g = on(x, Gtk.GestureClick(button=0), pressed="pointerdown"); g.connect("pressed", lambda _g, n, *_: n == 2 and tell("dblclick"))
+            else: x.connect("clicked", lambda *_: tell("clicked")); g = on(x, Gtk.GestureClick(button=0), pressed="pointerdown"); g.connect("pressed", lambda _g, n, *_: n == 2 and tell("dblclick"))
     pad = Gtk.DrawingArea(content_height=200, hexpand=True); b.append(pad); on(pad, Gtk.GestureClick(), pressed="pointerdown", released="pointerup")
     s = Gtk.ScrolledWindow(vexpand=True); s.set_child(Gtk.Label(label="Words that are there\\n" + "\\n".join(f"line {i}" for i in range(400)))); b.append(s); s.get_vadjustment().connect("value-changed", lambda *_: tell("scroll"))
     w.maximize() if sys.argv[1] == "acts page" else None; w.present()
@@ -37,7 +37,7 @@ a = Gtk.Application(application_id=sys.argv[2]); a.connect("activate", build); a
 '''
 # What the app says of it, or "" for what is over when it is there; the program for the k-th time.
 odd = lambda k, a, b: b if k % 2 else a
-ACTS = {"click name": ("pointerdown", lambda k: f"click('{odd(k, 'Left', 'Right')}')"), "click id": ("pointerdown", lambda k: f"click(ids[{k % 2}])"), "click place": ("pointerdown", lambda k: f"click({odd(k, 'pad[0]', 'pad[1]')})"),
+ACTS = {"click name": ("pointerdown clicked", lambda k: f"click('{odd(k, 'Left', 'Right')}')"), "click id": ("pointerdown clicked", lambda k: f"click(ids[{k % 2}])"), "click place": ("pointerdown", lambda k: f"click({odd(k, 'pad[0]', 'pad[1]')})"),
         "several places": ("pointerdown", lambda k: "click([pad[0], pad[1]])"), "double click": ("dblclick", lambda k: f"click('{odd(k, 'Left', 'Right')}', {{double: true}})"),
         "type": ("input", lambda k: f"type('{odd(k, 'First', 'Second')}', 'word {k % 10}')"), "type on": ("input", lambda k: f"type('{k % 10} more')"), "paste": ("input", lambda k: f"paste('gr\u00fcn {k}', '{odd(k, 'First', 'Second')}')"), "key": ("keydown", lambda k: "key('Escape')"),
         "scroll": ("scroll", lambda k: f"scroll({odd(k, 1, -1)})"), "drag": ("pointerup", lambda k: f"drag({odd(k, 'pad[0], pad[1]', 'pad[1], pad[0]')})"), "hover": ("", lambda k: f"hover('{odd(k, 'Left', 'Right')}')"),
@@ -79,6 +79,7 @@ def one(kind, which, load):
             # Far enough from each other not to be a run, which the cursor doesn't hold up.
             r = go(ready + "for (const f of [" + ", ".join(f"() => {code(k)}" for k in range(rounds)) + "]) { sleep(320); f(); }" + (" window('raise', 'acts page')" if name in ("window", "open") else " tab('acts page')" if name == "tab" else "")); time.sleep(.25)
             if "FAILED" in r: print(f"FAIL {load} {kind} {which} {name}:", r[r.index("FAILED"):][:300], flush=True)
+            if d := os.environ.get("KEEP"): shutil.copy(run / "marks", f"{d}/{load}-{kind}-{which}-{name.replace(' ', '-')}")
             err.flush(); marks = [(int(t) / 1e6, m) for t, m in re.findall(r"^mark (\d+) (asked|served|found|there)$", (run / "marks").read_text(errors="replace"), re.M)]
             calls, now = [], None
             for t, m in marks:
@@ -86,7 +87,7 @@ def one(kind, which, load):
                 elif now: now.setdefault(m, t) if m != "served" else now.update(served=t)
             calls = calls[1 if ready else 0:][1::2][:rounds]; got = {k: [] for k in ("found", "there", "came", "served")}; miss = rounds - len(calls)
             for i, s in enumerate(calls):
-                until = calls[i + 1]["asked"] if i + 1 < len(calls) else 1e18; at = [t for t, m in came if m == sign and s["asked"] <= t < until]; miss += bool(sign) and not at
+                until = calls[i + 1]["asked"] if i + 1 < len(calls) else 1e18; at = [t for t, m in came if m in sign.split() and s["asked"] <= t < until]; miss += bool(sign) and not at
                 for k in ("found", "there", "served"): k in s and got[k].append((s[k] - s["asked"]) * 1e3)
                 if at: got["came"].append((min(at) - s["asked"]) * 1e3)
             rows.setdefault((load, kind, name, which), {k: [] for k in got}); [rows[load, kind, name, which][k].extend(v) for k, v in got.items()]; lost[load, kind, name, which] = miss

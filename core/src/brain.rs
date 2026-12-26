@@ -977,7 +977,7 @@ impl Brain {
                                 let piece = e["delta"]["partial_json"].as_str().unwrap_or_default();
                                 let mut c = r.parser.lock().unwrap();
                                 for s in c.feed(piece) {
-                                    let _ = r.feed.send(json!({"code": s}));
+                                    let _ = r.feed.send(s);
                                 }
                                 if let Some(a) = c.writing() {
                                     let _ = r.feed.send(json!({"partial": a}));
@@ -998,8 +998,10 @@ impl Brain {
                     },
                     "content_block_stop" => {
                         if let Some(r) = self.runs.lock().unwrap().remove(&format!("#{}", e["index"])) {
-                            let rest = r.parser.lock().unwrap().rest().unwrap_or_default();
-                            let _ = r.feed.send(json!({"code": rest, "last": true}));
+                            let mut c = r.parser.lock().unwrap();
+                            if !c.ended() {
+                                let _ = r.feed.send(json!({"code": c.rest().unwrap_or_default(), "last": true}));
+                            }
                             let _ = r.feed.send(Value::Null);
                             self.has_heard();
                         }
@@ -1278,6 +1280,10 @@ impl Brain {
     /// Starts a program: its statements run in order as they are written, and the first error ends it.
     fn begin(self: &Arc<Self>) -> Arc<Run> {
         self.over.store(false, Ordering::SeqCst);
+        // Its first statement is still to be written: by then it is known how the windows are.
+        if let Some(d) = self.app.desk.clone() {
+            tokio::spawn(async move { d.ask_windows().await.map(drop) });
+        }
         self.start_program(self.now(), Done::default())
     }
 
@@ -1309,7 +1315,7 @@ impl Brain {
             if me.kept.swap(kept, Ordering::Relaxed) != kept {
                 let _ = live.run(format!("__keep({})", json!(crate::learned::names())), false, epoch, me.clone(), Arc::new(Done { aside: true, ..Default::default() })).await;
             }
-            let (mut failed, mut prose, mut held, mut next) = (false, None, String::new(), first);
+            let (mut failed, mut prose, mut held, mut early, mut next) = (false, None, String::new(), None::<String>, first);
             while let Some(a) = next.take() {
                 if failed || d.quit.load(Ordering::Relaxed) {
                     next = me.fed(&mut rx, epoch).await;
@@ -1327,10 +1333,29 @@ impl Brain {
                         me.began();
                     }
                     r.map(|_| true).map_err(|e| format!("{e:#}"))
+                } else if a["early"] == true {
+                    // Part of a longer statement it has to wait for that one. What it comes to is kept for what may follow it.
+                    if held.is_empty() {
+                        (prose, early) = (None, a["code"].as_str().map(Into::into));
+                        let r = live.run(format!("__did=({}\n)", a["code"].as_str().unwrap_or_default()), false, epoch, me.clone(), d.clone()).await;
+                        r.map_err(|e| e.replacen("__did=(", "", 1).replacen("\n)`", "`", 1))
+                    } else {
+                        Ok(true)
+                    }
                 } else {
                     prose = None;
-                    held += a["code"].as_str().unwrap_or_default();
-                    live.run(held.clone(), a["last"] == true, epoch, me.clone(), d.clone()).await
+                    let code = a["code"].as_str().unwrap_or_default();
+                    let did = early.take();
+                    match did.as_ref().and_then(|e| code.strip_prefix(e.as_str())) {
+                        Some(more) => held = format!("__did{more}"),
+                        None => held += code,
+                    }
+                    // Nothing followed, and unless it is the last its value is of no use.
+                    if a["last"] != true && matches!(held.trim(), "__did" | "__did;") {
+                        Ok(true)
+                    } else {
+                        live.run(held.clone(), a["last"] == true, epoch, me.clone(), d.clone()).await.map_err(|e| e.replacen("__did", did.as_deref().unwrap_or("__did").trim(), 1))
+                    }
                 };
                 match r {
                     Ok(true) if a["partial"].is_null() => held.clear(),

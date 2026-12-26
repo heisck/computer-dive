@@ -79,7 +79,7 @@ fn main() -> Result<()> {
     // A terminal inside Chrome or an Electron app hands this down, and whatever we open would then hide itself from us.
     // SAFETY: only one thread runs, so nobody reads the environment meanwhile.
     unsafe { std::env::remove_var("NO_AT_BRIDGE") };
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(start())
+    tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(|| system::swift(0, true)).build()?.block_on(start())
 }
 
 async fn start() -> Result<()> {
