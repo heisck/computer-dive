@@ -30,6 +30,8 @@ const corner = (path, i) => {
 const STILL_MS = 80;
 /** No trip there and back takes this long, unless the screen was just locked or the like. */
 const LOST_MS = 300;
+/** How long an X11 app may take to look where the pointer is when it is clicked. */
+const X11_MS = 16;
 const now = () => GLib.get_monotonic_time();
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = ms => new Promise(done => GLib.timeout_add(GLib.PRIORITY_HIGH, ms, () => (done(), GLib.SOURCE_REMOVE)));
@@ -421,12 +423,12 @@ export class Hand {
     }
 
     /** Our button goes up. The user's own finger may have come down on it meanwhile, which GNOME tells nobody: then it isn't up before they lift it. */
-    async _letUp(x, y) {
+    async _letUp(x, y, stay = 2) {
         this._press(BUTTONS.left, RELEASED);
         this._down = false;
         this._lifting = true;
         this._watching();
-        await sleep(2);
+        await sleep(stay);
         // On a busy computer it may only be that ours isn't up yet.
         if (this._device && global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK)
             await this._allThrough();
@@ -483,15 +485,25 @@ export class Hand {
      * @param {number} x @param {number} y
      */
     _stay(x, y) {
-        const under = global.get_window_actors().map((/** @type {any} */ a) => a.meta_window).reverse().find((/** @type {any} */ w) => {
-            const r = w.get_buffer_rect();
-            return !w.minimized && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
-        });
+        const under = this._under(x, y);
         if (!under)
             return 30;
         if (under.get_client_type() === Meta.WindowClientType.X11)
-            return 16;
+            return X11_MS;
         return [Meta.WindowType.DROPDOWN_MENU, Meta.WindowType.POPUP_MENU, Meta.WindowType.COMBO].includes(under.get_window_type()) ? 3 : 0;
+    }
+
+    /** @param {number} x @param {number} y */
+    _isX11(x, y) {
+        return this._under(x, y)?.get_client_type() === Meta.WindowClientType.X11;
+    }
+
+    /** The topmost window at a place. @param {number} x @param {number} y */
+    _under(x, y) {
+        return global.get_window_actors().map((/** @type {any} */ a) => a.meta_window).reverse().find((/** @type {any} */ w) => {
+            const r = w.get_buffer_rect();
+            return !w.minimized && x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+        });
     }
 
     /**
@@ -556,12 +568,44 @@ export class Hand {
     /** @param {number} x @param {number} y @param {keyof typeof BUTTONS} button @param {number} count */
     tap(x, y, button, count) {
         const which = BUTTONS[button] ?? BUTTONS.left;
+        if (which === BUTTONS.left && count === 1 && !this._held && this._isX11(x, y))
+            return this._tapX11(x, y);
         return this._there(x, y, which, count, () => {
             for (let i = 0; i < count; i++) {
                 this._press(which, PRESSED);
                 this._press(which, RELEASED);
             }
         });
+    }
+
+    /**
+     * As a drag that goes nowhere: the pointer is really there until the app has looked where it is. With GNOME only taking it to be there, any
+     * motion of the user's in that time took it away, and the click was lost.
+     * @param {number} x @param {number} y
+     */
+    async _tapX11(x, y) {
+        await this._turn();
+        if (!this._mayI())
+            return false;
+        this._busy = true;
+        this._drop();
+        try {
+            if (!this._start(x, y))
+                return false;
+            // Let go of before it has come by, it would be taken for the user's.
+            for (const end = now() + LOST_MS * 1000; this._device && this._due && !this._spoilt && now() < end;)
+                await sleep(1);
+            if (this._spoilt)
+                return false;
+            await this._letUp(x, y, X11_MS);
+        } finally {
+            if (this._device && this._down)
+                await this._goHome();
+            this._wake();
+            await this._giveBack();
+            this._busy = false;
+        }
+        return true;
     }
 
     /** Turns the wheel there: down or to the right, or the other way below zero. @param {number} x @param {number} y @param {number} steps @param {boolean} across */

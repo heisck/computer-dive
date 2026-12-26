@@ -227,7 +227,7 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 **Tried and left out:** following a button that moves with the cursor and clicking it there: kept the order better, but hit the neighbour 3 times in 48.
 
 **Open or unsteady**
-- Under X11 clicks are lost when the user moves in that very moment: 179 of 600 → 170 of 600. The user's own clicks all land.
+- Under X11 clicks were lost when the user, over another window, moved in that very moment (179 of 600, still 170 after G3): such an app looks where the pointer is only when it gets to the click, and the user's motion had taken it away. A left click there now holds the pointer for 16 ms as a drag does. `tests/x11_click.py`: 9 of 160 → 2 of 240; with their clicks as well 23 of 300 → 0 of 300. Price: while they move, their pointer shows another picture in about 23 % of the frames of those clicks instead of 6 % (X11 apps only). Double and right clicks go as before.
 - Firefox, numbers from one look clicked while the list shifts: sometimes the neighbour (old 2 of 11, new alike).
 - `tests/arrive.py`: 82 % seen within two frames, it wants 90; all 80 clicks seen.
 - `tests/pointer.py` can miss its least number of hits when very busy (5 hits, no miss).
