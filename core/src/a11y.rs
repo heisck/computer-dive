@@ -1317,6 +1317,16 @@ impl Desktop {
         }
     }
 
+    /// What the window last looked at has above its page. None where there is no page, or its place isn't known.
+    pub async fn above_page(&self) -> Option<[f64; 4]> {
+        let (page, was) = (self.page.lock().unwrap().at.clone()?, self.stood.lock().unwrap().0.clone()?);
+        let n = self.last.lock().unwrap().iter().find(|n| n.area.is_some()).cloned()?;
+        let raw = self.extents(page).await?;
+        let [x, y, w, h] = ["x", "y", "w", "h"].map(|k| was[k].as_f64().unwrap_or(0.0));
+        let high = n.area?[1] + (raw.1 - n.raw.1) as f64 * n.scale - y;
+        (high > 0.0 && high < h).then_some([x, y, w, high])
+    }
+
     /// Whether a control is still where it was seen.
     async fn stays(&self, n: &Node) -> bool {
         self.extents(n.at.clone()).await == Some(n.raw)

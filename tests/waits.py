@@ -36,6 +36,10 @@ for name, code in [
     fresh(); go(coming(2500))  # late enough that a slow look on a loaded machine still comes before it
     r, took = go(code); check(name, took, 0.3, 3.8); check("  and what it waited for is there", float("Arrived at last" in r), 1, 1); "Arrived at last" in r or print(r[:1500])
 
+# What the browser's own bars do is nothing that was waited for: here a long address comes to stand in them.
+fresh(); go(coming(2500)); go('page(() => void setTimeout(() => history.replaceState(null, "", "#" + "WM".repeat(200)), 700))')
+r, took = go("wait(5000)"); check("while the browser's own bar changes", took, 0.3, 3.8); check("  and what it waited for is there", float("Arrived at last" in r), 1, 1)
+
 fresh()
 _, took = go('click("Subscribe"); say("there"); wait(3000)'); check("words said in between", took, 0, 1.5)
 go(coming(600))
