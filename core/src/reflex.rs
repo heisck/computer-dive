@@ -1,14 +1,16 @@
 //! Reflexes: a small program the model writes once, run locally on every screen frame, so it can play games and track
 //! moving things in milliseconds while the model only coaches.
 use crate::desk::Desk;
+use crate::looks::{Px, Thing};
 use anyhow::{Result, anyhow, bail};
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Runtime};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Default)]
 struct Shot {
@@ -25,6 +27,10 @@ impl Shot {
         }
         let i = (y as usize * self.w + x as usize) * 4;
         Some([self.px[i + 2], self.px[i + 1], self.px[i]])
+    }
+
+    fn whole(&self) -> Px<'_> {
+        Px { px: &self.px, w: self.w, h: self.h }
     }
 }
 
@@ -146,6 +152,116 @@ enum Io {
     Move(f64, f64),
     Button(bool),
     Click(f64, f64),
+    /// Whatever is held down is let go: another program takes over.
+    Free,
+}
+
+/// A program to be run, or to take the place of the one that runs.
+pub struct Order {
+    pub code: String,
+    pub seconds: f32,
+    /// When to report, if it is to play on after that; else it reports when it has ended.
+    pub tell: Option<f32>,
+    /// Ends it as long as somebody waits for its report.
+    pub quit: Arc<AtomicBool>,
+    pub done: oneshot::Sender<(Result<Report>, Option<Strip>)>,
+}
+
+/// The last seconds of a play in small pictures side by side, and what the program did then.
+pub struct Strip {
+    pub told: String,
+    pub rgb: Vec<u8>,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// Pictures for a strip are taken this often, and so many are kept.
+const EACH: Duration = Duration::from_millis(100);
+const KEPT: usize = 50;
+/// How long before the last movement those are from that are shown, in ms.
+const BACK: [f64; 6] = [3500.0, 2200.0, 1300.0, 700.0, 300.0, 0.0];
+
+/// What is needed to tell how it went without another look.
+#[derive(Default)]
+struct Past {
+    taken: Option<Instant>,
+    /// Pixels of the frame to one of a small picture, and its size.
+    step: usize,
+    size: (usize, usize),
+    /// Only what was new: after the end of a game nothing more comes, and the seconds before it stay.
+    pics: VecDeque<(f64, Vec<u8>)>,
+    did: VecDeque<(f64, String, u32)>,
+}
+
+impl Past {
+    fn see(&mut self, s: &Shot, a: Area, k: f64, at: f64) {
+        if self.taken.is_some_and(|t| t.elapsed() < EACH) {
+            return;
+        }
+        self.taken = Some(Instant::now());
+        let c = |v: i32, most: usize| ((v as f64 * k).round().max(0.0) as usize).min(most);
+        let (x0, y0, x1, y1) = (c(a.x, s.w), c(a.y, s.h), c(a.x + a.w, s.w), c(a.y + a.h, s.h));
+        let step = (x1 - x0).div_ceil(400).max((y1 - y0).div_ceil(260)).max(1);
+        let (w, h) = ((x1 - x0) / step, (y1 - y0) / step);
+        let half = step / 2;
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                // Four of the pixels it stands for: all of them would take a good part of the frame's time, and one alone misses what is thin.
+                let at = |dx: usize, dy: usize| ((y0 + y * step + dy) * s.w + x0 + x * step + dx) * 4;
+                let four = [at(0, 0), at(half, 0), at(0, half), at(half, half)];
+                rgb.extend([2, 1, 0].map(|c| (four.iter().map(|i| s.px[i + c] as u16).sum::<u16>() / 4) as u8));
+            }
+        }
+        let same = (step, (w, h)) == (self.step, self.size) && self.pics.back().is_some_and(|p| p.1.as_chunks::<3>().0.iter().zip(rgb.as_chunks::<3>().0).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 24)).count() < 6);
+        if (w, h) != self.size {
+            self.pics.clear();
+        }
+        (self.step, self.size) = (step, (w, h));
+        if !same {
+            self.pics.push_back((at, rgb));
+            if self.pics.len() > KEPT {
+                self.pics.pop_front();
+            }
+        }
+    }
+
+    fn act(&mut self, at: f64, what: String) {
+        // Moving on, or the same again, is one thing.
+        let kind = |w: &str| w.split(' ').next().unwrap_or_default().to_string();
+        match self.did.back_mut().filter(|d| d.1 == what || what.starts_with("move") && kind(&d.1) == "move") {
+            Some(d) => *d = (at, what, d.2 + 1),
+            None => self.did.push_back((at, what, 1)),
+        }
+        if self.did.len() > 24 {
+            self.did.pop_front();
+        }
+    }
+
+    fn strip(&self) -> Option<Strip> {
+        let end = self.pics.back()?.0;
+        let mut which: Vec<usize> = BACK.iter().map(|b| self.pics.iter().rposition(|p| p.0 <= end - b).unwrap_or(0)).collect();
+        which.dedup();
+        let ((w, h), across) = (self.size, which.len().min(3));
+        let down = which.len().div_ceil(3);
+        // A line between them.
+        let (cw, ch) = (w + 4, h + 4);
+        let mut rgb = vec![255u8; cw * across * ch * down * 3];
+        for (n, i) in which.iter().enumerate() {
+            for (y, row) in self.pics[*i].1.chunks_exact(w * 3).enumerate() {
+                let at = ((n / 3 * ch + y) * cw * across + n % 3 * cw) * 3;
+                rgb[at..at + w * 3].copy_from_slice(row);
+            }
+        }
+        let s = |ms: f64| format!("{:.2}", ms / 1000.0);
+        let did: Vec<String> = self.did.iter().map(|(t, d, n)| format!("{} {d}{}", s(*t), if *n > 1 { format!(" (the last of {n})") } else { String::new() })).collect();
+        let told = format!(
+            "how the play went, up to the last thing that moved, left to right, then the row below, at {} s of it; places are not to be read off these. What the program did last: {}",
+            which.iter().map(|i| s(self.pics[*i].0)).collect::<Vec<_>>().join(", "),
+            if did.is_empty() { "nothing".into() } else { did.join("; ") }
+        );
+        Some(Strip { told, rgb, w: cw * across, h: ch * down })
+    }
 }
 
 #[derive(Default, Debug, serde::Serialize)]
@@ -162,6 +278,9 @@ pub struct Report {
     /// x, y, w, h on screen.
     pub area: [i32; 4],
     pub log: Vec<String>,
+    /// What it kept from frame to frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem: Option<serde_json::Value>,
 }
 
 const PRELUDE: &str = "globalThis.console={log:(...a)=>io.log(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))};";
@@ -175,263 +294,397 @@ const PRESS: Duration = Duration::from_millis(8);
 /// Clicks closer together than this have the pointer stay among them.
 const RAPID: Duration = Duration::from_millis(60);
 
-/// Runs `code` (which must define `frame(s, io)`) until it stops itself, time runs out, `cancel` moves on from `epoch`, or `quit` is set.
-pub async fn run(desk: Arc<Desk>, code: String, area: Option<[i32; 4]>, seconds: f32, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>) -> Result<Report> {
-    let frames = desk.frames().await?;
-    let (tx, mut rx) = mpsc::unbounded_channel::<(Io, u64)>();
-    let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (lat_tx, mut lat_rx) = mpsc::unbounded_channel::<f32>();
-    let d2 = desk.clone();
-    let (c3, q3, left) = (cancel.clone(), quit.clone(), waiting.clone());
-    let pump = tokio::spawn(async move {
-        let mut down: Vec<u32> = vec![];
-        let mut held = false;
-        // A program that moves the pointer wants it to be there; one that only clicks, and not all the time, can leave it to the user.
-        let mut stays = false;
-        let mut clicked = false;
-        let mut n = 0u32;
-        let mut pressed = tokio::time::Instant::now() - PRESS;
-        while let Some((io, ts)) = rx.recv().await {
-            left.fetch_sub(1, Ordering::Relaxed);
-            // Stopped: what was still to come is dropped, and only what is held down is let go.
-            if c3.load(Ordering::Relaxed) != epoch || q3.load(Ordering::Relaxed) {
-                break;
-            }
-            n += 1;
-            let _ = match io {
-                Io::Key(k, d) => {
-                    down.retain(|x| *x != k);
-                    if d {
-                        down.push(k)
-                    }
-                    d2.sym(k, d).await
-                }
-                Io::Move(x, y) => {
-                    stays = true;
-                    d2.move_to(x, y).await
-                }
-                Io::Click(x, y) => {
-                    // Coming and going between clicks takes a page longer than the clicks themselves.
-                    stays |= clicked && pressed.elapsed() < RAPID;
-                    clicked = true;
-                    tokio::time::sleep_until(pressed + PRESS).await;
-                    pressed = tokio::time::Instant::now();
-                    if stays {
-                        let _ = d2.move_to(x, y).await;
-                    }
-                    d2.click(x, y, "left", 1).await
-                }
-                Io::Button(d) => {
-                    if d {
-                        tokio::time::sleep_until(pressed + PRESS).await;
-                        pressed = tokio::time::Instant::now();
-                    }
-                    held = d;
-                    d2.button("left", d).await
-                }
-            };
-            let _ = lat_tx.send((now_us().saturating_sub(ts)) as f32 / 1000.0);
+type Followed = (Thing, Option<(usize, usize)>);
+
+/// What a program sees and works with. It outlives the program: the next one goes on with it.
+struct Table {
+    area: Area,
+    /// Pixels of the frame to one of the screen's.
+    k: f64,
+    shot: RefCell<Shot>,
+    /// When the frame was captured, and the time of the play in ms.
+    ts: Cell<u64>,
+    at: Cell<f64>,
+    stop: RefCell<Option<String>>,
+    log: RefCell<VecDeque<String>>,
+    past: RefCell<Past>,
+    /// Things to be found by their looks, and where each last was.
+    things: RefCell<Vec<Followed>>,
+    tx: mpsc::UnboundedSender<(Io, u64)>,
+    /// Events on their way out.
+    waiting: Arc<AtomicUsize>,
+}
+
+type Js<T> = rquickjs::Result<T>;
+
+impl Table {
+    /// Beyond the limit an event is dropped, and the program sees it as an error.
+    fn send(&self, io: Io, what: String) -> Js<()> {
+        if self.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUE {
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            return Err(rquickjs::Error::new_from_js("event", "event: too many at once"));
         }
-        // Never leave a key or button stuck.
-        for k in down {
-            let _ = d2.sym(k, false).await;
+        self.past.borrow_mut().act(self.at.get(), what);
+        let _ = self.tx.send((io, self.ts.get()));
+        Ok(())
+    }
+
+    /// The part to be searched, in the pixels of the frame, never beyond the play area.
+    fn sub(&self, r: Option<Vec<f64>>) -> Area {
+        let a = self.area;
+        let whole = [a.x, a.y, a.x + a.w, a.y + a.h].map(f64::from);
+        let q = match r.as_deref() {
+            Some([x, y, w, h]) => [x.max(whole[0]), y.max(whole[1]), (x + w).min(whole[2]), (y + h).min(whole[3])],
+            _ => whole,
         }
-        if held {
-            let _ = d2.button("left", false).await;
+        .map(|v| (v * self.k).round() as i32);
+        Area { x: q[0], y: q[1], w: q[2] - q[0], h: q[3] - q[1] }
+    }
+
+    fn shift(&self, b: Blob, q: Area) -> Seen {
+        ((b.0 + q.x) as f64 / self.k, (b.1 + q.y) as f64 / self.k, b.2 as f64 / self.k, b.3 as f64 / self.k, b.4)
+    }
+
+    /// What is there of a colour, or of a thing that was cut out. `one`: the first will do.
+    fn search(&self, what: &str, (tol, r, min): (Option<i32>, Option<Vec<f64>>, Option<i32>), one: bool) -> Vec<Seen> {
+        let sh = &*self.shot.borrow();
+        let Some(n) = what.strip_prefix(THING).and_then(|n| n.parse::<usize>().ok()) else {
+            let Some(c) = colour(what) else { return vec![] };
+            let q = self.sub(r);
+            return blobs(sh, q, |p, _| near(p, c, tol.unwrap_or(24)), min.unwrap_or(12)).into_iter().map(|b| self.shift(b, q)).collect();
+        };
+        let mut things = self.things.borrow_mut();
+        let Some((t, last)) = things.get_mut(n) else { return vec![] };
+        let anywhere = r.is_none();
+        let q = self.sub(r);
+        let [x, y, w, h] = [q.x, q.y, q.w, q.h].map(|v| v.max(0) as usize);
+        let least = min.unwrap_or(65);
+        // Mostly it has only gone a little way, and that is looked over in a fraction of the time.
+        let close = last.filter(|_| one && anywhere).map(|(lx, ly)| {
+            let r = t.w.max(t.h) + 60;
+            let (l, u) = (lx.saturating_sub(r).max(x), ly.saturating_sub(r).max(y));
+            t.all(sh.whole(), [l, u, (lx + t.w + r).min(x + w).saturating_sub(l), (ly + t.h + r).min(y + h).saturating_sub(u)], least)
+        });
+        let got = close.filter(|g| !g.is_empty()).unwrap_or_else(|| t.all(sh.whole(), [x, y, w, h], least));
+        if anywhere {
+            *last = got.first().map(|g| (g.0, g.1));
         }
-        d2.let_go().await;
-        let _ = d2.flush().await;
-        n
-    });
+        got.into_iter().map(|g| (g.0 as f64 / self.k, g.1 as f64 / self.k, t.w as f64 / self.k, t.h as f64 / self.k, g.2)).collect()
+    }
+
+    fn moved(&self, (tol, r, min): (Option<i32>, Option<Vec<f64>>, Option<i32>)) -> Vec<Seen> {
+        let sh = &*self.shot.borrow();
+        if sh.prev.len() != sh.px.len() {
+            return vec![];
+        }
+        let (q, t, prev) = (self.sub(r), tol.unwrap_or(24), &sh.prev);
+        blobs(sh, q, |p, i| !near(p, [prev[i + 2], prev[i + 1], prev[i]], t), min.unwrap_or(12)).into_iter().map(|b| self.shift(b, q)).collect()
+    }
+
+    fn cut(&self, r: Vec<f64>) -> Option<String> {
+        let q = self.sub(Some(r));
+        let sh = self.shot.borrow();
+        let t = Thing::cut(sh.whole(), [q.x, q.y, q.w, q.h].map(|v| v.max(0) as usize))?;
+        let mut all = self.things.borrow_mut();
+        all.push((t, Some((q.x as usize, q.y as usize))));
+        Some(format!("{THING}{}", all.len() - 1))
+    }
+}
+
+const THING: &str = "thing ";
+
+/// Makes a program ready to be called with every frame. `mem`: what the one before it kept.
+fn program<'js>(ctx: &Ctx<'js>, t: &Rc<Table>, code: &str, mem: &str) -> Result<()> {
+    let g = ctx.globals();
+    let (s, io, a, k) = (Object::new(ctx.clone())?, Object::new(ctx.clone())?, t.area, t.k);
+    for (n, v) in [("x", a.x), ("y", a.y), ("w", a.w), ("h", a.h)] {
+        s.set(n, v)?;
+    }
+    let m = t.clone();
+    s.set("px", Function::new(ctx.clone(), move |x: f64, y: f64| m.shot.borrow().at((x * k) as i32, (y * k) as i32).map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])))?)?;
+    let m = t.clone();
+    s.set("find", Function::new(ctx.clone(), one(move |ctx, c, o| m.search(&c, opts(&o), true).first().map(|b| obj(&ctx, *b)).transpose()))?)?;
+    let m = t.clone();
+    s.set("all", Function::new(ctx.clone(), many(move |ctx, c, o| m.search(&c, opts(&o), false).into_iter().map(|b| obj(&ctx, b)).collect()))?)?;
+    let m = t.clone();
+    s.set("moved", Function::new(ctx.clone(), diff(move |ctx, o| m.moved(opts(&o)).into_iter().map(|b| obj(&ctx, b)).collect()))?)?;
+    let m = t.clone();
+    let cut = move |ctx: Ctx<'_>, r: Vec<f64>| m.cut(r).ok_or_else(|| rquickjs::Exception::throw_message(&ctx, "s.cut takes [x, y, w, h] of something that stands out from the ground around it, at least 4 pixels wide and high"));
+    s.set("cut", Function::new(ctx.clone(), cut)?)?;
+    let key = |c: &str| crate::keys::parse(c).map(|k| k.sym).map_err(|_| rquickjs::Error::new_from_js("key name", "key"));
+    for (name, downs) in [("down", &[true][..]), ("up", &[false][..]), ("tap", &[true, false][..])] {
+        let m = t.clone();
+        let press = move |k: String| -> Js<()> {
+            let sym = key(&k)?;
+            downs.iter().enumerate().try_for_each(|(i, d)| if i == 0 { m.send(Io::Key(sym, *d), format!("{name} {k}")) } else { m.waiting.fetch_add(1, Ordering::Relaxed); let _ = m.tx.send((Io::Key(sym, *d), m.ts.get())); Ok(()) })
+        };
+        io.set(name, Function::new(ctx.clone(), press)?)?;
+    }
+    let m = t.clone();
+    io.set("move", Function::new(ctx.clone(), move |x: f64, y: f64| m.send(Io::Move(x, y), format!("move {x:.0},{y:.0}")))?)?;
+    let (m, last) = (t.clone(), Cell::new((f64::NAN, f64::NAN)));
+    let click = move |ctx: Ctx<'_>, x: f64, y: f64| -> Js<()> {
+        if !(a.x as f64..=(a.x + a.w) as f64).contains(&x) || !(a.y as f64..=(a.y + a.h) as f64).contains(&y) {
+            return Err(rquickjs::Exception::throw_message(&ctx, &format!("{x},{y} is outside the play area, which is x {} to {}, y {} to {} on the screen", a.x, a.x + a.w, a.y, a.y + a.h)));
+        }
+        // Clicking one spot as fast as it goes: enough of them are on their way.
+        if last.replace((x, y)) == (x, y) && m.waiting.load(Ordering::Relaxed) > 6 {
+            return Ok(());
+        }
+        m.send(Io::Click(x, y), format!("click {x:.0},{y:.0}"))
+    };
+    io.set("click", Function::new(ctx.clone(), click)?)?;
+    for (name, d) in [("press", true), ("release", false)] {
+        let m = t.clone();
+        io.set(name, Function::new(ctx.clone(), move || m.send(Io::Button(d), name.into()))?)?;
+    }
+    let m = t.clone();
+    io.set("stop", Function::new(ctx.clone(), move |r: rquickjs::prelude::Opt<String>| *m.stop.borrow_mut() = Some(r.0.unwrap_or_else(|| "finished".into())))?)?;
+    let m = t.clone();
+    let log = move |l: rquickjs::Coerced<String>| {
+        let mut all = m.log.borrow_mut();
+        // How it began and how it ended tell the most.
+        if all.len() >= 30 {
+            all.remove(8);
+        }
+        all.push_back(l.0.chars().take(200).collect());
+    };
+    io.set("log", Function::new(ctx.clone(), log)?)?;
+    g.set("s", s)?;
+    g.set("io", io)?;
+    let err = |e: rquickjs::CaughtError<'_>| anyhow!("{e}");
+    ctx.eval::<(), _>(PRELUDE).catch(ctx).map_err(err)?;
+    g.set("__mem", ctx.json_parse(mem)?)?;
+    ctx.eval::<(), _>(code.as_bytes()).catch(ctx).map_err(err)?;
+    g.get::<_, Function>("frame").map(drop).map_err(|_| anyhow!("the code must define function frame(s, io)"))
+}
+
+/// What the program in use has kept, as JSON.
+fn memory(ctx: &Ctx) -> String {
+    ctx.eval::<Option<String>, _>("JSON.stringify(globalThis.mem ?? {})").ok().flatten().unwrap_or_else(|| "{}".into())
+}
+
+enum Next {
+    Over(String),
+    Other(Order),
+}
+
+/// Runs the programs that come in `orders`, each in the place of the one before it, from one frame to the next, until one stops itself, its time runs
+/// out, `cancel` moves on from `epoch`, or `quit` is set. Gives back how it ended if nobody was waiting to hear it.
+pub async fn run(desk: Arc<Desk>, area: Option<[i32; 4]>, (cancel, epoch): (Arc<AtomicU64>, u64), quit: Arc<AtomicBool>, orders: std::sync::mpsc::Receiver<Order>) -> Option<String> {
+    let mut order = orders.recv().ok()?;
+    let frames = match desk.frames().await {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = order.done.send((Err(e), None));
+            return None;
+        }
+    };
+    let (tx, rx) = mpsc::unbounded_channel::<(Io, u64)>();
+    let (waiting, felt) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(vec![])));
+    let (c3, q3) = (cancel.clone(), quit.clone());
+    let pump = tokio::spawn(pump(desk.clone(), rx, waiting.clone(), felt.clone(), move || c3.load(Ordering::Relaxed) != epoch || q3.load(Ordering::Relaxed)));
     let ((w, h), k) = (desk.size(), desk.dense());
     // Everything the program sees and gives counts from the corner of the screen, as everywhere else.
     let a = area.map(|a| Area { x: a[0], y: a[1], w: a[2], h: a[3] }).unwrap_or(Area { x: 0, y: 0, w: w as i32, h: h as i32 });
     let mut seq = frames.seq.clone();
     let rt = tokio::runtime::Handle::current();
-    let mut rep = tokio::task::spawn_blocking(move || -> Result<Report> {
+    let played = tokio::task::spawn_blocking(move || {
         let start = Instant::now();
-        let shot = Rc::new(RefCell::new(Shot::default()));
-        let (ts, stop, log) = (Rc::new(RefCell::new(0u64)), Rc::new(RefCell::new(None::<String>)), Rc::new(RefCell::new(Vec::<String>::new())));
-        let js = Runtime::new()?;
-        js.set_memory_limit(64 << 20);
-        js.set_max_stack_size(512 << 10);
+        let t = Rc::new(Table { area: a, k, shot: Default::default(), ts: Cell::new(0), at: Cell::new(0.0), stop: Default::default(), log: Default::default(), past: Default::default(), things: Default::default(), tx, waiting });
         // Room to build tables or think a move over, and still over at once when the user says stop.
-        let budget = Rc::new(RefCell::new(Instant::now() + THINK));
-        let b2 = budget.clone();
-        let (c2, q2) = (cancel.clone(), quit.clone());
-        js.set_interrupt_handler(Some(Box::new(move || Instant::now() > *b2.borrow() || c2.load(Ordering::Relaxed) != epoch || q2.load(Ordering::Relaxed))));
-        let cx = Context::full(&js)?;
-        let mut costs = vec![];
-        let mut n = 0u32;
-        let reason = cx.with(|ctx| -> Result<String> {
-            let g = ctx.globals();
-            let (s, io) = (Object::new(ctx.clone())?, Object::new(ctx.clone())?);
-            s.set("x", a.x)?;
-            s.set("y", a.y)?;
-            s.set("w", a.w)?;
-            s.set("h", a.h)?;
-            let sh = shot.clone();
-            s.set("px", Function::new(ctx.clone(), move |x: f64, y: f64| sh.borrow().at((x * k) as i32, (y * k) as i32).map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])))?)?;
-            // The part to be searched, in the pixels of the frame, never beyond the play area.
-            let sub = move |r: Option<Vec<f64>>| {
-                let whole = [a.x, a.y, a.x + a.w, a.y + a.h].map(f64::from);
-                let q = match r.as_deref() {
-                    Some([x, y, w, h]) => [x.max(whole[0]), y.max(whole[1]), (x + w).min(whole[2]), (y + h).min(whole[3])],
-                    _ => whole,
+        let budget = Rc::new(Cell::new(Instant::now() + THINK));
+        let js = {
+            let js = Runtime::new()?;
+            js.set_memory_limit(64 << 20);
+            js.set_max_stack_size(512 << 10);
+            let (b2, c2, q2) = (budget.clone(), cancel.clone(), quit.clone());
+            js.set_interrupt_handler(Some(Box::new(move || Instant::now() > b2.get() || c2.load(Ordering::Relaxed) != epoch || q2.load(Ordering::Relaxed))));
+            js
+        };
+        let ready = |code: &str, mem: &str| -> Result<Context> {
+            budget.set(Instant::now() + THINK);
+            let cx = Context::full(&js)?;
+            cx.with(|ctx| program(&ctx, &t, code, mem))?;
+            Ok(cx)
+        };
+        // A picture to begin with: what is worked out before the first frame may need one, too.
+        {
+            let sh = &mut *t.shot.borrow_mut();
+            (sh.w, sh.h, _) = frames.latest(&mut sh.px);
+        }
+        let mut cx = match ready(&order.code, "{}") {
+            Ok(cx) => cx,
+            Err(e) => {
+                let _ = order.done.send((Err(e), None));
+                return Ok(None);
+            }
+        };
+        let mut done = Some(order.done);
+        seq.mark_changed();
+        loop {
+            let (since, mut costs) = (Instant::now(), vec![]);
+            let report = |reason: String, costs: &mut Vec<f32>, mem: &str| {
+                let mut lat = std::mem::take(&mut *felt.lock().unwrap());
+                let mut c = std::mem::take(costs);
+                lat.sort_by(f32::total_cmp);
+                c.sort_by(f32::total_cmp);
+                Report {
+                    reason, frames: c.len() as u32, seconds: since.elapsed().as_secs_f32(), script_ms_p50: pct(&c, 0.5), script_ms_p95: pct(&c, 0.95), react_ms_p50: pct(&lat, 0.5), react_ms_p95: pct(&lat, 0.95),
+                    inputs: lat.len() as u32, area: [a.x, a.y, a.w, a.h], log: t.log.take().into(), mem: serde_json::from_str(mem).ok().filter(|m| mem.len() < 3000 && *m != serde_json::json!({})),
                 }
-                .map(|v| (v * k).round() as i32);
-                Area { x: q[0], y: q[1], w: q[2] - q[0], h: q[3] - q[1] }
             };
-            let shift = move |b: Blob, q: Area| ((b.0 + q.x) as f64 / k, (b.1 + q.y) as f64 / k, b.2 as f64 / k, b.3 as f64 / k, b.4);
-            let search = move |sh: &Shot, c: &str, tol: Option<i32>, r: Option<Vec<f64>>, min: Option<i32>| -> Vec<Seen> {
-                let Some(c) = colour(c) else { return vec![] };
-                let q = sub(r);
-                blobs(sh, q, |p, _| near(p, c, tol.unwrap_or(24)), min.unwrap_or(12)).into_iter().map(|b| shift(b, q)).collect()
-            };
-            let sh = shot.clone();
-            s.set(
-                "find",
-                Function::new(ctx.clone(), one(move |ctx, c, o| {
-                    let (t, r, m) = opts(&o);
-                    search(&sh.borrow(), &c, t, r, m).first().map(|b| obj(&ctx, *b)).transpose()
-                }))?,
-            )?;
-            let sh = shot.clone();
-            s.set(
-                "all",
-                Function::new(ctx.clone(), many(move |ctx, c, o| {
-                    let (t, r, m) = opts(&o);
-                    search(&sh.borrow(), &c, t, r, m).into_iter().map(|b| obj(&ctx, b)).collect()
-                }))?,
-            )?;
-            let sh = shot.clone();
-            s.set(
-                "moved",
-                Function::new(ctx.clone(), diff(move |ctx, o| {
-                    let (t, r, m) = opts(&o);
-                    let sh = sh.borrow();
-                    if sh.prev.len() != sh.px.len() {
-                        return Ok(vec![]);
+            let next = cx.with(|ctx| -> Result<Next> {
+                let g = ctx.globals();
+                let (s, io, f): (Object, Object, Function) = (g.get("s")?, g.get("io")?, g.get("frame")?);
+                loop {
+                    // Wait for the next frame, but still call the script every 50 ms on a still screen so timers work.
+                    let r = rt.block_on(tokio::time::timeout(Duration::from_millis(50), seq.changed()));
+                    if matches!(r, Ok(Err(_))) {
+                        bail!("screen capture stopped");
                     }
-                    let (q, t) = (sub(r), t.unwrap_or(24));
-                    let prev = &sh.prev;
-                    blobs(&sh, q, |p, i| !near(p, [prev[i + 2], prev[i + 1], prev[i]], t), m.unwrap_or(12)).into_iter().map(|b| obj(&ctx, shift(b, q))).collect()
-                }))?,
-            )?;
-            let behind = waiting.clone();
-            // Beyond the limit an event is dropped, and the program sees it as an error.
-            let tx = Rc::new(move |e: (Io, u64)| -> rquickjs::Result<()> {
-                if waiting.fetch_add(1, Ordering::Relaxed) >= QUEUE {
-                    waiting.fetch_sub(1, Ordering::Relaxed);
-                    return Err(rquickjs::Error::new_from_js("event", "event: too many at once"));
+                    if cancel.load(Ordering::Relaxed) != epoch {
+                        return Ok(Next::Over("stopped by the user".into()));
+                    }
+                    if quit.load(Ordering::Relaxed) || done.is_some() && order.quit.load(Ordering::Relaxed) {
+                        return Ok(Next::Over("ended".into()));
+                    }
+                    if since.elapsed().as_secs_f32() > order.seconds {
+                        return Ok(Next::Over("time is up".into()));
+                    }
+                    if order.tell.is_some_and(|n| since.elapsed().as_secs_f32() > n) && let Some(d) = done.take() {
+                        let _ = d.send((Ok(report("it plays on".into(), &mut costs, &memory(&ctx))), t.past.borrow().strip()));
+                    }
+                    if let Ok(o) = orders.try_recv() {
+                        return Ok(Next::Other(o));
+                    }
+                    {
+                        let mut sh = t.shot.borrow_mut();
+                        let sh = &mut *sh;
+                        std::mem::swap(&mut sh.px, &mut sh.prev);
+                        let ts;
+                        (sh.w, sh.h, ts) = frames.latest(&mut sh.px);
+                        t.ts.set(if r.is_ok() { ts } else { now_us() });
+                        t.at.set(start.elapsed().as_secs_f64() * 1000.0);
+                        t.past.borrow_mut().see(sh, a, k, t.at.get());
+                    }
+                    let began = Instant::now();
+                    budget.set(began + THINK);
+                    s.set("t", t.at.get())?;
+                    f.call::<_, ()>((s.clone(), io.clone())).catch(&ctx).map_err(|e| anyhow!("{e}"))?;
+                    costs.push(began.elapsed().as_secs_f32() * 1000.0);
+                    if let Some(r) = t.stop.borrow_mut().take() {
+                        return Ok(Next::Over(r));
+                    }
                 }
-                let _ = tx.send(e);
-                Ok(())
             });
-            let key = |c: &str| crate::keys::parse(c).map(|k| k.sym).map_err(|_| rquickjs::Error::new_from_js("key name", "key"));
-            for (name, downs) in [("down", &[true][..]), ("up", &[false][..]), ("tap", &[true, false][..])] {
-                let (tx, ts) = (tx.clone(), ts.clone());
-                io.set(
-                    name,
-                    Function::new(ctx.clone(), move |k: String| -> rquickjs::Result<()> {
-                        let k = key(&k)?;
-                        for d in downs {
-                            tx((Io::Key(k, *d), *ts.borrow()))?;
+            budget.set(Instant::now() + THINK);
+            let mem = cx.with(|ctx| memory(&ctx));
+            match next {
+                Ok(Next::Other(new)) => match ready(&new.code, &mem) {
+                    Ok(other) => {
+                        t.waiting.fetch_add(1, Ordering::Relaxed);
+                        let _ = t.tx.send((Io::Free, now_us()));
+                        t.log.borrow_mut().clear();
+                        (cx, done) = (other, Some(new.done));
+                        order = Order { done: oneshot::channel().0, ..new };
+                    }
+                    // The one before is better than none.
+                    Err(e) => {
+                        let _ = new.done.send((Err(anyhow!("{e}; the one before it plays on")), None));
+                    }
+                },
+                end => {
+                    let how = end.map(|n| if let Next::Over(r) = n { r } else { String::new() });
+                    let strip = t.past.borrow().strip();
+                    // What is still on its way out belongs to it.
+                    let until = Instant::now() + Duration::from_millis(500);
+                    while t.waiting.load(Ordering::Relaxed) > 0 && !quit.load(Ordering::Relaxed) && cancel.load(Ordering::Relaxed) == epoch && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    let r = how.map(|h| report(h, &mut costs, &mem));
+                    return Ok::<_, anyhow::Error>(match done {
+                        Some(d) => {
+                            let _ = d.send((r, strip));
+                            None
                         }
-                        Ok(())
-                    })?,
-                )?;
-            }
-            let (t2, ts2) = (tx.clone(), ts.clone());
-            io.set("move", Function::new(ctx.clone(), move |x: f64, y: f64| t2((Io::Move(x, y), *ts2.borrow())))?)?;
-            let (t2, ts2) = (tx.clone(), ts.clone());
-            let last = std::cell::Cell::new((f64::NAN, f64::NAN));
-            io.set(
-                "click",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>, x: f64, y: f64| -> rquickjs::Result<()> {
-                    if !(a.x as f64..=(a.x + a.w) as f64).contains(&x) || !(a.y as f64..=(a.y + a.h) as f64).contains(&y) {
-                        return Err(rquickjs::Exception::throw_message(&ctx, &format!("{x},{y} is outside the play area, which is x {} to {}, y {} to {} on the screen", a.x, a.x + a.w, a.y, a.y + a.h)));
-                    }
-                    let t = *ts2.borrow();
-                    // Clicking one spot as fast as it goes: enough of them are on their way.
-                    if last.replace((x, y)) == (x, y) && behind.load(Ordering::Relaxed) > 6 {
-                        return Ok(());
-                    }
-                    t2((Io::Click(x, y), t))
-                })?,
-            )?;
-            for (name, d) in [("press", true), ("release", false)] {
-                let (t2, ts2) = (tx.clone(), ts.clone());
-                io.set(name, Function::new(ctx.clone(), move || t2((Io::Button(d), *ts2.borrow())))?)?;
-            }
-            let st = stop.clone();
-            io.set("stop", Function::new(ctx.clone(), move |r: rquickjs::prelude::Opt<String>| *st.borrow_mut() = Some(r.0.unwrap_or_else(|| "finished".into())))?)?;
-            let lg = log.clone();
-            io.set(
-                "log",
-                Function::new(ctx.clone(), move |m: rquickjs::Coerced<String>| {
-                    let mut l = lg.borrow_mut();
-                    if l.len() < 30 {
-                        l.push(m.0.chars().take(200).collect());
-                    }
-                })?,
-            )?;
-            g.set("s", s.clone())?;
-            g.set("io", io.clone())?;
-            let err = |e: rquickjs::CaughtError<'_>| anyhow!("{e}");
-            ctx.eval::<(), _>(PRELUDE).catch(&ctx).map_err(err)?;
-            ctx.eval::<(), _>(code.as_bytes()).catch(&ctx).map_err(err)?;
-            let f: Function = g.get("frame").map_err(|_| anyhow!("the code must define function frame(s, io)"))?;
-            seq.mark_changed();
-            loop {
-                // Wait for the next frame, but still call the script every 50 ms on a still screen so timers work.
-                let r = rt.block_on(tokio::time::timeout(Duration::from_millis(50), seq.changed()));
-                if matches!(r, Ok(Err(_))) {
-                    bail!("screen capture stopped");
-                }
-                if cancel.load(Ordering::Relaxed) != epoch {
-                    return Ok("stopped by the user".into());
-                }
-                if quit.load(Ordering::Relaxed) {
-                    return Ok("ended".into());
-                }
-                let el = start.elapsed().as_secs_f32();
-                if el > seconds {
-                    return Ok("time is up".into());
-                }
-                {
-                    let mut sh = shot.borrow_mut();
-                    let sh = &mut *sh;
-                    std::mem::swap(&mut sh.px, &mut sh.prev);
-                    let (w, h, t) = frames.latest(&mut sh.px);
-                    (sh.w, sh.h) = (w, h);
-                    *ts.borrow_mut() = if r.is_ok() { t } else { now_us() };
-                }
-                let t = Instant::now();
-                *budget.borrow_mut() = t + THINK;
-                s.set("t", el as f64 * 1000.0)?;
-                f.call::<_, ()>((s.clone(), io.clone())).catch(&ctx).map_err(err)?;
-                costs.push(t.elapsed().as_secs_f32() * 1000.0);
-                n += 1;
-                if let Some(r) = stop.borrow_mut().take() {
-                    return Ok(r);
+                        None => Some(r.map_or_else(|e| e.to_string(), |r| r.reason)),
+                    });
                 }
             }
-        })?;
-        costs.sort_by(f32::total_cmp);
-        Ok(Report { reason, frames: n, seconds: start.elapsed().as_secs_f32(), script_ms_p50: pct(&costs, 0.5), script_ms_p95: pct(&costs, 0.95), log: log.take(), area: [a.x, a.y, a.w, a.h], ..Default::default() })
+        }
     })
-    .await?;
-    let inputs = pump.await.unwrap_or(0);
-    let mut lat = vec![];
-    while let Ok(l) = lat_rx.try_recv() {
-        lat.push(l);
+    .await;
+    let _ = pump.await;
+    played.ok()?.ok()?
+}
+
+/// Carries out what the program does, in order.
+async fn pump(d: Arc<Desk>, mut rx: mpsc::UnboundedReceiver<(Io, u64)>, left: Arc<AtomicUsize>, felt: Arc<Mutex<Vec<f32>>>, over: impl Fn() -> bool) {
+    let mut down: Vec<u32> = vec![];
+    let mut held = false;
+    // A program that moves the pointer wants it to be there; one that only clicks, and not all the time, can leave it to the user.
+    let mut stays = false;
+    let mut clicked = false;
+    let mut pressed = tokio::time::Instant::now() - PRESS;
+    while let Some((io, ts)) = rx.recv().await {
+        // Stopped: what was still to come is dropped, and only what is held down is let go.
+        if over() {
+            break;
+        }
+        let _ = match io {
+            Io::Key(k, press) => {
+                down.retain(|x| *x != k);
+                if press {
+                    down.push(k)
+                }
+                d.sym(k, press).await
+            }
+            Io::Move(x, y) => {
+                stays = true;
+                d.move_to(x, y).await
+            }
+            Io::Click(x, y) => {
+                // Coming and going between clicks takes a page longer than the clicks themselves.
+                stays |= clicked && pressed.elapsed() < RAPID;
+                clicked = true;
+                tokio::time::sleep_until(pressed + PRESS).await;
+                pressed = tokio::time::Instant::now();
+                if stays {
+                    let _ = d.move_to(x, y).await;
+                }
+                d.click(x, y, "left", 1).await
+            }
+            Io::Button(press) => {
+                if press {
+                    tokio::time::sleep_until(pressed + PRESS).await;
+                    pressed = tokio::time::Instant::now();
+                }
+                held = press;
+                d.button("left", press).await
+            }
+            Io::Free => {
+                free(&d, &mut down, &mut held).await;
+                left.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+        };
+        left.fetch_sub(1, Ordering::Relaxed);
+        felt.lock().unwrap().push(now_us().saturating_sub(ts) as f32 / 1000.0);
     }
-    lat.sort_by(f32::total_cmp);
-    if let Ok(r) = &mut rep {
-        (r.inputs, r.react_ms_p50, r.react_ms_p95) = (inputs, pct(&lat, 0.5), pct(&lat, 0.95));
+    free(&d, &mut down, &mut held).await;
+    d.let_go().await;
+    let _ = d.flush().await;
+}
+
+/// Never leaves a key or button stuck.
+async fn free(d: &Desk, down: &mut Vec<u32>, held: &mut bool) {
+    for k in down.drain(..) {
+        let _ = d.sym(k, false).await;
     }
-    rep
+    if std::mem::take(held) {
+        let _ = d.button("left", false).await;
+    }
 }
 
 fn opts(o: &rquickjs::prelude::Opt<Object<'_>>) -> (Option<i32>, Option<Vec<f64>>, Option<i32>) {

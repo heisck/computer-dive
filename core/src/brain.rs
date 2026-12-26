@@ -1127,6 +1127,7 @@ impl Brain {
         if let Some(secs) = past {
             picture = Some(self.app.past(secs).await);
         }
+        let picture = self.app.with_strip(picture).await;
         if self.moved_on(epoch) {
             return self.finish(&m, true);
         }
@@ -1183,6 +1184,8 @@ impl Brain {
         self.thought();
         self.app.unheard.send_replace(false);
         self.app.unwatch();
+        self.app.end_play();
+        self.app.strip.lock().unwrap().take();
         self.hints.lock().unwrap().clear();
         let t = std::mem::take(&mut *self.turn.lock().unwrap());
         if halted && self.again.load(Ordering::SeqCst) {
@@ -1353,6 +1356,7 @@ impl Brain {
                 for r in me.running.lock().unwrap().iter().take_while(|r| !Arc::ptr_eq(r, &d)) {
                     r.end();
                 }
+                me.app.end_play();
                 if let Some(desk) = &me.app.desk {
                     desk.cut();
                 }
@@ -1664,7 +1668,13 @@ impl Brain {
                 self.app.show(v);
                 Value::Null
             }
-            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32, d.quit.clone()).await?.into(),
+            "reflex" if a["code"].is_null() => {
+                if let Some(p) = self.app.end_play() {
+                    p.end().await;
+                }
+                Value::Null
+            }
+            "reflex" => self.app.reflex(a["code"].as_str().unwrap_or_default(), area(&a["area"]), a["seconds"].as_f64().unwrap_or(30.0) as f32, a["tell"].as_f64().map(|t| t as f32), d.quit.clone()).await?.into(),
             "room" => self.app.rooms().await?,
             "when" => self.app.want(a["sound"].as_str().unwrap_or_default(), a["on"] == true)?.into(),
             "listen" => {
@@ -1896,10 +1906,13 @@ with just the answer. A new program waits for this one to end, unless its first 
         if let Some(secs) = past {
             picture = Some(self.app.past(secs).await);
         }
-        if picture.is_none() && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
+        // How a play went says more than how the screen is after it.
+        let strip = self.app.strip.lock().unwrap().is_some();
+        if picture.is_none() && !strip && (shot.is_some() || self.app.blind.load(Ordering::Relaxed) || self.app.untold()) {
             self.app.still().await;
             picture = Some(self.app.screenshot(shot.flatten()).await);
         }
+        let picture = self.app.with_strip(picture).await;
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
         crate::mark("result");
         let Some(picture) = picture else { return Ok(Out::Text(text)) };
