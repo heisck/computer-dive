@@ -1801,8 +1801,7 @@ impl Desktop {
             }
         }
         const WINDOW: u32 = 1;
-        // Firefox tells places in the window's own count, but takes the one to scroll to in pixels of the screen.
-        let k = if self.kit(&page).await == "Chromium" { 1.0 } else { f64::from_bits(self.dense.load(Ordering::Relaxed)) };
+        let k = self.told_in(&page).await;
         let sent = |n: i32| (n as f64 * k).round() as i32;
         let mut asked = false;
         for (n, (at, b)) in some.iter().enumerate() {
@@ -1974,6 +1973,43 @@ impl Desktop {
         let middle = (n.raw.0 + n.raw.2 / 2, n.raw.1 + n.raw.3 / 2, 1u32);
         let Ok(hit) = self.call::<_, Ref>(&frame, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await else { return false };
         hit == n.at || self.property::<Ref>(&hit, ACC, "Parent").await.is_some_and(|p| p == n.at)
+    }
+
+    /// Whether a click on the middle of this would meet another part of the page: a bar that stays at the top while the page goes by underneath, say.
+    /// Chrome guesses at first and only knows when it is asked again a moment later.
+    pub async fn beneath(&self, n: &Node) -> bool {
+        const WINDOW: u32 = 1;
+        let Some(page) = self.page.lock().unwrap().at.clone().filter(|p| p.0 == n.at.0 && !n.rim && n.behind.is_none() && n.raw.2 > 0) else { return false };
+        let middle = (n.raw.0 + n.raw.2 / 2, n.raw.1 + n.raw.3 / 2, WINDOW);
+        let Ok(hit) = self.call::<_, Ref>(&page, "org.a11y.atspi.Component", "GetAccessibleAtPoint", &middle).await else { return false };
+        let round = |at: Ref| async {
+            let mut all = vec![at];
+            while all.len() < 24 && all.last() != Some(&page) && let Some(up) = self.above(all.last().unwrap()).await {
+                all.push(up);
+            }
+            all
+        };
+        let (met, mine) = tokio::join!(round(hit), round(n.at.clone()));
+        // What it is in or stands right beside belongs to it, as the drawing of a tick box does.
+        met.last() == Some(&page) && !met.contains(&n.at) && !mine.contains(&met[0]) && !mine.get(1).is_some_and(|up| *up != page && met.contains(up))
+    }
+
+    /// Scrolls so that this stands in the middle of the page, and gives where it is then.
+    pub async fn centre(&self, n: &Node) -> Option<Node> {
+        const WINDOW: u32 = 1;
+        let page = self.page.lock().unwrap().at.clone()?;
+        let view = self.extents(page.clone()).await?;
+        let k = self.told_in(&page).await;
+        let sent = |n: i32| (n as f64 * k).round() as i32;
+        let to = (WINDOW, sent(n.raw.0), sent(view.1 + (view.3 - n.raw.3) / 2));
+        self.call::<_, bool>(&n.at, "org.a11y.atspi.Component", "ScrollToPoint", &to).await.ok().filter(|gone| *gone)?;
+        let raw = self.still(&n.at, SCROLLED).await?;
+        Some(Node { area: n.area.map(|a| moved(a, n.raw, raw, n.scale)), raw, ..n.clone() })
+    }
+
+    /// Firefox tells places in the window's own count, but takes the one to scroll to in pixels of the screen.
+    async fn told_in(&self, page: &Ref) -> f64 {
+        if self.kit(page).await == "Chromium" { 1.0 } else { f64::from_bits(self.dense.load(Ordering::Relaxed)) }
     }
 
     pub async fn focus(&self, n: &Node) -> bool {

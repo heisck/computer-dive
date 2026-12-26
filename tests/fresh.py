@@ -2,7 +2,7 @@
 Also a request that comes right when it is being emptied. bench/fake-claude.py stands in for the model; no AI is used."""
 from chain import *
 fake = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "fake"); fake.mkdir(); (fake / "claude").symlink_to(REPO / "bench/fake-claude.py"); log = fake / "log"; log.write_text("")
-ASKS = {"see to it that nothing here gets lost": "click('Pin')", "see that it is in bold from now on": "click('Expand quarterly report'); done('The report lies open.')", "undo what was done to it, please and thanks": "click('Pin')"}
+ASKS = {"see to it that nothing here gets lost": "click('Pin')", "see that it is in bold from now on": "click('Pin'); done('The report lies open.')", "undo what was done to it, please and thanks": "click('Pin')"}
 (fake / "asks.json").write_text(json.dumps(ASKS)); first, second, third = ASKS; fails = 0
 def check(ok, *what): global fails; fails += not ok; print("ok  " if ok else "FAIL", *what, flush=True)
 def lines(kind): return [m for m in map(json.loads, log.read_text().splitlines()) if m["sent"] == kind]

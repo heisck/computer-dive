@@ -30,7 +30,7 @@ a = Adw.Application(application_id="org.example.Choices"); a.connect("activate",
     check("one with more than it shows", "type('Sleep after', '75')", "Sleep after=75")
     check("what it hasn't got, with what it has", "type('Style', 'Purple')", 'has no "Purple"', "Follow the system", "Sleep after=75")
     check("and goes on well after that", "type('Style', 'Light')", "Style=Light")
-    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=6000)
+    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=8000)
 elif which == "qt":
     # Its places are counted from below the title bar, and the entries of a drop-down come only once it was opened.
     APP = """
@@ -56,6 +56,7 @@ else:
     check("both in one", "type('Meeting', '2027-03-04T09:05')", "m=2027-03-04T09:05")
     check("what isn't a time is not put anywhere", "type('Start time', 'soon')", "give all of it like 14:30", "m=2027-03-04T09:05")
     check("and is read back as it is given", "log(see('Start time').map(x => x.value).join(), see('Meeting').map(x => x.value).join())", "10:30", "2027-03-04T09:05")
+    check("a field with several lines in it is found", "log(see('Notes')[0].value.split('\\n').length + ' lines,', see('After it').length + ' after')", '2 lines, 1 after')
     check("a drop-down, not the link that has its name in it", "type('Role', 'Editor')", "r=Editor")
     check("a drop-down that a page has made itself, and opens slowly", "type('Colour', 'Green')", "c=Green")
     check("what it hasn't got", "type('Colour', 'Mauve')", 'has no "Mauve"', "Blue", "c=Green")
@@ -68,10 +69,11 @@ else:
     check("what a dialog covers is not pressed, and what to do is told", "click('Rename'); wait(400); click('Save')", "is covered by", "Rename file", "Cancel", "opened Nadia", most=4000)
     check("and the dialog can be used", "click('Apply'); click('Save')", "saved")
     check("all that was typed is in before the next click", "type('Label', 'signup page'); click('Keep')", "kept signup page")
-    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=6000)
+    check("something that isn't there is given up soon", "click('Nowhere')", 'no "Nowhere"', most=8000)
     check("a dialog's button, not the browser's own that closes the window", "click('About'); click('Close')", "shut")
     check("a button behind the dialog that is closing, not the dialog's heading of that name", "click('New entry'); click('Keep entry'); click('New entry')", "entry 2")
     check("words on the page, not the browser's tab with them in its title", "click('Keep entry'); click('Pictures'); wait('Album of May'); click('Album')", "in it")
+    check("what lies under a bar that stays at the top", "click('Read on'); wait('a bar'); click('Tucked away')", "tucked")
     check("what a page only fetches on the way down", "click('Copper kettle')", "took Copper kettle", most=7000)
     check("back up", "scroll('top'); wait(300)")
     check("but not while there is a sign that says to wait", "click('Work'); click('Finished')", "finished")

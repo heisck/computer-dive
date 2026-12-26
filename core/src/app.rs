@@ -2564,15 +2564,17 @@ impl App {
                     f => f,
                 }
             } else {
-                // A name written out beats a tick box that only has it in its own, as rows of a list do.
+                // A name written out beats a tick box that only has it in its own, as rows of a list do, or a tab of the browser.
                 // Nor are plain words as long as what was just pressed is still opening: the entry of that name in its menu is on the way.
-                let words = if late || still > Duration::from_millis(300) { a.find_words(on, !late) } else { None };
-                // A heading least of all: the dialog that is just closing may be called like the button behind it, which comes back only then.
-                let words = words.filter(|w| w.role != "heading" || still > Duration::from_millis(1000) || began.elapsed() > Duration::from_millis(1000));
+                let rested = still > Duration::from_millis(1000) || began.elapsed() > Duration::from_millis(2000);
+                let settled = late || still > Duration::from_millis(300);
+                // Least of all a sentence, or a heading: the dialog that is just closing may be called like the button behind it, which comes back only then.
+                let words = if settled { a.find_words(on, !rested).filter(|w| rested || w.role != "heading") } else { None };
+                let loose = |n: &a11y::Node| (n.rim || matches!(n.role, "checkbox" | "radio" | "switch" | "toggle")) && matching::norm(&n.name) != matching::norm(on);
                 match (named(false)?, words) {
-                    // A tab of the browser with this name somewhere in its own.
-                    (Some(n), Some(w)) if n.rim && !w.rim => Some(w),
-                    (Some(n), Some(w)) if matches!(n.role, "checkbox" | "radio" | "switch" | "toggle") && matching::norm(&w.name) == matching::norm(on) && matching::norm(&n.name) != matching::norm(on) && !w.under => Some(w),
+                    (Some(n), Some(w)) if loose(&n) && !w.under && (n.rim || matching::norm(&w.name) == matching::norm(on)) => Some(w),
+                    // Whether there is such a name isn't known yet.
+                    (Some(n), None) if !settled && numbered.is_none() && loose(&n) => None,
                     (n, w) => n.or(w),
                 }
             }
@@ -2629,20 +2631,22 @@ impl App {
 
     /// Goes down a page that only fetches or shows the rest of itself on the way there, until something of this name comes into view. Back to where it was if nothing does.
     async fn hunt(a: &a11y::Desktop, on: &str) -> bool {
-        let (mut was, mut far) = (a.stock().await, 0.0);
-        for step in [0.8, 50.0, 50.0, 50.0] {
-            let Some(by) = a.turn(step).await.filter(|by| by.abs() > 0.01) else { break };
+        let (mut was, mut far, end) = (a.stock().await, 0.0, Instant::now() + Duration::from_secs(4));
+        while Instant::now() < end
+            && let Some(by) = a.turn(50.0).await
+        {
             far += by;
-            let end = Instant::now() + Duration::from_millis(700);
-            // What is fetched for it comes a moment later.
-            while was == a.stock().await && Instant::now() < end && step > 1.0 {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
             if a.reach(on).await {
                 return true;
             }
-            let now = a.stock().await;
-            if now == was && step > 1.0 {
+            // At its end what is fetched for it comes a moment later.
+            let (at_end, fetched) = (by.abs() < 0.01, Instant::now() + Duration::from_millis(500));
+            let mut now = a.stock().await;
+            while at_end && now == was && Instant::now() < fetched {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                now = a.stock().await;
+            }
+            if at_end && now == was {
                 break;
             }
             was = now;
@@ -2753,7 +2757,13 @@ impl App {
         }
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
-        self.arrive().await;
+        tokio::join!(self.arrive(), a.beneath(n));
+        let freed = if a.beneath(n).await { a.centre(n).await } else { None };
+        let n = freed.as_ref().unwrap_or(n);
+        if let Some(b) = freed.as_ref().and_then(|n| n.area) {
+            self.cursor(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, "click");
+            self.arrive().await;
+        }
         // Nor does the row of a table do by itself what a click on it does.
         let own = button == "left" && count == 1 && !matches!(n.role, "text" | "heading") && !(n.role == "cell" && n.area.is_some()) && !(n.web && n.behind.is_none() && self.desk.is_some());
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.

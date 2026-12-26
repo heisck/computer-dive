@@ -10,8 +10,10 @@ Colour <span role=combobox aria-label=Colour tabindex=0 aria-expanded=false id=c
 <p><button id=load>Report</button> <span id=figure>Total: 100</span></p>
 <ul><li class=row><input type=checkbox aria-label="Select message from Nadia Orlov" id=k><span id=row>Nadia Orlov</span></ul>
 <p><label>Label <input id=lagging></label> <button id=keep>Keep</button> <button id=save1>Save</button> <button id=ask>Rename</button> <button id=slow>Work</button> <button id=info>About</button> <span id=sign></span></p>
-<p><button id=entry>New entry</button> <button id=may>Pictures</button> <span id=album>Album</span></p><dialog id=form><h2>New entry</h2><button id=done>Keep entry</button></dialog>
+<p><button id=entry>New entry</button> <button id=may>Pictures</button> <span id=album>Album</span> <button id=tight>Read on</button> <textarea aria-label=Notes>Two lines,
+the "second" one</textarea> <button>After it</button></p><p><button id=tucked>Tucked away</button></p><dialog id=form><h2>New entry</h2><button id=done>Keep entry</button></dialog>
 <div style="height:900px"></div><div id=end><button>Shown at once</button></div>
+<div id=bar style="position:fixed;top:0;left:0;right:0;height:80px;background:#ffd;z-index:3" hidden>A bar that stays</div>
 <div class=box role=dialog aria-label="About this" id=about hidden><p>Made for a test.</p><button id=shut aria-label=Close>x</button></div>
 <div class=veil id=veil hidden></div><div class=box role=dialog aria-modal=true aria-label="Rename file" id=box hidden><button id=cancel>Cancel</button> <button id=apply>Apply</button></div>
 <script>
@@ -28,6 +30,8 @@ $("save1").onclick=()=>say("saved"); $("ask").onclick=()=>{$("veil").hidden=$("b
 $("info").onclick=()=>setTimeout(()=>$("about").hidden=false,900); $("shut").onclick=()=>{$("about").hidden=true;say("shut")};
 // Keeping takes a moment, and all that time the dialog has the only "New entry" that can be seen by name.
 let entries=0; $("entry").onclick=()=>{ $("form").showModal(); say("entry "+ ++entries) }; $("done").onclick=()=>setTimeout(()=>$("form").close(),500);
+// The page goes by underneath a bar: what lies under it looks to be there and can't be clicked where it is.
+$("tight").onclick=()=>{ $("bar").hidden=false; scrollTo(0,$("tucked").getBoundingClientRect().top+scrollY-30); say("a bar") }; $("tucked").onclick=()=>{ $("bar").hidden=true; say("tucked") };
 $("may").onclick=()=>say("Album of May"); $("album").onclick=()=>say("in it");
 let rows=0; new IntersectionObserver((e)=>{ if(e.at(-1).isIntersecting&&rows<2) setTimeout(()=>{ rows++; for(let i=0;i<12;i++){const b=document.createElement("button");b.textContent=rows==2&&i==5?"Copper kettle":`Thing ${rows}-${i}`;b.style="display:block;margin:20px";b.onclick=()=>say("took "+b.textContent);$("end").before(b)} },250) }).observe($("end"));
 // Every letter costs this field a while, as in a heavy app; what is pressed next finds only what it has by then if nobody waits.
