@@ -46,6 +46,8 @@ pub struct Desk {
     keyed: Mutex<Option<u64>>,
     /// The windows as our extension last told of them; it does so whenever they change.
     known: Mutex<Option<Known>>,
+    /// The window the shell was last told our keys are for; 0 for whatever is in front.
+    meant: AtomicU64,
     /// Told anew.
     told: tokio::sync::Notify,
     /// Every window there has been, and when the last new one was first told of.
@@ -207,7 +209,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), meant: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         d.listen().await?;
         Ok(d)
@@ -521,6 +523,14 @@ impl Desk {
         if down && sym == ESCAPE {
             // Or the shell would take it for the user's, which means stop.
             self.expect(-1.0, -1.0).await;
+        }
+        if down {
+            // Where the user goes meanwhile the shell knows first. After an act of ours it may be that which moved the front.
+            let front = |k: &Known| k.all.iter().find(|w| w["focused"] == true).and_then(|w| w["id"].as_u64());
+            let id = self.known.lock().unwrap().as_ref().filter(|k| k.acts == self.acts.load(Ordering::SeqCst)).and_then(front).unwrap_or(0);
+            if self.meant.swap(id, Ordering::SeqCst) != id {
+                self.tell("KeysFor", &(id,)).await;
+            }
         }
         *self.keyed.lock().unwrap() = Some(clock());
         self.send("NotifyKeyboardKeysym", &(sym, down)).await

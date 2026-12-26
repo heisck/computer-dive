@@ -14,6 +14,10 @@ export class Keys {
     _known = new WeakSet();
     /** @type {any} */
     _had = null;
+    /** Whether the one that has it is another program's and was there before the last one got it. */
+    _others = false;
+    /** The number of the window that is in front as far as those who send our keys know, or 0: they hear of a change a moment later. */
+    meant = 0;
 
     /** @param {() => boolean} used whether anything that uses us is running */
     constructor(used) {
@@ -31,15 +35,19 @@ export class Keys {
         // For a moment nothing has it, on the way from one to the next.
         if (!window)
             return;
-        if (this._had && this._had !== window && this._known.has(window) && this._had.get_pid() !== window.get_pid())
-            this._leftAt = GLib.get_monotonic_time();
+        if (this._had !== window) {
+            this._others = !!this._had && this._known.has(window) && this._had.get_pid() !== window.get_pid();
+            if (this._others)
+                this._leftAt = GLib.get_monotonic_time();
+        }
         this._known.add(window);
         this._had = window;
     }
 
     /** Whether it was made for the window before. Only ours: the user knows where they type. @param {any} event */
     _late(event) {
-        const late = event.type() === Clutter.EventType.KEY_PRESS && event.get_time_us() < this._leftAt && this._used() && event.get_source_device()?.get_device_name() === OURS;
+        const unaware = this._others && this.meant && this.meant !== this._had?.get_id();
+        const late = event.type() === Clutter.EventType.KEY_PRESS && (event.get_time_us() < this._leftAt || unaware) && this._used() && event.get_source_device()?.get_device_name() === OURS;
         if (late)
             console.warn('computer-dive: a key that was meant for the window before did not go to the one in front now');
         return late;

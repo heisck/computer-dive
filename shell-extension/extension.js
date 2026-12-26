@@ -19,6 +19,7 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="OpenApp"><arg type="s" name="id" direction="in"/><arg type="b" name="another" direction="in"/><arg type="b" direction="out"/></method>
   <method name="WindowAction"><arg type="t" name="id" direction="in"/><arg type="s" name="what" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Expect"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/></method>
+  <method name="KeysFor"><arg type="t" name="id" direction="in"/></method>
   <method name="ExpectSession"/>
   <method name="Tap"><arg type="d" name="x" direction="in"/><arg type="d" name="y" direction="in"/><arg type="s" name="button" direction="in"/><arg type="u" name="count" direction="in"/><arg type="b" direction="out"/></method>
   <method name="Drag"><arg type="a(dd)" name="path" direction="in"/><arg type="b" direction="out"/></method>
@@ -55,7 +56,7 @@ export default class ComputerDive extends Extension {
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
-        this._keys = new Keys(() => this._clients.size > 0);
+        const keys = this._keys = new Keys(() => this._clients.size > 0);
         const sharing = this._sharing = new Sharing();
         // Told as they change while somebody uses us, so that nobody has to ask before every step.
         const tell = () => this._clients.size && windows.changed() && this._signal('Windows', new GLib.Variant('(ts)', [windows.n, windows.text]));
@@ -69,6 +70,7 @@ export default class ComputerDive extends Extension {
             OpenApp: (id, another) => new GLib.Variant('(b)', [windows.open(id, another)]),
             WindowAction: (id, what) => new GLib.Variant('(b)', [windows.act(Number(id), what)]),
             Expect: (x, y) => takeover.expect(x, y),
+            KeysFor: id => void (keys.meant = Number(id)),
             ExpectSession: () => (hand.ready(), sharing.expect()),
             Tap: async (x, y, button, count) => new GLib.Variant('(b)', [await hand.tap(x, y, button, count)]),
             Drag: async path => new GLib.Variant('(b)', [await hand.drag(path)]),

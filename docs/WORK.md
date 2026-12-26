@@ -432,6 +432,15 @@ Then two more readings, of these corrections and of the joined whole:
 | A button that had moved out of sight was clicked where it had been. | before |
 | Dragging between a name and a place: bringing the named end into view moves the page, and the place is another one then. It is refused and said. | this work |
 
+And from reading every run of the last comparison that was slower, and every act that failed in the last timings:
+
+| What was wrong | Since |
+|---|---|
+| A page that makes its whole list anew after each click ended the program at the second button told of before ("has moved out of sight"), which cost the AI another two rounds: 2 of 3 runs with buttons that have only a picture. If the page says the very same in the same places, the numbers stay as they were; where a row went, nothing is pressed. `tests/redrawn.py`: before, 8 of 12 wrong. | before, for numbers |
+| In such a page the next button of a list could be pressed in the moment it was replaced: the press was lost and said to be done. What follows in a list of a page now comes 280 ms after the press before. | this work |
+| A key made just after the user's window had come up, and before that was known to us, went into it: one Backspace took a letter of theirs, seen once in the full check (`tests/unmeant.py`), not in 4 repeats. The desktop is now told which window our keys are for and drops them where another program's is in front (`KeysFor` in `shell-extension/extension.js`): not seen again in 8 runs. | before |
+| A page with a bar that stays at the top was always "screen 1.0", and where only that bar could be read it didn't scroll: "already at the end, nothing moved". `tests/scrolled.py`: before, 5 of 7 wrong, now none in Chrome and Firefox. | before |
+
 **Left as it is:** on a computer with three times the work it can do, an address typed into a tab that Firefox was still opening arrived cut short once in 24 times. `open(…)`, which is what the AI is told to use, doesn't type.
 
 **Left as it is:** double, right and middle clicks into X11 apps can still be lost while the user moves the mouse in that very moment; a single left click no longer is.
