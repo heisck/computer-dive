@@ -229,7 +229,7 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 **Open or unsteady**
 - Under X11 clicks were lost when the user, over another window, moved in that very moment (179 of 600, still 170 after G3): such an app looks where the pointer is only when it gets to the click, and the user's motion had taken it away. A left click there now holds the pointer for 16 ms as a drag does. `tests/x11_click.py`: 9 of 160 → 2 of 240; with their clicks as well 23 of 300 → 0 of 300. Price: while they move, their pointer shows another picture in about 23 % of the frames of those clicks instead of 6 % (X11 apps only). Double and right clicks go as before.
 - Firefox, numbers from one look clicked while the list shifts: hit the neighbour now and then (old 2 of 11, new alike). Corrected since, see the last part.
-- `tests/arrive.py`: 82 % seen within two frames, it wants 90; all 80 clicks seen.
+- `tests/arrive.py`: on the last version, with the computer busy (load 18 to 23), 94 % seen within two frames and 97 % at 125 %; it wants 90. Busier still it can fall below that (88 % once).
 - `tests/pointer.py` can miss its least number of hits when very busy (5 hits, no miss).
 - GTK click by place and drag have no figures: the bench pressed beside its pad in half the rounds. Corrected, not run again.
 
@@ -346,6 +346,15 @@ Four readings of the whole change, each of one part, before it is let out. Every
 | A click by place followed by typing failed where the click had brought up another window. | this work |
 | A window told to go to a side in the moment it was being made stayed where it opened, and was said to have gone. It is placed once it is drawn. `tests/arrange.py`: wrong 7 of 10 → 0 of 10. | before |
 | Ctrl+A and Backspace right after a press that hands over to another program's window could reach that window and take the user's text: the input method gives a key to whatever has the keyboard once it is done with it. Such a key of ours is dropped now (`shell-extension/keys.js`); the user's own never are, nor those for a new window. `tests/unmeant.py`. | before |
+
+Then two more readings, of these corrections and of the joined whole:
+
+| What was wrong | Since |
+|---|---|
+| "Remove 1, Remove 2, Save": Save came before the second Remove, which was pressed by its own action and that comes 250 ms later. What follows such a press now comes after it. `tests/after_own.py`. | this work |
+| A click by place whose window didn't come up at once: if the user went to a window of theirs that covers that place, the text went into it. | this work |
+| A button that had moved out of sight was clicked where it had been. | before |
+| Dragging between a name and a place: bringing the named end into view moves the page, and the place is another one then. It is refused and said. | this work |
 
 **Left as it is:** on a computer with three times the work it can do, an address typed into a tab that Firefox was still opening arrived cut short once in 24 times. `open(…)`, which is what the AI is told to use, doesn't type.
 
