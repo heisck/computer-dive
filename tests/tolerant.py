@@ -55,12 +55,12 @@ def run(app):
     o = Gtk.Button(label="Choose"); o.connect("clicked", pick); box.prepend(o)
     w.set_child(None); s = Gtk.ScrolledWindow(); s.set_child(box); w.set_default_size(300, 500); w.set_child(s)
     w.present()
-PICK = """
+PICK = '''
 import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk
 def run(app):
     w = Gtk.ApplicationWindow(application=app, title="Pick one"); b = Gtk.Button(label="Take it"); b.connect("clicked", lambda _: app.quit()); w.set_child(b); w.present()
 a = Gtk.Application(application_id="org.example.Pick"); a.connect("activate", run); a.run()
-"""
+'''
 a = Gtk.Application(application_id="org.example.Keys"); a.connect("activate", run); a.run()
 """
 app = subprocess.Popen(["/usr/bin/python3", "-c", APP], stdout=subprocess.PIPE, text=True)
@@ -91,7 +91,7 @@ pressed("made anew under the same number", 'const id = see().find(x => x.name ==
 pressed("a number without its letter", 'click(see().find(x => x.name === "Refresh").id.slice(1))', ["Refresh"])
 check("another window by another name", 'window("raise", "keys"); window("raise", "Keys and Things"); log("came")', "came")
 pressed("far below what shows", 'click("Far Away")', ["Far Away"])
-pressed("after a dialog of another program has closed, its opener is gone on in", 'click("Choose"); wait("Take it"); click("Take it"); wait(700); click("Refresh")', ["Choose", "Refresh"] if False else ["Pick", "Refresh"])
+pressed("after a dialog of another program has closed, its opener is gone on in", 'click("Choose"); wait("Take it"); click("Take it"); wait(700); click("Refresh")', ["Pick", "Refresh"])
 check("a program is opened by its command", 'log(open("quillcmd"))', "")
 check("and it is in front", 'log(see().length >= 0 && room() !== null); wait("Fancy Writer"); log("there")', "there")
 app.kill()
