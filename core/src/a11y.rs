@@ -951,6 +951,7 @@ impl Desktop {
         let sheet_now = match &grid { Some(g) => self.sheet(g).await, None => None };
         let options: HashMap<Ref, (String, Vec<String>)> = drops.iter().map(|i| i.0.clone()).zip(options).collect();
         let busy = page.is_some_and(|p| bits(&p.9) >> BUSY & 1 == 1);
+        crate::mark(if busy { "busy" } else { "loaded" });
         let mut page_now = Page { at: at.clone(), url, tabs, tab, strip, frame: Some(frame.clone()), bar: None, screens, busy };
         let off = mine.map(|w| {
             let [x, y, wide, high] = ["x", "y", "w", "h"].map(|k| w[k].as_f64().unwrap_or(0.0));

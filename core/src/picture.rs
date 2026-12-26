@@ -138,6 +138,22 @@ pub fn sheet(all: &[Arc<Vec<u8>>]) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgb, (w * across) as u32, (h * down) as u32))
 }
 
+/// A picture as it was written down, with another below it.
+pub fn below(top: &[u8], (low, lw, lh): (&[u8], usize, usize)) -> Option<(Vec<u8>, usize, usize)> {
+    let (rgb, tw, th) = match webp::Decoder::new(top).decode() {
+        Some(p) if !p.is_alpha() => (p.to_vec(), p.width() as usize, p.height() as usize),
+        _ => {
+            let p = image::load_from_memory(top).ok()?.into_rgb8();
+            (p.to_vec(), p.width() as usize, p.height() as usize)
+        }
+    };
+    let w = tw.max(lw);
+    let mut out = vec![0; w * (th + lh) * 3];
+    let rows = rgb.chunks_exact(tw * 3).chain(low.chunks_exact(lw * 3));
+    out.chunks_exact_mut(w * 3).zip(rows).for_each(|(to, row)| to[..row.len()].copy_from_slice(row));
+    Some((out, w, th + lh))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

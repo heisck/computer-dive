@@ -356,7 +356,8 @@ impl Watch {
             // Most of it moves all the time: whatever came of it is somewhere in there, and nobody can tell when it is over.
             let blind = m.busy > 0.3;
             let (from, quiet) = match m.far > SAME {
-                false => (done, if blind { 200 } else { 450 }),
+                _ if blind => (done, 200),
+                false => (done, 450),
                 // What moved before the action was over may have been the way to it, such as scrolling there.
                 true if m.faint < done => (done, 300),
                 true => (m.faint, if m.far > NEW { 150 } else { 300 }),
