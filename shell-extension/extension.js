@@ -55,7 +55,7 @@ export default class ComputerDive extends Extension {
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
-        this._keys = new Keys();
+        this._keys = new Keys(() => this._clients.size > 0);
         const sharing = this._sharing = new Sharing();
         // Told as they change while somebody uses us, so that nobody has to ask before every step.
         const tell = () => this._clients.size && windows.changed() && this._signal('Windows', new GLib.Variant('(ts)', [windows.n, windows.text]));

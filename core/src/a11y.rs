@@ -202,6 +202,8 @@ pub struct Desktop {
     had: Mutex<HashMap<u32, Was>>,
     /// How many looks there have been.
     looks: AtomicU32,
+    /// How many times a page was moved to bring something into view.
+    scrolled: AtomicU32,
     /// Plain words in it and where they are: much that can be pressed doesn't say so.
     words: Mutex<Vec<Node>>,
     /// Where its empty cells are.
@@ -269,7 +271,7 @@ impl Desktop {
         // Electron and Chromium apps only describe themselves once something says it is reading.
         let status = ("org.a11y.Status", "IsEnabled", zbus::Variant::from(true));
         let _ = session.call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.freedesktop.DBus.Properties"), "Set", &status).await;
-        Ok(Desktop { own: Default::default(), had: Default::default(), looks: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
+        Ok(Desktop { own: Default::default(), had: Default::default(), looks: Default::default(), scrolled: Default::default(), dense: AtomicU64::new(1f64.to_bits()), pids: Default::default(), bus, ids: Default::default(), last: Default::default(), words: Default::default(), gaps: Default::default(), text: Default::default(), kits: Default::default(), lines: Default::default(), roused: Default::default(), page: Default::default(), stood: Default::default() })
     }
 
     async fn call<B, R>(&self, at: &Ref, iface: &str, method: &str, body: &B) -> Result<R>
@@ -1403,6 +1405,11 @@ impl Desktop {
         Some(n)
     }
 
+    /// How many times a page was moved to bring something into view: places on it from before are others since.
+    pub fn scrolls(&self) -> u32 {
+        self.scrolled.load(Ordering::Relaxed)
+    }
+
     /// Whether it isn't where it was found any more.
     pub async fn shifted(&self, n: &Node) -> bool {
         n.area.is_some() && self.extents(n.at.clone()).await.is_some_and(|b| b != n.raw)
@@ -1548,6 +1555,7 @@ impl Desktop {
         if !self.call::<_, bool>(&at, "org.a11y.atspi.Component", "ScrollTo", &(ANYWHERE,)).await.unwrap_or(false) {
             return false;
         }
+        self.scrolled.fetch_add(1, Ordering::Relaxed);
         let end = Instant::now() + Duration::from_millis(600);
         while self.state(&at).await >> SHOWING & 1 == 0 {
             if Instant::now() > end {

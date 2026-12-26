@@ -4,6 +4,9 @@ import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+/** What Mutter calls the keyboard that keys sent over the bus come from. */
+const OURS = 'Virtual keyboard device for seat';
+
 export class Keys {
     /** When the keyboard last went to another program's window that was there before. */
     _leftAt = 0;
@@ -12,7 +15,9 @@ export class Keys {
     /** @type {any} */
     _had = null;
 
-    constructor() {
+    /** @param {() => boolean} used whether anything that uses us is running */
+    constructor(used) {
+        this._used = used;
         global.get_window_actors().forEach((/** @type {any} */ a) => this._known.add(a.meta_window));
         this._had = global.display.focus_window;
         this._focus = global.display.connect('notify::focus-window', () => this._went(global.display.focus_window));
@@ -34,7 +39,10 @@ export class Keys {
 
     /** Whether it was made for the window before. Only ours: the user knows where they type. @param {any} event */
     _late(event) {
-        return event.type() === Clutter.EventType.KEY_PRESS && event.get_time_us() < this._leftAt && /virtual/i.test(event.get_source_device()?.get_device_name() ?? '');
+        const late = event.type() === Clutter.EventType.KEY_PRESS && event.get_time_us() < this._leftAt && this._used() && event.get_source_device()?.get_device_name() === OURS;
+        if (late)
+            console.warn('computer-dive: a key that was meant for the window before did not go to the one in front now');
+        return late;
     }
 
     destroy() {

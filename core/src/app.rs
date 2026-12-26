@@ -1565,9 +1565,11 @@ impl App {
         let end = Instant::now() + Duration::from_millis(400);
         while !front(&self.windows().await).is_some_and(|w| self.went_to(w)) {
             // Right after a window was brought up the one it covers may still have been told of as the upper one: then it was clicked, not that.
+            // Only the one the work is in, or a new one: any other that lies there may be the user's, who has just gone to it.
             if let Some(at) = at
                 && let Some(w) = front(&self.windows().await).and_then(|w| w["id"].as_u64())
                 && w == self.window_at(at).await
+                && self.bench.lock().unwrap().as_ref().is_some_and(|b| b.id == w || !b.all.contains(&w))
             {
                 self.went.store(w, Ordering::SeqCst);
                 return true;
@@ -2697,25 +2699,28 @@ impl App {
         let a = self.a11y.as_ref().unwrap();
         self.bring(n).await;
         self.arrive().await;
+        // A button's own action comes a moment later than the mouse would, and what is pressed after it must not come before it.
+        let last = self.lit.lock().unwrap().clone();
+        if let Some(l) = last.as_ref().filter(|l| l.2 && (l.1.at == n.at || !follows(&l.1, n))) {
+            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
+        }
         // What was done before may have moved it while the cursor was on its way.
-        let moved = if a.shifted(n).await { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let shifted = a.shifted(n).await;
+        let moved = if shifted { a.now(n.clone(), &self.others().await, Duration::ZERO, Duration::ZERO).await } else { None };
+        let lost = shifted && moved.is_none();
         let n = moved.as_ref().unwrap_or(n);
         let one = button == "left" && count == 1 && n.role != "text";
         // In a window that has just come the pointer may not meet it yet: its own action, which is only later, can't miss.
-        // Nor can it where the button before may yet move the others, and a click would come before what that one does by its own.
-        let last = self.lit.lock().unwrap().clone();
-        // A page gets the real mouse, which it can tell from the other, but for the next one of a list: there the neighbour would be hit.
+        // Nor can it where the button before may yet move the others.
+        // A page gets the real mouse, which it can tell from the other, but for the next of several of a name: there the neighbour would be hit.
         let page = n.web && n.behind.is_none() && self.desk.is_some();
-        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n));
+        let next = last.as_ref().is_some_and(|l| l.0.elapsed() < SHIFTS && follows(&l.1, n) && (!page || l.1.name == n.name));
         let own = one && (!page || next);
-        if let Some(l) = last.filter(|l| l.1.at == n.at && l.2) {
-            tokio::time::sleep(LIT.saturating_sub(l.0.elapsed())).await;
-        }
-        let met = own && !next && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
+        let met = own && !next && !lost && self.desk.as_ref().is_some_and(|d| !d.newcomer()) && a.meets(n).await && self.is_front(n.area).await;
         // Counted from when it was done: on a busy computer that alone took over half a second.
         let lit = |itself| *self.lit.lock().unwrap() = Some((Instant::now(), n.clone(), itself));
         if own && !met && a.press(n).await? {
-            lit(true);
+            lit(!page);
             self.desk.as_ref().inspect(|d| d.acted());
             return Ok(format!("pressed {} \"{}\"", n.role, n.name));
         }
@@ -2730,6 +2735,9 @@ impl App {
             }
             bail!("\"{}\" can't be pressed without the Computer Dive shell extension", n.name)
         };
+        if lost {
+            bail!("\"{}\" has moved out of sight since it was looked at, so it was not clicked; look again", n.name);
+        }
         let _h = self.hands.lock().await;
         let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         self.clear_way(&[(x, y)]).await;
@@ -3148,6 +3156,9 @@ impl App {
         }
         if !desk {
             let v = self.web_target(on, wait).await?;
+            if v["went"] == true {
+                bail!("\"{}\" had to be brought into view, so a place on the page is another one now and nothing was dragged; look again and give it anew", s(&v, "name"));
+            }
             return Ok((Self::screen(&v), format!("\"{}\"", s(&v, "name"))));
         }
         let n = self.desk_node(on, wait).await?;
@@ -3174,7 +3185,13 @@ impl App {
         let desk = self.here().await == Place::Desk;
         if desk || self.point(from).or(self.point(to)).is_some() {
             let d = self.desk.clone().ok_or_else(|| anyhow!("no desktop control here"))?;
+            let before = self.a11y.as_ref().map(|a| a.scrolls());
             let ((p, a), (q, b)) = (self.drag_end(from, desk, wait).await?, self.drag_end(to, desk, wait).await?);
+            if let Some(place) = [from, to].into_iter().find(|e| self.point(e).is_some())
+                && self.a11y.as_ref().map(|a| a.scrolls()) != before
+            {
+                bail!("the other end had to be brought into view, so {place} is another place now and nothing was dragged; look again and give it anew");
+            }
             self.drag_by(&d, p, q).await?;
             return Ok(format!("dragged {a} to {b}"));
         }
