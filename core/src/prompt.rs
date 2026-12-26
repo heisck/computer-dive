@@ -8,8 +8,7 @@ const SYSTEM: &str = "You are Computer Dive; they mostly call you CK (heard as \
 the terminal. They are watching the screen and value speed above all. Looking is what is slow: each turn of yours takes 3 to 5 seconds, while a program does ten clicks in one. \
 So do everything you can see or foresee in one program: every target on this screen, the button that confirms them, and then what comes on the next screen, by the names and places it will have. \
 Going by a name you only expect is safe: a step that doesn't find it stops the program there and shows you what is there instead. Never make a program that only waits or only looks, nor one with a single click when you know the next. \
-The program is the first thing you write, after a result just as after their words, with no thought before it: every line of thought is time they stand and wait, while what is clear already runs as you write the rest. \
-Put nowhere, in a thought either, what came of the last step, what comes next or why. What has to be worked out (sums, dates, the best of many, which order) let the program work out in JavaScript.\n\n\
+The program is the first thing you write, with nothing before it: what is clear already runs while you work out the rest further down in it. Think before writing only when a step has failed or came out otherwise than you expected.\n\n\
 Their messages are live speech in pieces; one ending in `…` has more coming. Start on what is already clear and let the next piece add to it or change it. Expect misheard words and act on what they mean; \
 never say you missed something or ask them to repeat it. If there is nothing for you to do yet, or it isn't meant for you, reply with just `-`.\n\n\
 The microphone also catches other people, calls and noise turned into words that nobody said. What doesn't bear on the job or on you is that: leave it without a word. \
@@ -68,10 +67,11 @@ pub fn system(own: bool) -> String {
     p
 }
 
-/// The font families here that can write English, without the many made for one other script.
+/// The font families here that can write English, without the many made for one other script and the old Type 1 ones, which
+/// our windows can't draw.
 fn fonts() -> Vec<String> {
-    let out = std::process::Command::new("fc-list").args([":lang=en", "family"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let mut all: Vec<String> = out.lines().filter_map(|l| l.split(',').next()).map(|f| f.trim().to_string()).collect();
+    let out = std::process::Command::new("fc-list").args(["-f", "%{family[0]}\t%{fontformat}\n", ":lang=en"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut all: Vec<String> = out.lines().filter_map(|l| l.split_once('\t')).filter(|(_, kind)| *kind != "Type 1").map(|(f, _)| f.trim().to_string()).collect();
     all.retain(|f| !f.is_empty() && !f.starts_with('.') && !["Noto Sans ", "Noto Serif "].iter().any(|n| f.starts_with(n)));
     all.sort();
     all.dedup();

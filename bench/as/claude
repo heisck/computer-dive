@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stands in for `claude` in a test, to try another model as the brain without changing the core, and writes down what each turn took.
 PATH=bench/as:$PATH  DIVE_AS=MODEL:EFFORT:THINKING  DIVE_AS_LOG=file.jsonl  <any test>
-DIVE_AS_ADD: words put at the end of its instructions, DIVE_AS_NAME: what the log calls that.
+DIVE_AS_ADD: words put at the end of its instructions, DIVE_AS_NAME: what the log calls that, or another build (DIVE_BIN).
 THINKING: adaptive, disabled or between_tools. The CLI's own --thinking and MAX_THINKING_TOKENS=0 are ignored for these models (2.1.357), so it goes in with CLAUDE_CODE_EXTRA_BODY.
 Only the brain, the one that is given tools, is changed; the listener and the lookout stay as they are. The log holds what the model wrote and what came back: keep it out of the repository."""
 import json, os, shutil, subprocess, sys, threading, time
@@ -15,7 +15,7 @@ if thinking != "adaptive": env["CLAUDE_CODE_EXTRA_BODY"] = json.dumps({"thinking
 log = open(os.environ["DIVE_AS_LOG"], "a", buffering=1); lock = threading.Lock()
 def note(what, **k):
     with lock: log.write(json.dumps({"at": round(time.time() * 1000), "what": what, **k}) + "\n")
-p = subprocess.Popen([real, *args], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE); note("start", way=os.environ["DIVE_AS"] + (":" + os.environ.get("DIVE_AS_NAME", "more") if "DIVE_AS_ADD" in os.environ else ""))
+p = subprocess.Popen([real, *args], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE); note("start", way=os.environ["DIVE_AS"] + (":" + os.environ.get("DIVE_AS_NAME", "more") if {"DIVE_AS_ADD", "DIVE_AS_NAME"} & {*os.environ} else ""))
 def down():
     for l in iter(sys.stdin.buffer.readline, b""):
         p.stdin.write(l); p.stdin.flush(); v = json.loads(l)

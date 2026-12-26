@@ -251,12 +251,13 @@ impl App {
                 // It may be there all the same, or on its way: saying it has not come would send the model looking for what is in front of it.
                 let mut there = String::new();
                 if here && let Some(p) = a.page(&now).await {
-                    let _ = a.look(&now, None).await;
+                    let busy = a.look(&now, None).await.is_ok_and(|w| w.page.busy);
                     let field = self.in_field(a).await;
                     there = if p.url.is_empty() { field.clone() } else { p.url.clone() };
                     // The field has the address as soon as it is being gone to, while the page from before still shows.
                     let going = plain(&field) == plain(url) || p.url.is_empty() && ours(&p) && !field.is_empty();
-                    if going || plain(&there) == plain(url) {
+                    // Nor does every browser show it there: that its own tab is at work says as much.
+                    if going || same && busy || plain(&there) == plain(url) {
                         return Ok(self.still_coming(b, host, &p));
                     }
                 }
@@ -292,7 +293,7 @@ impl App {
         if !a.gets(&bar, a11y::FOCUSED).await || !self.has_keys(window).await {
             return Ok(false);
         }
-        d.write(url, false, Duration::from_secs(10)).await?;
+        d.write(url, false, unseen_keep()).await?;
         // Or what it guesses the rest to be goes along.
         d.key("Delete").await?;
         if !self.has_keys(window).await {

@@ -24,6 +24,8 @@ pub enum Place {
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
 const ARRIVE: Duration = Duration::from_millis(70 + 5);
+/// How long a click by place waits to hear what is there when it doesn't wait for the cursor either.
+const ASKING: Duration = Duration::from_millis(15);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -40,6 +42,7 @@ impl Cursor {
     fn send(&mut self, x: f64, y: f64, now: Instant) {
         // Where it is, or is on its way to, there is nothing more to see.
         if self.to.is_some_and(|t| (t.0 - x).hypot(t.1 - y) < 24.0) {
+            self.to = Some((x, y));
             return;
         }
         self.run = if self.left.is_some_and(|t| now - t < RUN) { self.run + 1 } else { 0 };
@@ -196,11 +199,26 @@ fn stays(a: &Value) -> bool {
         "drag" | "hover" | "scroll" => true,
         "type" | "paste" => a["enter"] != true,
         "key" => {
-            let k = [s(a, "text"), s(a, "on")].into_iter().find(|k| !k.is_empty()).unwrap_or_default().to_lowercase();
+            let k = chord(a).to_lowercase();
             !["alt", "super", "meta", "enter", "return", "space", "print"].iter().any(|x| k.split('+').any(|p| p.trim() == *x))
         }
         _ => false,
     }
+}
+
+/// The chord of a `key` action.
+fn chord(a: &Value) -> &str {
+    [s(a, "text"), s(a, "on")].into_iter().find(|k| !k.is_empty()).unwrap_or_default()
+}
+
+fn pastes(a: &Value) -> bool {
+    // Control with v, or Shift with Insert.
+    crate::keys::parse(chord(a)).is_ok_and(|k| k.mods & 2 != 0 && matches!(k.sym, 0x56 | 0x76) || k.mods & 8 != 0 && k.sym == 0xff63)
+}
+
+/// How long the old content waits where it can't be seen that a paste has arrived. Tests wait less.
+fn unseen_keep() -> Duration {
+    Duration::from_secs(std::env::var("DIVE_PASTE_KEEP").ok().and_then(|s| s.parse().ok()).unwrap_or(30))
 }
 
 /// Whether `now` shows that `text` went into a field that held `was`: it is there once more than before, going by how it begins and ends.
@@ -1141,7 +1159,8 @@ impl App {
     }
 
     /// Presses places one after the other, as fast as an app can take them.
-    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32) -> Result<()> {
+    /// `tell`: says what the one place is on, looked up while the cursor flies.
+    async fn press_all(&self, places: &[(f64, f64)], button: &str, count: u32, tell: bool) -> Result<String> {
         let d = self.desk.as_ref().ok_or_else(|| anyhow!("no desktop control here"))?;
         let _h = self.hands.lock().await;
         if let Some(&(x, y)) = places.first() {
@@ -1150,9 +1169,11 @@ impl App {
         // To tell afterwards whether they did anything.
         let _ = d.frames().await;
         self.clear_way(places).await;
-        let page = self.arm(places.len() as u32 * count).await;
+        let asked = async { if tell { self.at_place(places[0]).await } else { (String::new(), places[0]) } };
+        let (page, (note, first)) = tokio::join!(self.arm(places.len() as u32 * count), asked);
         self.arrive().await;
         for (i, &(x, y)) in places.iter().enumerate() {
+            let (x, y) = if i == 0 { first } else { (x, y) };
             if i == 0 || i + 1 == places.len() {
                 let now = self.glance();
                 let mut p = self.pressed.lock().unwrap();
@@ -1169,7 +1190,7 @@ impl App {
             }
         }
         Self::felt(page).await;
-        Ok(())
+        Ok(note)
     }
 
     /// Drags like `press_all` clicks. On its own, so a halt can't leave the button held down; it is over in a moment.
@@ -1423,6 +1444,10 @@ impl App {
             self.went.store(0, Ordering::SeqCst);
             if unnamed || matches!(s(a, "do"), "click" | "press" | "type" | "paste" | "key" | "drag" | "back" | "forward") {
                 self.known_front().await?;
+            }
+            // What is pressed may paste: that is to find what the user had copied, not the last text that went by the clipboard.
+            if (matches!(s(a, "do"), "click" | "press") || s(a, "do") == "key" && pastes(a)) && let Some(d) = &self.desk {
+                d.put_back(false).await;
             }
             let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
             if let Some(p) = at {
@@ -1703,7 +1728,7 @@ impl App {
                 let all: Vec<String> = a["many"].as_array().into_iter().flatten().map(|t| on(&json!({"on": t}))).collect();
                 let places: Vec<_> = all.iter().map_while(|t| self.point(t)).collect();
                 if places.len() == all.len() && self.desk.is_some() && !self.careful {
-                    self.press_all(&places, button, count).await?;
+                    self.press_all(&places, button, count, false).await?;
                     return Ok(format!("clicked {} places", all.len()));
                 }
                 let mut did = vec![];
@@ -1844,7 +1869,11 @@ impl App {
                 self.set_place(Place::Web);
                 let t = b.active()?.target;
                 let end = Instant::now() + Duration::from_millis(wait);
-                let v = b.script(&t, text, end).await?;
+                let v = match b.script(&t, text, end).await {
+                    // It closed before the script could begin.
+                    Err(e) if e.to_string() == crate::cdp::GONE => b.script(&b.active()?.target, text, end).await?,
+                    v => v?,
+                };
                 let out = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
                 *self.returned.lock().unwrap() = v.clone();
                 Ok(if v.is_null() { "script ran".into() } else { format!("script returned: {}", crate::prompt::outside(&out.chars().take(4000).collect::<String>())) })
@@ -2281,8 +2310,17 @@ impl App {
     }
 
     /// What is at a place that is about to be clicked, to be told with the click, and where to click: a small control that the place only just
-    /// misses is what was meant. Costs a question or two, and nothing is said where nothing is known, as of a canvas.
-    async fn at_place(&self, x: f64, y: f64) -> (String, (f64, f64)) {
+    /// misses is what was meant. The click isn't held up for it: nothing is said by an app that is slow to answer, nor where nothing is known, as of a canvas.
+    async fn at_place(&self, at: (f64, f64)) -> (String, (f64, f64)) {
+        let lands = self.pointer.lock().unwrap().lands;
+        let until = lands.unwrap_or_else(Instant::now).max(Instant::now() + ASKING);
+        tokio::time::timeout_at(until.into(), self.on_what(at)).await.unwrap_or_else(|_| {
+            crate::mark("untold");
+            (String::new(), at)
+        })
+    }
+
+    async fn on_what(&self, (x, y): (f64, f64)) -> (String, (f64, f64)) {
         let unknown = (String::new(), (x, y));
         let window = self.went.load(Ordering::SeqCst);
         let ours = match self.browser_ready() {
@@ -2317,14 +2355,15 @@ impl App {
     async fn click(&self, on: &str, button: &str, count: u32, wait: u64, set: Option<bool>) -> Result<String> {
         if let Some((x, y)) = self.point(on) {
             self.confirm(format!("Click at {x},{y}"), "it can't be told what is there").await?;
-            let (note, at) = self.at_place(x, y).await;
-            if self.desk.is_some() {
-                self.press_all(&[at], button, count).await?;
+            let note = if self.desk.is_some() {
+                self.press_all(&[(x, y)], button, count, true).await?
             } else {
-                self.cursor(at.0, at.1, "click");
+                self.cursor(x, y, "click");
+                let (note, at) = self.at_place((x, y)).await;
                 self.arrive().await;
                 self.browser().await?.click(at.0, at.1, button, count).await?;
-            }
+                note
+            };
             return Ok(format!("clicked {x:.0},{y:.0}{note}"));
         }
         if on.is_empty() {
@@ -2831,7 +2870,7 @@ impl App {
                 _ => None,
             };
             // Where it can be seen to arrive the clipboard is given back at once, and there is time to wait for that.
-            d.write(text, terminal, Duration::from_secs(if was.is_some() { 20 } else { 10 })).await?;
+            d.write(text, terminal, if was.is_some() { Duration::from_secs(20) } else { unseen_keep() }).await?;
             let Some((a, n, was)) = was else { return Ok("; whether it arrived can't be seen from here, so check that") };
             let end = Instant::now() + Duration::from_millis(1000);
             while !a.contents(n).await.is_some_and(|now| went_in(&was, &now, text)) {
@@ -2965,7 +3004,7 @@ impl App {
     async fn felt(page: Option<Arc<Browser>>) {
         if let Some(b) = page {
             // The press may have opened another page, and then there is nothing to wait for.
-            let _ = tokio::time::timeout(Duration::from_millis(300), b.eval("__dive.felt()")).await;
+            let _ = tokio::time::timeout(Duration::from_millis(400), b.eval("__dive.felt()")).await;
         }
     }
 
@@ -3459,17 +3498,18 @@ impl App {
     /// What never moves says nothing of how far a job is, and what never stops isn't over.
     async fn worked(&self) {
         let Some(mut v) = self.watching(None).await else { return std::future::pending().await };
-        let (mut at, mut run) = (v.now().since, None::<(Instant, Instant)>);
+        let (mut at, mut run) = (v.now().any, None::<(Instant, Instant)>);
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             if !v.lives() {
                 // It only follows for a while.
                 let Some(again) = self.watching(None).await else { return std::future::pending().await };
-                at = again.now().since;
+                at = again.now().any;
                 v = again;
             }
-            let moved = v.now().since;
+            // A sign that turns while the job is on moves by itself: here that counts.
+            let moved = v.now().any;
             if moved != at {
                 at = moved;
                 run = Some(run.filter(|r| moved - r.1 < Duration::from_secs(1)).map_or((moved, moved), |r| (r.0, moved)));
@@ -4219,6 +4259,8 @@ mod tests {
         // The same place again, or nearly: it is there.
         c.send(105.0, 98.0, t + ms(2000));
         assert_eq!(c.lands, Some(t + super::ARRIVE));
+        // And that is where it is now: the next act there does not take it to have been elsewhere.
+        assert_eq!(c.to, Some((105.0, 98.0)));
         let run: Vec<bool> = (1..7).map(|i| {
             c.send(100.0 * f64::from(i) + 200.0, 100.0, t + ms(3000 + 110 * i as u64));
             c.lands.is_some()

@@ -106,9 +106,10 @@ struct Browser {
     profile: Option<String>,
 }
 
-/// Whether each job is looked back on, for what will help with the next.
+/// Whether each job is looked back on, for what will help with the next. Never where no model is to run at all.
 pub fn learning() -> bool {
-    std::env::var("DIVE_LEARN").map_or_else(|_| file().learning.unwrap_or(true), |v| v != "off")
+    !std::env::args().any(|a| a == "--no-model")
+        && std::env::var("DIVE_LEARN").map_or_else(|_| file().learning.unwrap_or(true), |v| v != "off")
 }
 
 /// Whether addresses open in the agent's own browser when nobody says where.

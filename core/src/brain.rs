@@ -292,6 +292,13 @@ impl Brain {
         *self.app.talking.borrow()
     }
 
+    pub async fn locked(&self) -> bool {
+        const SAVER: &str = "org.gnome.ScreenSaver";
+        let Some(d) = &self.app.desk else { return false };
+        let r = d.bus.call_method(Some(SAVER), "/org/gnome/ScreenSaver", Some(SAVER), "GetActive", &()).await;
+        r.is_ok_and(|m| m.body().deserialize().unwrap_or(false))
+    }
+
     /// How long they have not touched keyboard and mouse, where that can be told.
     pub async fn idle(&self) -> Option<std::time::Duration> {
         self.app.desk.as_ref()?.idle().await
@@ -1375,9 +1382,7 @@ impl Brain {
         d.asks.store(self.turn.lock().unwrap().asks, Ordering::Relaxed);
         *d.acted.lock().unwrap() = Some("start".into());
         let so_far = d.clone();
-        if !d.aside {
-            self.running.lock().unwrap().push(d.clone());
-        }
+        self.running.lock().unwrap().push(d.clone());
         tokio::spawn(async move {
             let first = me.fed(&mut rx, epoch).await;
             if first.as_ref().and_then(|a| a["code"].as_str()).is_some_and(|c| c.trim_start().starts_with("cancel(")) {

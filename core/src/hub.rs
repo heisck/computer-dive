@@ -303,6 +303,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), crate::system::swift_way(&d.bus, false)).await;
     }
     let _ = std::fs::remove_file(&sock);
+    if let Some(d) = &app.desk {
+        d.end_paste().await;
+    }
     Ok(())
 }
 

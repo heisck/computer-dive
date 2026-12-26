@@ -10,6 +10,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+/// What is said where a page has closed.
+pub const GONE: &str = "that tab was closed";
+
 type Reply = oneshot::Sender<Result<Value>>;
 type Pending = Arc<Mutex<HashMap<u64, (Option<String>, Reply)>>>;
 
@@ -141,7 +144,7 @@ impl Cdp {
                     if m["method"] == "Target.detachedFromTarget" {
                         let gone = m["params"]["sessionId"].as_str();
                         for (_, (_, tx)) in p2.lock().unwrap().extract_if(|_, (s, _)| s.as_deref() == gone) {
-                            let _ = tx.send(Err(anyhow!("that tab was closed")));
+                            let _ = tx.send(Err(anyhow!(GONE)));
                         }
                     }
                     let _ = ev.send(Arc::new(m));
