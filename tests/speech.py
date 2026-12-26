@@ -92,8 +92,9 @@ check("what only plays on the computer isn't taken for a microphone", until(lamb
 pactl("load-module", "module-null-sink", "sink_name=room"); pactl("load-module", "module-remap-source", "master=room.monitor", "source_name=mic"); pactl("set-default-source", "mic"); until(lambda: pactl("get-default-source") == "mic")
 clip = os.environ.get("DIVE_READ"); assert clip or not real, "DIVE_READ: a recording of the sentence, to clone"
 if not clip:
-    import math, wave; clip = os.path.join(run, "read.wav")
-    with wave.open(clip, "wb") as w: w.setparams((1, 2, 24000, 0, "NONE", "")); w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * .05) * (math.sin(i / 2500) > -.6))) for i in range(24000 * 6)))
+    # Spoken: what cleans a reading takes a tone for noise.
+    clip = os.path.join(run, "read.wav")
+    subprocess.run([PY, str(REPO / "voice/dive_speak.py"), "--wav", clip, "--voice", "oscar", "The sky was clear this morning, so I walked along the river and thought about the days ahead."], check=True, capture_output=True)
 do("record"); check("it records", state("recording"), shown[n:][-3:]); time.sleep(.3); check("and the microphone hears no requests meanwhile", {"t": "mic", "on": False} in told)
 time.sleep(.5); do("close"); check("closing it while it records ends that", state("")); check("the microphone is back, and nothing is kept", until(lambda: told[-1] == {"t": "mic", "on": True}, 2) and not list((data / "voices").glob("*")))
 go(c, "clone()"); state("ready"); do("record"); state("recording"); time.sleep(1); do("stop"); check("a second of nothing is refused", until(lambda: [m for m in shown if m["t"] == "clone"][-1].get("why"), 5), [m for m in shown if m["t"] == "clone"][-1]); do("record"); state("recording"); time.sleep(.3)

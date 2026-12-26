@@ -379,6 +379,16 @@ impl Desktop {
         })
     }
 
+    /// A part of the one date that goes by this name, where its day, month and year each go by it as well as the others.
+    pub fn date_field(&self, on: &str) -> Option<Node> {
+        let mut fit: Vec<(f32, Node)> = self.last.lock().unwrap().iter().filter(|n| n.role != "button").map(|n| (matching::score(on, &n.name, n.role), n.clone())).filter(|n| n.0 >= 45.0).collect();
+        fit.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let top = fit.first()?.0;
+        fit.retain(|n| n.0 > top - 3.0);
+        let parts = self.date_parts(&fit[0].1)?;
+        fit.iter().all(|n| parts.iter().any(|p| p.0.id == n.1.id)).then(|| fit.swap_remove(0).1)
+    }
+
     /// Any window by its app's name or its title, the one in use or not.
     async fn window(&self, which: &str) -> Result<(Ref, Ref, String, String)> {
         let all = join_all(self.apps().await?.into_iter().map(|a| a.0).map(|app| async move {

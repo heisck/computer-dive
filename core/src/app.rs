@@ -2729,6 +2729,7 @@ impl App {
             } else {
                 match self.desk_node(on, wait.min(400)).await {
                     Ok(n) => Some(n),
+                    Err(_) if let Some(n) = a.date_field(on) => Some(n),
                     Err(_) if !on.starts_with('d') || on[1..].parse::<u32>().is_err() => match a.only_field() {
                         Some(n) => Some(n),
                         None => Some(self.desk_node(on, wait).await?),
