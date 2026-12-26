@@ -20,7 +20,14 @@ wins = lambda: {"clicks" in w["title"]: w["id"] for w in json.loads(shell("GetWi
 # The user is over another app's window, which gets their motion.
 other = subprocess.Popen(["/usr/bin/python3", str(REPO / "tests/pages/odd.py"), "Notes to self"], stdout=subprocess.DEVNULL); end = time.time() + 15
 while False not in wins() and time.time() < end: user.pump(.2)
-for _ in range(2): shell("WindowAction", wins()[False], "move:0,40,500,600"); shell("WindowAction", wins()[True], "move:560,40,700,700"); user.pump(.6)
+# Until it is out of the way: a window that was only just made may be put elsewhere once more, and over the page it would rightly get the clicks.
+apart = lambda: all(w["w"] and w["x"] >= 520 if "clicks" in w["title"] else 0 < w["w"] <= 560 - w["x"] for w in json.loads(shell("GetWindows")))
+end = time.time() + 15; calm = 0
+while calm < 3 and time.time() < end:
+    calm = calm + 1 if apart() else 0
+    if not calm: shell("WindowAction", wins()[False], "move:0,40,500,600"); shell("WindowAction", wins()[True], "move:560,40,700,700")
+    user.pump(.4)
+assert apart(), shell("GetWindows")
 user.move(200, 200); user.pump(.5); print(c.act({"do": "window", "op": "raise", "on": "clicks"})[0]["r"], c.act({"do": "click", "on": "900,500"})[0]["r"], flush=True); user.pump(.5); hits.clear()
 N = 80; done = []; off = []
 def clicks():
