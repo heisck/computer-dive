@@ -17,8 +17,9 @@ go('click("Blue shoes")'); r = got(); check("not after we did something", "mouse
 hand(o[0] + 350, o[1] + 240); r = got(); check("again once they move", "Blue shoes" in r, r)
 go("page(() => { const e = document.getElementById('s'); e.focus(); e.setSelectionRange(6, 10) })"); r = got(); check("the text selected in a field", 'selected "beta"' in r, r)
 go("page(() => { document.activeElement.blur(); getSelection().selectAllChildren(document.querySelector('p')) })"); r = got(); check("the text selected on the page", 'selected "Akwaaba means welcome"' in r, r)
-go("page(() => { const e = document.getElementById('p'); e.value = 'hunter2'; e.focus(); e.select() })"); r = got(); check("never a password", r == "" or "selected" not in r, r)
 go('click("Blue shoes")')
-go("page(() => { window.jam = setInterval(() => { const t = performance.now(); while (performance.now() - t < 200); }, 210) })")
+r = go("page(() => { window.jam = setInterval(() => { const t = performance.now(); while (performance.now() - t < 200); }, 210) })"); assert "FAILED" not in r, r
 d.move(o[0] + 900, o[1] + 600); d.pump(.8); hand(o[0] + 350, o[1] + 240); r = got(); check("a hand on a page that is busy", 'button "Blue shoes"' in r, r)
+go("page(() => clearInterval(window.jam))")
+go("page(() => { const e = document.getElementById('p'); e.value = 'hunter2'; e.focus(); e.select() })"); r = got(); check("never a password", r == "" or "selected" not in r, r)
 c.close(); print("FAILED" if fails else "ALL PASSED", fails); sys.exit(bool(fails))
