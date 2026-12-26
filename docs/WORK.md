@@ -41,7 +41,7 @@ Rules for all of it
 - **Not checked**: no run with the real model (the shared allowance was low); a job falling due while another is running; a real suspend or locked screen. Dive has to be on and the computer awake at the time (it does not wake it). `tests/reflex.py` "clicking as fast as it goes" failed at load 15 to 25 (161 and 248 of 300), and as much with the build before these changes (185): to be run again on a quiet machine.
 
 ## C. Programs that fail
-119 of 2,420 failed; 71 of them through our code (4 corrected before). The table of causes is in the section "Causes" below.
+119 of 2,420 failed; 71 of them through our code (4 corrected before).
 | | What is wrong | Done when |
 |---|---|---|
 | C1 | `open`, `tab` and `window` refuse names that Dive itself has shown. | A name it has shown is always taken, by one common way of comparing names. |
@@ -50,13 +50,25 @@ Rules for all of it
 | C4 | Controls that are there but can't be reached, off for a moment, or listed twice. | Each has a check that failed before. |
 | C5 | By name or by place? Names say when they miss, places don't. | One way through: a name where there is one, and a place is turned into the control under it at no cost that can be measured; a place that hit nothing is said so. |
 
-**Result (branch work/names).** C1: windows, apps and tabs are compared one way (`matching::title`, `matching::window`); app
-names a program calls itself, commands and window classes count. No test of its own yet. C2: while a page is still being sent
-Chrome tells no address for it, so `open` waited 10 s and said it had not come; it now goes by the address field and says
-"still loading" (check in `tests/theirs.py`). C3, C4: `tests/tolerant.py`, old build failed 16 of 21 and new 0 (then one mislabelled check was dropped: 20 now). C5: a click
-by place on the desktop says which control it was, or that none was seen; looked up in the last look, so no further question to
-an app; the added time was not measured and no test holds it. Still to do: the same for place clicks in our own browser; checks for C1, the file
-dialog, `media` and doubled fields; measured timing; runs with the real model.
+**Result (branch work/names).** Held by `tests/tolerant.py` (old build fails 17 of 26, now 0), `tests/places.py` (13 of 18, now 0; both
+also at 125 %), `tests/theirs.py` (Chrome 51 of 51, also at 125 %) and `matching.rs` `both_sides` (one table of cases, `tests/matching.json`,
+for the core's rules and the pages' `matching.js`).
+- **C1.** Windows, apps and tabs are compared one way (`matching::title`, `matching::window`): names a program calls itself, commands and
+  window classes count, a window's title ends in the browser's name, a number no tab stands at is part of a name.
+- **C2.** While a page is being sent the browser tells no address for it, so it goes by the address field and says "still loading". Firefox
+  gave nothing for that field, being asked for more text than there is: 10 of 10 opens of a slow page said "has not come up" after 10 to 12 s,
+  before this work and with half of it. The same fault kept a field's text from `see(…, {all: true})`.
+- **C3, C4.** Loose names that still can't press the wrong thing (ties are told), closest names in errors, old and bare numbers, the missing
+  parts of the language, a control that is off for a moment or far below, a field listed twice, a dialog that has closed, media in both browsers.
+- **C5.** A click by place says what it was on and goes onto a small control it only just misses, on the desktop and in our own browser; a
+  name that changed its count is found where it was; a control without a name has a number. 60 clicks a run by place, old and new by turns:
+  median 12.9 and 10.1 ms before, 8.1 and 7.9 now (p95 18.2 and 15.3 -> 14.7 and 12.5); in our browser 34.7 and 28.4 -> 29.8 and 24.7.
+- **Found in the joined version and corrected.** A click by name on a GTK button in a window that had just opened could go to the window
+  under it while GNOME was still growing it (seen 1 of 16 at normal speed): for 3 s after a window comes its buttons are pressed by their
+  action. A minimized window could still pass for the one in front for a moment.
+- **Seen once under load, not traced:** `tests/chain.py` 1 of 3 runs (its browser window was not in front); `tests/theirs.py firefox` 2 of 4
+  runs failed in tab and scroll steps at load 29 (51 of 51 in the other two).
+- **Not run:** the real model.
 
 ## D. Time
 | | What is wrong | Done when |
@@ -159,3 +171,6 @@ about 0.45 s of it is ours. Of all that is sent nearly everything is read from t
 To be filled in once it stands.
 
 ## Found on the way
+- **The user's pointer changes its picture for some frames while Dive clicks** (`tests/pointer.py`, "clicks, while the user moves": 3 to 13
+  frames at the start, a shape 9 pixels higher). Joined version 4 of 13 runs, old build 0 of 10; still there without the look-up of C5, and the
+  old core with the new extension passes 6 of 6, so it comes from the new core's way of clicking. Cause not found.
