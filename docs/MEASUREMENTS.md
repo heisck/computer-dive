@@ -781,34 +781,42 @@ Public speech (LibriTTS-R dev-clean, CC BY 4.0, 5 to 8 s, 4 speakers) with fan, 
 babble of other speakers and made-up room echo, at 20 and 5 dB; on Colab, two cores. BAK is DNSMOS's mark for the background (1 to 5), pause the level left where
 nobody speaks beside the words, likeness the cosine of ECAPA embeddings with the same recording without the noise.
 
-**The recording** (noisy ones at 20 and 5 dB, not 15 and 10; as it was: 72, each cleaner: 48 of those, RNNoise 31, so the rows are not quite the same recordings):
+**Which cleaner** (the same 48 noisy recordings for every row: 4 speakers, 6 noises, 20 and 5 dB; the last column the 4 recordings without noise):
 
-| | BAK | pause, dB | likeness | likeness at 5 dB | clean recording: likeness |
+| | BAK | pause, dB | likeness | likeness at 5 dB | without noise: likeness |
 |---|--:|--:|--:|--:|--:|
-| as it was | 2.97 | -13 | 0.86 | 0.80 | 0.97 |
+| as it was | 3.00 | -14 | 0.86 | 0.80 | 0.97 |
 | high-pass and spectral gate to -25 dB | 3.43 | -26 | 0.84 | 0.77 | 0.99 |
-| RNNoise | 4.05 | -37 | 0.86 | 0.80 | 0.97 |
-| GTCRN (0.5 MB) | 3.96 | -29 | 0.84 | 0.76 | 0.99 |
+| RNNoise | 4.00 | -36 | 0.84 | 0.76 | 0.96 |
+| GTCRN (0.5 MB) | 3.96 | -29 | 0.83 | 0.76 | 0.99 |
 | DeepFilterNet 3 (needs its own torch) | 4.08 | -35 | 0.87 | 0.81 | 1.00 |
 | **DPDFNet-2, 48 kHz (10 MB, Apache 2.0)** | 4.14 | -40 | 0.89 | 0.83 | 0.99 |
 | the same, never more than 12 dB | 3.73 | -24 | 0.87 | 0.83 | 0.99 |
 
-Only the first 17 recordings of the high-pass alone, the 16 kHz DPDFNet-2 and DPDFNet-8 were reached; they are not compared.
+**As it was against cleaned**, the same 116 recordings both ways; every cell is as it was / cleaned. "Words" counts what Parakeet got wrong in the copies
+(576 words at each level), the number "three" left out of the count, which it writes as a digit.
 
-**The copy** made by NeuTTS from the recording, two sentences each; likeness here is with the speaker's own recording without noise, and with another one of theirs.
-Floor is the quietest twelfth of the copy beside its loud parts. 31 pairs, not every condition: the run was not finished.
+| | | recording: BAK | pause, dB | likeness | copy: BAK | floor, dB | likeness | with another recording |
+|---|--:|---|---|---|---|---|---|---|
+| 20 dB | 24 | 3.62 / 4.19 | -21 / -41 | 0.91 / 0.95 | 4.15 / 4.16 | -43 / -60 | 0.69 / 0.70 | 0.60 / 0.64 |
+| 15 dB | 24 | 3.39 / 4.16 | -16 / -41 | 0.89 / 0.92 | 4.11 / 4.16 | -40 / -59 | 0.66 / 0.70 | 0.58 / 0.63 |
+| 10 dB | 24 | 2.92 / 4.12 | -11 / -40 | 0.85 / 0.89 | 4.04 / 4.15 | -36 / -61 | 0.62 / 0.67 | 0.56 / 0.61 |
+| 5 dB | 24 | 2.37 / 4.09 | -6 / -39 | 0.80 / 0.83 | 3.74 / 4.15 | -32 / -60 | 0.57 / 0.64 | 0.51 / 0.59 |
+| room echo, four strengths | 16 | 3.55 / 4.13 | -22 / -27 | 0.89 / 0.88 | 3.63 / 4.19 | -31 / -47 | 0.65 / 0.66 | 0.54 / 0.55 |
+| no noise | 4 | 4.16 / 4.21 | -34 / -41 | 0.97 / 0.99 | 4.19 / 4.20 | -54 / -58 | 0.74 / 0.73 | 0.65 / 0.67 |
 
-| | recordings | BAK | floor, dB | likeness | with another recording |
-|---|--:|---|---|---|---|
-| noise | 19 | 3.99 to 4.15 | -38 to -59 | 0.62 to 0.64 | 0.59 to 0.64 |
-| echo | 8 | 3.31 to 4.18 | -32 to -47 | 0.65 to 0.65 | 0.54 to 0.55 |
-| clean already | 4 | 4.19 to 4.20 | -54 to -58 | 0.74 to 0.73 | 0.65 to 0.67 |
-
-The recogniser understood every word of the first 16 copies, with and without cleaning; it was not run on the rest.
+Words wrong in all 116 copies of each: 1 of 2,668 as it was, none cleaned. So the noise costs the copy no words; it costs it the background and the likeness.
 
 At 5 dB of steady noise 2.9 to 3.4 dB more stays than is taken out, with babble 1.0 to 3.8; below 2 the recording is refused with the line about noise, as what is left
-of the voice is least like its owner there. Cleaning 7 s takes 4 s on Colab's two cores with two threads, 10 s with one while it was still busy, and 5.7 to 7.8 s on
-the laptop at load 15 to 23; not timed on a laptop at rest. A voice learnt before is cleaned and learnt again at the next start of the speaking process (about 20 s then, at that load), once.
+of the voice is least like its owner there.
+
+**The wait.** The model works 10 ms at a time, so the recording (at 48 kHz) is cleaned while it is read and only its end is left. On the laptop with nothing else of ours
+running (`scripts/turn.sh alone`, others 9 to 25 %, load falling from 13 to 7), six readings of 7 s: 0.07 to 0.16 s from the stop to the checked recording, the model
+loaded in 0.05 to 0.07 s while they still read. With the processor wholly taken by others (load 25 to 30) 0.17 to 2.6 s. In the panel (`tests/clone_panel.py`), from
+"Done reading" to "Listen": 0.06 to 0.10 s at load 8 to 11, 0.4 to 5.3 s at load 23 (before the last change of the settings). One thread with denormal numbers set to
+zero: cleaning 7 s at once took 1.9 s on one idle-pinned fast core instead of 6.1 s without that; at load 30, 4.4 s against 6.8, 5.2 s with two threads for twice the
+processor time, 11 s with four. A voice learnt before is cleaned and learnt again at the next start of the speaking process, once, which makes that start some seconds
+longer.
 
 ## Not measured yet
 
