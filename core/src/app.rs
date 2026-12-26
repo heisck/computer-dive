@@ -1518,7 +1518,7 @@ impl App {
             };
             let id = w["id"].as_u64().unwrap_or(0);
             let from = b.as_ref().map_or(0, |b| if b.id == id { b.from } else { b.id });
-            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
+            *b = Some(Bench { from, id, pid: w["pid"].as_u64().unwrap_or(0), title: s(w, "title").into(), all: all.iter().filter(|w| w["coming"] != true).filter_map(|w| w["id"].as_u64()).collect(), at: Instant::now(), gone: false, odd });
         }
     }
 
@@ -3481,8 +3481,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(12)).await;
             self.desk.as_ref().inspect(|d| d.needed());
             let m = v.now();
-            let quiet = if m.far > crate::change::NEW { 180 } else { 600 };
-            if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= Duration::from_millis(quiet) {
+            if (!new || m.far > crate::change::NEW / 10.0) && m.since.elapsed() >= m.quiet() {
                 return;
             }
             // The capture may be begun anew, as it is just after its first start.

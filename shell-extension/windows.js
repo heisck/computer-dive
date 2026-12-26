@@ -50,6 +50,9 @@ export class Windows {
     }
 
     list() {
+        const here = global.workspace_manager.get_active_workspace();
+        // One that has just been made isn't on the screen until its app has drawn it, and gets the keyboard only then.
+        const coming = w => !w.minimized && w.located_on_workspace(here) && !w.get_compositor_private()?.visible;
         const windows = all().filter(w => LISTED.includes(w.get_window_type()) && !w.is_override_redirect() && !ours(w));
         return windows.map((window, z) => {
             const {x, y, width, height} = window.get_frame_rect();
@@ -58,7 +61,7 @@ export class Windows {
                 app: appName(window),
                 pid: window.get_pid(), x, y, w: width, h: height,
                 focused: global.display.focus_window === window, minimized: window.minimized,
-                workspace: window.get_workspace()?.index() ?? -1, z,
+                workspace: window.get_workspace()?.index() ?? -1, z, coming: coming(window) || undefined,
             };
         });
     }

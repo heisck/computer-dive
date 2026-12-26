@@ -85,7 +85,7 @@ or with a copy too old for `Point`, the hands wait until the mouse has been stil
 
 ## GNOME Shell extension (session D-Bus)
 Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
-`GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z}]` (frame rect, stacking order) ·
+`GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z,coming}]` (frame rect, stacking order; `coming`: made but not drawn yet) ·
 `Now() → (t n, t input, s windows)`: the same with its number and when a keyboard or mouse was last used (ms, monotonic), and signal `Windows(t n, s windows)` whenever one of them
 changes, so nobody has to ask again or wait a while and look; a copy without them is asked with `GetWindows` ·
 `FocusWindow(t id) → b` · `OpenApp(s desktop-file, b another-window) → b`, as a click in the dock does it, so no "… is ready" message · `WindowAction(t id, s what) → b`, where id 0 is the focused window (never one of ours) and
