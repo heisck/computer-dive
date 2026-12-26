@@ -14,7 +14,7 @@ bins = {"old": pathlib.Path(os.environ["OTHER"]), "new": lib.BIN}; LIMIT = int(o
 for game in [a for a in args if a in GAMES] or list(GAMES):
     for which in [a for a in args if a in bins] or list(bins):
         if used() >= 50: print("half of the allowance is used: stopped"); sys.exit()
-        lib.BIN = bins[which]; logs = pathlib.Path(os.environ["XDG_STATE_HOME"], "computer-dive/sessions"); had = set(logs.glob("*.jsonl")); c = Core("--no-ui", "--no-voice", env={"DIVE_LEARN": "off"}); c.act({"do": "open", "on": (repo / "tests/game.html").as_uri() + "?" + game}); best, over = [0], threading.Event()
+        lib.BIN = bins[which]; logs = pathlib.Path(os.environ["XDG_STATE_HOME"], "computer-dive/sessions"); had = set(logs.glob("*.jsonl")); c = Core("--no-ui", "--no-voice", env={"DIVE_LEARN": "off"}); c.act({"do": "open", "on": (repo / "tests/game.html").as_uri() + "?" + game + "&ready"}); best, over = [0], threading.Event()
         def follow():
             while not over.is_set():
                 if m := re.search(BEST[game], c.look()["r"].split("\n")[0]): best.append(int(m[1]))
