@@ -373,7 +373,9 @@ def main():
         d.pump(1.0)
         check("a widget nobody touched stays silent", not any(m["t"] == "widget_event" and m["id"] == "evil" for m in core.seen))
         for i in range(40):  # a busy computer may show the widget late
-            d.move(130 + i, 450)      # in what the widget shows, below its title bar
+            # on the widget's own words, under its title bar: where the card stands depends on the screen, and its frames keep their pointer
+            cards = [r for m in core.seen if m["t"] == "ui_bounds" for r in m["rects"] if r[2] == 320]
+            d.move(130 + i, (cards[-1][1] if cards else 380) + 64)
             d.pump(0.1)
             if any(m["t"] == "widget_event" and m["id"] == "evil" for m in core.seen):
                 break
