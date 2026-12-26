@@ -98,6 +98,8 @@ def rounded(x, y, w, h):
 class Page:
     def __init__(self, app, name, window, related=None):
         self.app, self.name, self.window, self.ready, self.queue, self.rects, self.controls = app, name, window, False, [], [], []
+        self.region, self.sized = nowhere(), None      # where it takes clicks, and how large it was last
+        window.connect("configure-event", self.resized)
         manager = WebKit2.UserContentManager()
         manager.register_script_message_handler_in_world("dive", "dive")
         manager.connect("script-message-received::dive", self.received)
@@ -165,8 +167,18 @@ class Page:
         for rect in holes:
             region.subtract(area(*rect))
         self.region = nowhere() if region.is_empty() else region
+        self.shape()
+
+    def shape(self):
         if not self.app.passing:
             self.window.input_shape_combine_region(self.region)
+
+    def resized(self, _window, event):
+        # The desktop cuts that area to the window as it is when it hears of it: told before the window has grown, what is new of
+        # it lets every click through.
+        if (event.width, event.height) != self.sized:
+            self.sized = (event.width, event.height)
+            self.shape()
 
 
 class Sprite:

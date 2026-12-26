@@ -28,8 +28,8 @@ WIDTH, HEIGHT = map(int, os.environ.get("SIZE", "1280x800").split("x"))
 
 
 class Stage:
-    def __init__(self):
-        self.d = Desktop()
+    def __init__(self, desktop=Desktop):
+        self.d = desktop()
         self.d.hide_overview()
         self.app = None
         self.backdrop("--light")

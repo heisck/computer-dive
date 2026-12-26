@@ -4,6 +4,7 @@
 import os
 import time
 
+from desktop import Logical
 from gallery import SHOTS, Stage
 
 READ = "The sky was clear this morning, so I walked along the river and thought about the days ahead."
@@ -11,7 +12,7 @@ READ = "The sky was clear this morning, so I walked along the river and thought 
 
 def main():
     os.makedirs(SHOTS, exist_ok=True)
-    s = Stage()
+    s = Stage(Logical)
     show = lambda state, **more: s.core.send("clone", state=state, text=READ, **{"have": False, "why": "", **more})
 
     def press(key, does, name):
@@ -22,17 +23,18 @@ def main():
 
     def shot(name):
         s.d.pump(0.5)
-        s.d.shot(f"{SHOTS}/clone-{name}.png", (440, 20, 400, 330))
+        s.d.shot(f"{SHOTS}/clone-{name}.png", (middle - 200, 20, 400, 330))
 
     before = None
     try:
-        before = s.d.pixel(640, 250)
+        middle = s.d.frame[1] / s.d.k / 2
+        before = s.d.pixel(middle, 250)
         for theme in ("prefer-light", "prefer-dark"):
             s.theme(theme)
             tone = theme[7:]
-            bare, at = s.d.pixel(630, 95), time.monotonic()
+            bare, at = s.d.pixel(middle - 10, 95), time.monotonic()
             show("ready")
-            s.d.wait(lambda: s.d.pixel(630, 95) != bare, 3, "the panel never showed")
+            s.d.wait(lambda: s.d.pixel(middle - 10, 95) != bare, 3, "the panel never showed")
             print(f"ok it shows after {(time.monotonic() - at) * 1000:.0f} ms")
             shot(f"ready-{tone}")
             press("clone-rec", "record", "record")
@@ -55,7 +57,7 @@ def main():
             s.core.send("clone", state="")
             s.d.pump(0.6)
         s.theme("prefer-light")
-        s.d.wait(lambda: s.d.pixel(640, 250) == before, 3, "the panel left something on the screen")
+        s.d.wait(lambda: s.d.pixel(middle, 250) == before, 3, "the panel left something on the screen")
         print("ok nothing is left behind")
     finally:
         s.close()
