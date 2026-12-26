@@ -288,6 +288,16 @@ impl Browser {
     }
 
     async fn try_eval(&self, tab: &Tab, expr: &str) -> Result<Value> {
+        let r = self.eval_once(tab, expr).await;
+        // That a tab has closed is heard here a moment before it is off the list, and until then it would be the one in use still.
+        let end = Instant::now() + Duration::from_millis(500);
+        while r.as_ref().is_err_and(|e| e.to_string() == GONE) && self.tab(&tab.target).is_some() && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        r
+    }
+
+    async fn eval_once(&self, tab: &Tab, expr: &str) -> Result<Value> {
         let ctx = match tab.context {
             Some(c) => c,
             None => {
