@@ -23,7 +23,7 @@ pub enum Place {
 /// Between two clicks that follow each other: a frame, so that a page can draw the one before the next.
 const PACE: Duration = Duration::from_millis(17);
 /// The cursor's flight to where it acts (ui/web/motion.js FLY), and the way of its picture to the screen.
-const ARRIVE: Duration = Duration::from_millis(70 + 30);
+const ARRIVE: Duration = Duration::from_millis(70 + 5);
 /// Acts at other places closer together than this are a run: after a few, nothing waits for the cursor any more.
 const RUN: Duration = Duration::from_millis(300);
 
@@ -652,6 +652,8 @@ impl App {
     /// What is written next waits on the screen until what stands there could be read. Not an answer to something they said
     /// since, nor a question to them: that is marked to come at once.
     fn due(&self, v: &mut Value) {
+        // The cursor leaves to write it.
+        self.pointer.lock().unwrap().to = None;
         let heard = self.heard.load(Ordering::SeqCst);
         if self.told.swap(heard, Ordering::SeqCst) < heard || v["tone"] == "ask" {
             v["now"] = true.into();
@@ -1346,10 +1348,15 @@ impl App {
 
     fn cursor(&self, x: f64, y: f64, act: &str) {
         crate::mark("found");
-        *self.spot.lock().unwrap() = Some((x, y));
+        let was = self.spot.lock().unwrap().replace((x, y));
         self.show(json!({"t": "cursor", "x": x.round(), "y": y.round(), "act": act}));
         if self.watched.load(Ordering::Relaxed) {
-            self.pointer.lock().unwrap().send(x, y, Instant::now());
+            let mut p = self.pointer.lock().unwrap();
+            // Something else has had it elsewhere meanwhile.
+            if was != p.to {
+                p.to = None;
+            }
+            p.send(x, y, Instant::now());
         }
         if let Some(d) = self.desk.clone() {
             tokio::spawn(async move { d.keep_picture().await });
@@ -1372,6 +1379,7 @@ impl App {
         tokio::spawn(async move {
             let Some(b) = me.browser_ready() else { return };
             if let Ok(o) = b.eval("__dive.origin()").await {
+                me.pointer.lock().unwrap().to = None;
                 let f = |i: usize| o[i].as_f64().unwrap_or(0.0);
                 me.show(json!({"t": "cursor", "x": f(0) + across, "y": (f(1) - up).max(12.0), "act": "click"}));
             }
@@ -2909,6 +2917,7 @@ impl App {
                     let at = self.point(on).or(aim).unwrap_or((f[0] + f[2] / 2.0, f[1] + f[3] / 2.0));
                     self.cursor(at.0, at.1, "scroll");
                     self.clear_way(&[at]).await;
+                    self.arrive().await;
                     d.wheel(at, (by * 8.0).round() as i32, false).await?
                 }
             }
@@ -3520,6 +3529,8 @@ impl App {
     /// Adds one shape to the drawing `id`. Shapes are drawn one by one, as soon as each is known.
     pub async fn stroke(&self, id: &str, shape: Value, ttl: &Value) -> Result<()> {
         let shape = self.place_shape(shape).await?;
+        // And to draw it.
+        self.pointer.lock().unwrap().to = None;
         let n = {
             let mut d = self.drawings.lock().unwrap();
             let n = d.entry(id.into()).or_insert(0);
