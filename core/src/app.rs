@@ -1632,6 +1632,15 @@ impl App {
         all.iter().filter(shown).filter(there).max_by_key(|w| w["z"].as_i64()).and_then(|w| w["id"].as_u64()).unwrap_or(0)
     }
 
+    /// As `known_front`, for Enter: it would send off what may be half a text.
+    async fn may_enter(&self) -> Result<()> {
+        self.known_front().await?;
+        if self.desk.as_ref().is_some_and(|d| d.lacking()) {
+            bail!("the user went to another window while keys were on their way, so they may not all have arrived, and Enter was not pressed");
+        }
+        Ok(())
+    }
+
     /// Whether keys of the program that just ended went nowhere.
     pub async fn keys_lost(&self) -> bool {
         match &self.desk { Some(d) => d.keys_lost().await, None => false }
@@ -1666,12 +1675,7 @@ impl App {
         } else {
             None
         };
-        let Some(was) = was else {
-            if self.desk.as_ref().is_some_and(|d| d.lacking()) {
-                bail!("the user went to another window while keys were on their way, so they may not all have arrived, and this was not done");
-            }
-            return Ok(id);
-        };
+        let Some(was) = was else { return Ok(id) };
         let now = s(now, "title");
         bail!("\"{now}\" is in front now instead of \"{was}\", by the last step or by the user, so this was not done. To go on in \"{was}\": open('{}') first. If the last step was to lead to \"{now}\", do this again", was.replace('\'', "\\'"))
     }
@@ -3145,7 +3149,7 @@ impl App {
                 unseen = self.write(d, text, false, None).await?;
             }
             if enter {
-                self.known_front().await.map_err(|e| anyhow!("\"{text}\" was typed, but then Enter was not pressed: {e}"))?;
+                self.may_enter().await.map_err(|e| anyhow!("\"{text}\" was typed, but then Enter was not pressed: {e}"))?;
                 d.key("Enter").await?;
             }
             let w = self.windows().await;
@@ -3493,7 +3497,8 @@ impl App {
     async fn key(&self, chord: &str, times: u64) -> Result<String> {
         let desk = self.here().await == Place::Desk;
         crate::keys::parse(chord)?;
-        if chord.eq_ignore_ascii_case("enter") || chord.eq_ignore_ascii_case("return") || chord.eq_ignore_ascii_case("ctrl+enter") {
+        let enter = ["enter", "return", "ctrl+enter"].iter().any(|k| chord.eq_ignore_ascii_case(k));
+        if enter {
             let field = if desk {
                 self.a11y.as_ref().and_then(|a| a.first_field()).map(|n| n.name).unwrap_or_default()
             } else {
@@ -3506,7 +3511,8 @@ impl App {
         let _h = self.hands.lock().await;
         for i in 0..times.max(1) {
             if desk {
-                self.known_front().await.map_err(|e| if i == 0 { e } else { anyhow!("{chord} was pressed {i} of {times} times, then: {e}") })?;
+                let there = if enter { self.may_enter().await } else { self.known_front().await.map(|_| ()) };
+                there.map_err(|e| if i == 0 { e } else { anyhow!("{chord} was pressed {i} of {times} times, then: {e}") })?;
             }
             match &self.desk {
                 Some(d) if desk => d.key(chord).await?,
