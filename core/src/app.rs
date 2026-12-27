@@ -1225,6 +1225,8 @@ impl App {
         let asked = async { if tell { self.at_place(places[0]).await } else { (String::new(), places[0]) } };
         let (page, (note, first)) = tokio::join!(self.arm(places.len() as u32 * count), asked);
         self.arrive().await;
+        // The user may have gone elsewhere while the cursor was on its way.
+        self.known_front().await?;
         for (i, &(x, y)) in places.iter().enumerate() {
             let (x, y) = if i == 0 { first } else { (x, y) };
             if i == 0 || i + 1 == places.len() {
@@ -1517,7 +1519,10 @@ impl App {
             }
             let at = if matches!(s(a, "do"), "click" | "press" | "type" | "paste") { self.point(s(a, "on")) } else { None };
             if let Some(p) = at {
-                self.went.store(self.window_at(p).await, Ordering::SeqCst);
+                let there = self.window_at(p).await;
+                // One that came up over that place just now is the user's, not where the click is meant to go.
+                self.known_front().await?;
+                self.went.store(there, Ordering::SeqCst);
             }
             let r = self.act_inner(a).await;
             if at.is_some() && r.is_ok() {
@@ -1565,13 +1570,15 @@ impl App {
         self.works_in(true).await;
     }
 
-    /// `meant`: a window that was there before is in front because the work went to it.
     async fn works_in(&self, meant: bool) {
-        if self.desk.is_none() {
-            return;
+        if self.desk.is_some() {
+            self.works_among(&self.windows().await, meant);
         }
-        let all = self.windows().await;
-        if let Some(w) = front(&all) {
+    }
+
+    /// `meant`: a window that was there before is in front because the work went to it.
+    fn works_among(&self, all: &[Value], meant: bool) {
+        if let Some(w) = front(all) {
             let mut b = self.bench.lock().unwrap();
             let other = b.as_ref().is_some_and(|b| w["pid"].as_u64() != Some(b.pid) && w["id"].as_u64().is_some_and(|id| b.all.contains(&id)));
             let odd = match b.as_ref() {
@@ -1625,6 +1632,11 @@ impl App {
         all.iter().filter(shown).filter(there).max_by_key(|w| w["z"].as_i64()).and_then(|w| w["id"].as_u64()).unwrap_or(0)
     }
 
+    /// Whether keys of the program that just ended went nowhere.
+    pub async fn keys_lost(&self) -> bool {
+        match &self.desk { Some(d) => d.keys_lost().await, None => false }
+    }
+
     /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
     /// after that is meant for it. Gives the window in front.
     async fn known_front(&self) -> Result<u64> {
@@ -1654,7 +1666,12 @@ impl App {
         } else {
             None
         };
-        let Some(was) = was else { return Ok(id) };
+        let Some(was) = was else {
+            if self.desk.as_ref().is_some_and(|d| d.lacking()) {
+                bail!("the user went to another window while keys were on their way, so they may not all have arrived, and this was not done");
+            }
+            return Ok(id);
+        };
         let now = s(now, "title");
         bail!("\"{now}\" is in front now instead of \"{was}\", by the last step or by the user, so this was not done. To go on in \"{was}\": open('{}') first. If the last step was to lead to \"{now}\", do this again", was.replace('\'', "\\'"))
     }
@@ -1691,7 +1708,8 @@ impl App {
         let (work, before) = self.bench.lock().unwrap().as_ref().map(|b| (b.id, b.odd.as_ref().map(|o| o.0))).unzip();
         // The user is back where the work was before they went elsewhere.
         if let Some(before) = before.flatten() && front(&all).is_some_and(|w| w["id"].as_u64() == Some(before)) {
-            return self.works_here().await;
+            // By what was just seen: asked anew, it could be the user's again.
+            return self.works_among(&all, true);
         }
         if work.is_none() || front(&all).is_some_and(|w| w["id"].as_u64() == work) {
             return;
@@ -3088,6 +3106,7 @@ impl App {
                     }
                     if clear && !on.is_empty() && n.role == "textbox" {
                         d.key("ctrl+a").await?;
+                        self.known_front().await?;
                         d.key("BackSpace").await?;
                     }
                     // Keys only reach what the keyboard layout has, and are slow for long text.

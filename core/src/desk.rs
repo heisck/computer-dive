@@ -39,7 +39,7 @@ pub struct Desk {
     /// Where something was last pointed at on purpose: the wheel is for what is there.
     pub aim: Mutex<Option<(f64, f64)>>,
     /// Our last click, and where.
-    tapped: Mutex<Option<(Instant, (f64, f64), bool)>>,
+    tapped: Mutex<Option<Tapped>>,
     /// While the user has the mouse themselves.
     pub hold: Hold,
     /// When we last pressed a key that GNOME may not have come to yet, in ms of the clock that it goes by too.
@@ -48,6 +48,8 @@ pub struct Desk {
     known: Mutex<Option<Known>>,
     /// The window the shell was last told our keys are for; 0 for whatever is in front.
     meant: AtomicU64,
+    /// Keys of ours may not have arrived, as the user had gone to another window.
+    lost: AtomicBool,
     /// Told anew.
     told: tokio::sync::Notify,
     /// Every window there has been, and when the last new one was first told of.
@@ -125,6 +127,9 @@ struct Owed {
     /// How much had been taken when the key was pressed: what is taken after that is for the app.
     since: u64,
 }
+
+/// When a click of ours was, where, and whether a key was pressed since.
+type Tapped = (Instant, (f64, f64), bool);
 
 struct Known {
     /// Counts their changes.
@@ -209,7 +214,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), meant: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), meant: Default::default(), lost: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         d.listen().await?;
         Ok(d)
@@ -217,7 +222,16 @@ impl Desk {
 
     /// Hears of every change of the windows.
     async fn listen(self: &Arc<Self>) -> Result<()> {
-        let mut news = Proxy::new(&self.bus, SHELL, "/org/computerdive/Shell", SHELL).await?.receive_signal("Windows").await?;
+        let shell = Proxy::new(&self.bus, SHELL, "/org/computerdive/Shell", SHELL).await?;
+        let mut lost = shell.receive_signal("KeyLost").await?;
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while lost.next().await.is_some() {
+                let Some(d) = me.upgrade() else { return };
+                d.lost.store(true, Ordering::SeqCst);
+            }
+        });
+        let mut news = shell.receive_signal("Windows").await?;
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
             while let Some(m) = news.next().await {
@@ -521,7 +535,25 @@ impl Desk {
         self.flush().await
     }
 
+    /// Which window the keys that follow are for: all of a chord or of a few letters, as each of them counts as an act of ours.
+    async fn keys_for(&self) {
+        // Where the user goes meanwhile the shell knows first. After an act of ours it may be that which moved the front.
+        let front = |k: &Known| k.all.iter().find(|w| w["focused"] == true).and_then(|w| w["id"].as_u64());
+        let id = self.known.lock().unwrap().as_ref().filter(|k| k.acts == self.acts.load(Ordering::SeqCst)).and_then(front).unwrap_or(0);
+        if self.meant.swap(id, Ordering::SeqCst) != id {
+            self.tell("KeysFor", &(id,)).await;
+        }
+    }
+
+    /// One key by itself, for whatever has the keyboard.
     pub async fn sym(&self, sym: u32, down: bool) -> Result<()> {
+        if down {
+            self.keys_for().await;
+        }
+        self.press(sym, down).await
+    }
+
+    async fn press(&self, sym: u32, down: bool) -> Result<()> {
         if down {
             self.hold.free().await;
         }
@@ -531,15 +563,19 @@ impl Desk {
         }
         if down {
             self.tapped.lock().unwrap().iter_mut().for_each(|t| t.2 = true);
-            // Where the user goes meanwhile the shell knows first. After an act of ours it may be that which moved the front.
-            let front = |k: &Known| k.all.iter().find(|w| w["focused"] == true).and_then(|w| w["id"].as_u64());
-            let id = self.known.lock().unwrap().as_ref().filter(|k| k.acts == self.acts.load(Ordering::SeqCst)).and_then(front).unwrap_or(0);
-            if self.meant.swap(id, Ordering::SeqCst) != id {
-                self.tell("KeysFor", &(id,)).await;
-            }
         }
         *self.keyed.lock().unwrap() = Some(clock());
         self.send("NotifyKeyboardKeysym", &(sym, down)).await
+    }
+
+    pub fn lacking(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// Whether keys of ours went nowhere since this was last asked.
+    pub async fn keys_lost(&self) -> bool {
+        self.keys_there().await;
+        self.lost.swap(false, Ordering::SeqCst)
     }
 
     /// Until our last key has got to its window. On a busy computer that takes a while, and until then it goes to whatever comes to the front.
@@ -563,13 +599,14 @@ impl Desk {
     pub async fn key(&self, chord: &str) -> Result<()> {
         let k = crate::keys::parse(chord)?;
         let mods: Vec<u32> = [(1, 0xffe9), (2, 0xffe3), (4, 0xffeb), (8, 0xffe1)].iter().filter(|m| k.mods & m.0 != 0).map(|m| m.1).collect();
+        self.keys_for().await;
         for m in &mods {
-            self.sym(*m, true).await?;
+            self.press(*m, true).await?;
         }
-        self.sym(k.sym, true).await?;
-        self.sym(k.sym, false).await?;
+        self.press(k.sym, true).await?;
+        self.press(k.sym, false).await?;
         for m in mods.iter().rev() {
-            self.sym(*m, false).await?;
+            self.press(*m, false).await?;
         }
         Ok(())
     }
@@ -705,10 +742,11 @@ impl Desk {
     }
 
     async fn type_text(&self, text: &str) -> Result<()> {
+        self.keys_for().await;
         for (i, c) in text.chars().enumerate() {
             let s = crate::keys::keysym(c);
-            self.sym(s, true).await?;
-            self.sym(s, false).await?;
+            self.press(s, true).await?;
+            self.press(s, false).await?;
             // Apps read keys in order but some drop them when hundreds land in one frame.
             if i % 24 == 23 {
                 self.flush().await?;

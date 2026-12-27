@@ -32,6 +32,7 @@ const INTERFACE = `<node><interface name="${NAME}">
   <method name="Glass"><arg type="s" name="name" direction="in"/><arg type="d" name="width" direction="in"/><arg type="s" name="lenses" direction="in"/><arg type="b" direction="out"/></method>
   <method name="GlassPose"><arg type="s" name="pose" direction="in"/><arg type="d" name="from" direction="in"/></method>
   <signal name="UserInput"><arg type="s" name="kind"/></signal>
+  <signal name="KeyLost"/>
   <signal name="Windows"><arg type="t" name="n"/><arg type="s" name="windows"/></signal>
 </interface></node>`;
 
@@ -56,7 +57,7 @@ export default class ComputerDive extends Extension {
     enable() {
         const takeover = this._takeover = new Takeover(kind => this._signal('UserInput', new GLib.Variant('(s)', [kind])));
         const hand = this._hand = new Hand(takeover);
-        const keys = this._keys = new Keys(() => this._clients.size > 0);
+        const keys = this._keys = new Keys(() => this._clients.size > 0, () => this._signal('KeyLost', null));
         const sharing = this._sharing = new Sharing();
         // Told as they change while somebody uses us, so that nobody has to ask before every step.
         const tell = () => this._clients.size && windows.changed() && this._signal('Windows', new GLib.Variant('(ts)', [windows.n, windows.text]));

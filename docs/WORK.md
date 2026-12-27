@@ -459,8 +459,24 @@ And from reading every run of the last comparison that was slower, and every act
 | **In Firefox a click or a word typed on a page that had only just come was lost:** it drops all input for the first 100 ms and three frames of a page (`dom.input_events.security`). What is for such a page now waits until it is 200 ms old, while the cursor flies. `tests/fresh_page.py`: 14 of 24 lost before, 0 of 72 now; Chrome does no such thing. | before |
 | Words and buttons were given up after 4 s though the page was still loading. As long as the browser says it is loading they are waited for up to 6 s more, unless the program said how long. `tests/slow_page.py`: 3 of 4 wrong before in both browsers. Chrome doesn't say so while a server hasn't answered at all; there it stays 4 s. | before; it showed more since Enter comes sooner |
 | When the user went to a window of their own while words were waited for, they were looked for in that one: never found, or taken for there if the user's window said them. They are now looked for in the window the work is in (`desk_has`). `tests/wait_away.py`: 3 of 3 wrong before, none now. | before |
+| The user left for a window of their own just as a cell in LibreOffice was clicked: the paste after it was refused with "nothing has the keyboard and there are 4 fields; say which", and the AI needed another round. LibreOffice says late who has the keyboard. After our own click into a field, with no key since, it goes on now; if the user is in their window, that is what is said. `tests/cell_away.py`: 5 and 6 of 24 refused before, 0 of 48 now, nothing in the user's window in any. | before |
+| **The user went to their own window in the very moment something was typed in another, and letters or the whole word landed in theirs, said to be done.** Four causes: only the first key of a word or chord was protected, as each key counts as an act of ours; the click by place didn't look again who is in front once the cursor had arrived; back at the work's window, the list was read a second time and could be the user's by then; and keys the input method had given back wait a few ms in GNOME's queue. For 50 ms after such a switch nothing gets any keys now, and the AI is told that the last ones may not all have arrived (`_catch` in `shell-extension/keys.js`). `tests/cell_away.py`, which switches at 16 moments from 0.1 to 0.5 s around the paste: before, text in the user's window in about 4 of 12 runs, now in none of 12. Such a switch costs the AI another look. | before |
 | A page with a bar that stays at the top was always "screen 1.0", and where only that bar could be read it didn't scroll: "already at the end, nothing moved". `tests/scrolled.py`: before, 5 of 7 wrong, now none in Chrome and Firefox. | before |
 
 **Left as it is:** on a computer with three times the work it can do, an address typed into a tab that Firefox was still opening arrived cut short once in 24 times. `open(…)`, which is what the AI is told to use, doesn't type.
 
 **Left as it is:** double, right and middle clicks into X11 apps can still be lost while the user moves the mouse in that very moment; a single left click no longer is.
+
+## The whole of it against v0.1.0
+Twenty kinds of jobs with the real AI, both versions side by side under the same load, the user going to another window in the middle; three comparisons of three rounds, each with the version of that hour.
+
+| Version | Pairs | Before, all together | Now | Saved (95 %) | Right before | Right now |
+|---|--:|--:|--:|--:|--:|--:|
+| c6a7c0f | 60 | 690 s | 537 s | 22 % (11 to 31) | 60 | 60 |
+| 09487cd | 59 | 835 s | 611 s | 27 % (15 to 37) | 59 | 59 |
+| 7a3ae78 | 59 | 611 s | 596 s | 3 % (−10 to 14) | 58 | 59 |
+| **All three** | **178** | **2137 s** | **1744 s** | **18 % (11 to 25)** | **177** | **178** |
+
+Without the flag, which gained most: 15 % (9 to 22). Half of the jobs were done within 8.4 s before and 7.1 s now. The AI was asked 527 times before and 493 now. The three differ mostly by how the AI went about it that time; one of them alone says little. Middle one of nine, in s: files 14.4 → 5.6, flag 44.6 → 26.0, slides 25.5 → 18.0, sheet 29.4 → 26.0, Firefox 13.2 → 11.1, typing errors 6.4 → 4.8, document 12.8 → 11.4; the same or a little slower: small buttons 5.3 → 5.3, week 4.9 → 5.0, mail 5.7 → 5.9, icons 6.8 → 7.4.
+
+Ball game, two goes each: 29 and 5 hits before, 79 and 53 now.

@@ -228,6 +228,7 @@ fn passing(why: &str) -> bool {
     !["hit your", "usage limit", "quota", "credit", "billing", "key", "401", "403", "log in", "login"].iter().any(|w| why.contains(w))
 }
 
+const KEYS_LOST: &str = "(The user went to another window while keys were on their way, so the last of what was typed or pressed may not all have arrived: look at what is there before going on.)";
 const AT_THE_END: &str = "[the screen at the end:";
 
 /// How long it has to be quiet after a job before it is looked back on: what the user says about it comes right after.
@@ -1516,6 +1517,10 @@ impl Brain {
                 failed = true;
                 d.end_with("stopped by the user".into());
             }
+            if !d.aside && me.app.keys_lost().await {
+                failed = true;
+                d.end_with(KEYS_LOST.into());
+            }
             if d.read.load(Ordering::Relaxed) && !d.aside {
                 me.turn.lock().unwrap().mixed = true;
             }
@@ -1994,6 +1999,10 @@ with just the answer. A new program waits for this one to end, unless its first 
         };
         crate::mark("seen");
         let mut done = told(&still);
+        // The input method can be slower to give a key back than the program was to end.
+        if self.app.keys_lost().await {
+            done = format!("{done}\n{KEYS_LOST}");
+        }
         if let Some(a) = self.advice() {
             done += &a;
         }
