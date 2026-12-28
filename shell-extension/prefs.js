@@ -12,14 +12,15 @@ const PROVIDER_LABELS = ['Default (auto)', 'Claude', 'Codex / OpenAI', 'Gemini /
 const EFFORTS = ['', 'low', 'medium', 'high', 'max'];
 const EFFORT_LABELS = ['Default', 'Low', 'Medium', 'High', 'Max'];
 
+// Claude CLI has no model-list command; matches core/src/engine/claude.rs.
 const CLAUDE_MODELS = [
-    '',
     'claude-sonnet-5-6',
     'claude-opus-5-6',
     'claude-haiku-5-5',
     'claude-fable-5-2',
 ];
-const CLAUDE_MODEL_LABELS = ['Default', ...CLAUDE_MODELS.slice(1)];
+
+const DEFAULT_OPENAI_URL = 'http://localhost:11434/v1';
 
 const ROLES = [
     {
@@ -88,13 +89,111 @@ function cleanSection(section) {
 }
 
 /**
- * Populates provider, model, effort, and optional OpenAI-compatible fields into a container.
+ * Runs a command asynchronously and resolves with stdout.
+ * @param {string[]} argv
+ * @returns {Promise<{ok: boolean, stdout: string, stderr: string}>}
+ */
+function runCommand(argv) {
+    return new Promise(resolve => {
+        try {
+            const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                try {
+                    const [, stdout, stderr] = p.communicate_utf8_finish(res);
+                    resolve({ok: p.get_successful(), stdout: stdout ?? '', stderr: stderr ?? ''});
+                } catch (err) {
+                    resolve({ok: false, stdout: '', stderr: String(err)});
+                }
+            });
+        } catch (err) {
+            resolve({ok: false, stdout: '', stderr: String(err)});
+        }
+    });
+}
+
+/** Parses `agy models` output (`id\tLabel`). */
+function parseGeminiModels(stdout) {
+    return stdout
+        .split('\n')
+        .map(line => line.split('\t'))
+        .filter(parts => parts.length >= 2 && parts[0].trim())
+        .map(parts => ({id: parts[0].trim(), label: parts[1].trim() || parts[0].trim()}));
+}
+
+/** Parses `codex debug models` JSON output. */
+function parseCodexModels(stdout) {
+    try {
+        const json = JSON.parse(stdout);
+        const list = Array.isArray(json?.models) ? json.models : (Array.isArray(json?.data) ? json.data : []);
+        return list
+            .map(m => ({id: String(m?.slug ?? m?.id ?? '').trim(), label: String(m?.display_name ?? m?.name ?? m?.slug ?? m?.id ?? '').trim()}))
+            .filter(m => m.id);
+    } catch {
+        return [];
+    }
+}
+
+/** Parses OpenAI-compatible `/models` JSON output. */
+function parseOpenaiModels(stdout) {
+    try {
+        const json = JSON.parse(stdout);
+        const list = Array.isArray(json?.data) ? json.data : [];
+        return list
+            .map(m => String(m?.id ?? '').trim())
+            .filter(Boolean)
+            .map(id => ({id, label: id}));
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Queries the CLI or server for models exposed to the user.
+ * @param {string} provider
+ * @param {string} url
+ * @returns {Promise<{models: {id: string, label: string}[], note: string}>}
+ */
+async function fetchModelsForProvider(provider, url) {
+    if (provider === '' || provider === 'claude') {
+        return {
+            models: CLAUDE_MODELS.map(id => ({id, label: id})),
+            note: 'Claude CLI exposes no list command; showing supported models.',
+        };
+    }
+    if (provider === 'gemini') {
+        const res = await runCommand(['agy', 'models']);
+        const models = parseGeminiModels(res.stdout);
+        return models.length
+            ? {models, note: `${models.length} model(s) from agy models`}
+            : {models: [], note: res.ok ? 'No models returned by agy models.' : 'Could not run `agy models`.'};
+    }
+    if (provider === 'codex') {
+        const res = await runCommand(['codex', 'debug', 'models']);
+        const models = parseCodexModels(res.stdout);
+        return models.length
+            ? {models, note: `${models.length} model(s) from codex debug models`}
+            : {models: [], note: res.ok ? 'No models returned by codex debug models.' : 'Could not run `codex debug models`.'};
+    }
+    if (provider === 'openai') {
+        const base = (url || DEFAULT_OPENAI_URL).replace(/\/+$/, '');
+        const res = await runCommand(['curl', '-fsS', '--max-time', '5', `${base}/models`]);
+        const models = parseOpenaiModels(res.stdout);
+        return models.length
+            ? {models, note: `${models.length} model(s) from ${base}/models`}
+            : {models: [], note: `Could not load models from ${base}/models.`};
+    }
+    return {models: [], note: ''};
+}
+
+/**
+ * Populates provider, live model dropdown, effort, and optional OpenAI-compatible fields into a container.
  * @param {any} container an Adw.PreferencesGroup or Adw.ExpanderRow
  * @param {boolean} isExpander
  * @param {Record<string, any>} initial
+ * @param {Map<string, Promise<{models: {id: string, label: string}[], note: string}>>} cache
  * @param {(section: Record<string, string>) => void} onChange
  */
-function addRoleControls(container, isExpander, initial, onChange) {
+function addRoleControls(container, isExpander, initial, cache, onChange) {
     const add = row => isExpander ? container.add_row(row) : container.add(row);
     const state = {
         provider: String(initial?.provider ?? ''),
@@ -109,15 +208,20 @@ function addRoleControls(container, isExpander, initial, onChange) {
         model: Gtk.StringList.new(PROVIDER_LABELS),
         selected: indexOf(PROVIDERS, state.provider),
     });
-    const claudePresetRow = new Adw.ComboRow({
-        title: 'Claude preset',
-        model: Gtk.StringList.new(CLAUDE_MODEL_LABELS),
-        selected: indexOf(CLAUDE_MODELS, state.model),
+    const refreshBtn = new Gtk.Button({
+        icon_name: 'view-refresh-symbolic',
+        valign: Gtk.Align.CENTER,
+        tooltip_text: 'Refresh models from CLI/server',
+        css_classes: ['flat'],
     });
-    const modelRow = new Adw.EntryRow({
-        title: 'Model name',
-        text: state.model,
+    let modelIds = [''];
+    const modelRow = new Adw.ComboRow({
+        title: 'Model',
+        model: Gtk.StringList.new(['Default']),
+        selected: 0,
     });
+    modelRow.add_suffix(refreshBtn);
+
     const effortRow = new Adw.ComboRow({
         title: 'Thinking effort',
         model: Gtk.StringList.new(EFFORT_LABELS),
@@ -133,39 +237,75 @@ function addRoleControls(container, isExpander, initial, onChange) {
     });
 
     const syncVisibility = () => {
-        const isClaude = state.provider === '' || state.provider === 'claude';
         const isOpenai = state.provider === 'openai';
-        claudePresetRow.visible = isClaude;
         urlRow.visible = isOpenai;
         keyEnvRow.visible = isOpenai;
     };
     syncVisibility();
 
-    let syncingPreset = false;
+    let updatingModels = false;
+    let loadSeq = 0;
+
+    const applyModelOptions = (models, note) => {
+        updatingModels = true;
+        try {
+            const ids = [''];
+            const labels = ['Default'];
+            for (const m of models) {
+                if (!ids.includes(m.id)) {
+                    ids.push(m.id);
+                    labels.push(m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id);
+                }
+            }
+            if (state.model && !ids.includes(state.model)) {
+                ids.push(state.model);
+                labels.push(`${state.model} (saved)`);
+            }
+            modelIds = ids;
+            modelRow.set_model(Gtk.StringList.new(labels));
+            modelRow.set_selected(indexOf(modelIds, state.model));
+            modelRow.set_subtitle(note);
+        } finally {
+            updatingModels = false;
+        }
+    };
+
+    const loadModels = (force = false) => {
+        const seq = ++loadSeq;
+        const provider = state.provider;
+        const url = state.url.trim();
+        const key = `${provider}|${provider === 'openai' ? url : ''}`;
+        if (!force && cache.has(key)) {
+            modelRow.set_subtitle('Loading models…');
+            cache.get(key).then(res => {
+                if (seq === loadSeq)
+                    applyModelOptions(res.models, res.note);
+            });
+            return;
+        }
+        modelRow.set_subtitle('Loading models…');
+        const promise = fetchModelsForProvider(provider, url);
+        cache.set(key, promise);
+        promise.then(res => {
+            if (seq === loadSeq)
+                applyModelOptions(res.models, res.note);
+        });
+    };
+
     providerRow.connect('notify::selected', () => {
         state.provider = PROVIDERS[providerRow.selected] ?? '';
+        state.model = '';
         syncVisibility();
         onChange({...state});
+        loadModels(false);
     });
-    claudePresetRow.connect('notify::selected', () => {
-        if (syncingPreset)
+    modelRow.connect('notify::selected', () => {
+        if (updatingModels)
             return;
-        const chosen = CLAUDE_MODELS[claudePresetRow.selected] ?? '';
-        state.model = chosen;
-        syncingPreset = true;
-        modelRow.set_text(chosen);
-        syncingPreset = false;
+        state.model = modelIds[modelRow.selected] ?? '';
         onChange({...state});
     });
-    modelRow.connect('changed', () => {
-        state.model = modelRow.get_text();
-        if (!syncingPreset) {
-            syncingPreset = true;
-            claudePresetRow.set_selected(indexOf(CLAUDE_MODELS, state.model.trim()));
-            syncingPreset = false;
-        }
-        onChange({...state});
-    });
+    refreshBtn.connect('clicked', () => loadModels(true));
     effortRow.connect('notify::selected', () => {
         state.effort = EFFORTS[effortRow.selected] ?? '';
         onChange({...state});
@@ -180,12 +320,12 @@ function addRoleControls(container, isExpander, initial, onChange) {
     });
 
     add(providerRow);
-    add(claudePresetRow);
     add(modelRow);
     add(effortRow);
     add(urlRow);
     add(keyEnvRow);
 
+    loadModels(false);
     return () => ({...state});
 }
 
@@ -193,6 +333,7 @@ export default class ComputerDivePreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         window.set_title('Computer Dive Models');
         const data = readSettings();
+        const modelCache = new Map();
 
         const save = () => {
             try {
@@ -217,7 +358,7 @@ export default class ComputerDivePreferences extends ExtensionPreferences {
             title: 'Main Agent (Brain)',
             description: 'Default: claude-sonnet-5-6 (low effort). Web lookup always reuses this model at low effort.',
         });
-        addRoleControls(brainGroup, false, data.brain ?? {}, section => {
+        addRoleControls(brainGroup, false, data.brain ?? {}, modelCache, section => {
             const cleaned = cleanSection(section);
             if (cleaned)
                 data.brain = cleaned;
@@ -241,7 +382,7 @@ export default class ComputerDivePreferences extends ExtensionPreferences {
                 enable_expansion: hasOverride,
                 expanded: hasOverride,
             });
-            const getState = addRoleControls(expander, true, data[role.key] ?? {}, section => {
+            const getState = addRoleControls(expander, true, data[role.key] ?? {}, modelCache, section => {
                 if (!expander.enable_expansion)
                     return;
                 const cleaned = cleanSection(section);
