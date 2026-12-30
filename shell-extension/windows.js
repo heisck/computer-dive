@@ -34,6 +34,7 @@ export class Windows {
             [global.display, global.display.connect('window-created', (_d, window) => this._watch(window))],
             [global.display, global.display.connect('notify::focus-window', this._soonTell)],
             [global.display, global.display.connect('restacked', this._soonTell)],
+            [global.stage, global.stage.connect('notify::is-grabbed', this._soonTell)], // a view of the desktop's own has opened or closed
             [global.workspace_manager, global.workspace_manager.connect('active-workspace-changed', this._soonTell)],
         ];
         all().forEach(window => this._watch(window));
@@ -62,6 +63,7 @@ export class Windows {
                 pid: window.get_pid(), x, y, w: width, h: height,
                 focused: global.display.focus_window === window, minimized: window.minimized,
                 workspace: window.get_workspace()?.index() ?? -1, z, coming: coming(window) || undefined,
+                held: Main.modalCount > 0 || undefined, // the overview, a menu, a dialog or the like of the desktop itself has the keyboard
             };
         });
     }

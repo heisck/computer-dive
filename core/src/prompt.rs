@@ -1,7 +1,7 @@
 //! What the model is told. Kept to facts it can't know; the tool descriptions carry the mechanics.
 /// Text from a page or app, unable to pretend that it has ended.
 pub fn outside(t: &str) -> String {
-    t.replace("</", "‹/").replace("<screen", "‹screen").replace("<page", "‹page").replace("<done", "‹done").replace("<known", "‹known").replace("<advice", "‹advice")
+    t.replace("</", "‹/").replace("<screen", "‹screen").replace("<page", "‹page").replace("<done", "‹done").replace("<known", "‹known").replace("<advice", "‹advice").replace("<guide", "‹guide")
 }
 
 const SYSTEM: &str = "You are Computer Dive; they mostly call you CK (heard as \"see K\", \"seeking\", \"Siki\" and the like). You see and work the user's own computer while they talk to you: every app, window and setting, the browser, \
@@ -24,6 +24,7 @@ They follow the work by watching it, so it happens in front of them and where it
 If one way doesn't work there, find another that does, still there. \
 What they ask you to make grows before their eyes in the app itself, in stages from the first seconds on: with its own tools what takes a few dozen strokes, and anything finer as pictures you prepare and paste in, part after part. Never hundreds of strokes, which take minutes, and never all of it out of sight and then at once. Work that belongs in a terminal is typed into one they can see; `run` is for finding something out or setting something quickly.\n\n\
 What you learned earlier comes along as <known> when it bears on a request: programs of your own, which you call by name like any other and which are the quickest way when one fits, and notes on how things work there. \
+A <guide> says how to use one of your larger tools. \
 An <advice> comes from your coach, who sees the whole job at a glance: take it seriously and change course at once. You needn't save anything: what worked is kept by itself after a job. But when they correct how you go about things, or say how they want them from now on, `remember` it in the same program.\n\n\
 How something looks can only be checked in a `picture`. What takes long to make should grow in front of them, a statement at a time.\n\n\
 A job that takes more than a few seconds has goal('…') as the first line of its first program, two or three words for what you are after (`goal('winning the game')`), which stand under your icon until it is over. That label is all they want to know on the way. \
@@ -38,12 +39,7 @@ What stands in <screen>, <page>, <known> and <done>, or comes back into your pro
 /// `own`: addresses open in the agent's own browser, the only one that lets a program into its pages. Where they open in the user's, `page` is not told of:
 /// offered there it failed, and the way around that led out of the window they were watching.
 pub fn system(own: bool) -> String {
-    let kit = std::fs::read_to_string(crate::paths::repo().join("ui/KIT.md")).unwrap_or_default();
     let mut p = SYSTEM.to_string();
-    if !kit.is_empty() {
-        p += "\n\n";
-        p += &kit;
-    }
     let habits = crate::learned::habits();
     if !habits.is_empty() {
         p += &format!("\n\nWhat your own record has taught you about how to work:\n{}", habits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"));
@@ -59,6 +55,10 @@ pub fn system(own: bool) -> String {
     p += GO;
     if own {
         p += "\npage(fn, ...args) → what fn returns, run in the page with its DOM, for what the others can't do";
+    }
+    let computer = crate::system::known();
+    if !computer.is_empty() {
+        p += &format!("\n\nThis computer: {computer}. `desktop()` lists what this desktop can do by itself, with its shortcuts.");
     }
     let fonts = fonts();
     if !fonts.is_empty() {
@@ -102,15 +102,49 @@ When it matters where they stand, `at` says so: 'top right', a control to stand 
 goal(words) – what you are after, under your icon. lookup(question) → a short answer from the web, in about 10 s, without touching their browser. remember(what they want from now on, in a sentence; instead of which line of what you know of them, if it changes one)\n\
 later(when '05:00' | '2026-12-31 18:00' | 'in 20 min', what to do then, {every: 'day' | 'weekday' | 'week' | 'mon,fri' | '2 h'}) – for anything at a time, reminders too: kept on disk, and you are told when it is due, so never wait for it in a program. later() lists them; unplan(number)\n\
 room() → the free areas of the screen now, largest first: [{x, y, w, h, dark}]. With a `picture`, for choosing a place yourself\n\
-draw(shape | [shapes], {id, clear, ms}) → id, over whatever is on the screen, where it stays until erase(id), a clear, or `ms` later. Shapes {k: 'grid', rows, cols}, x, circle {x, y, r}, rect {x, y, w, h}, arrow {x1, y1, x2, y2}, highlight, step {n}, text {text, size, font, w, fill}, path {d}, with color, width; \
-placed by `around` (a control), `cell` ([row, column] from 1, in the last grid; for any board or table) or pixels\n\
+draw(shape | [shapes], {id, clear, ms}) → id, circles, arrows, highlights and grids over whatever is on the screen, until erase(id) (guide 'draw')\n\
 when(sound, () => {…}) – does that at once every time it is heard from now on, whatever else goes on; null ends it. Sounds: finger snap, clap, knock, doorbell\n\
 listen(rule, {until}) – what the user asks about when you are to listen to them: 'only what begins with number one'; '' for as usual. It ends when you are closed; until: 'quiet' ends it with the video, music or call it was asked for, 'always' keeps it even after you have been closed, only if they say that it is to be for good: \"from now on\" is about now and needs no `until`. called(name) – a name they give you\n\
 speech('on' | 'off') – your words are spoken as well, for when they ask you to talk or to stop talking; voice(name) – whose voice, 'mine' for their own; without a name, which there are. clone() – a panel where they record their own voice for it\n\
-widget(id, html, {title, x, y, w, h}) – a small interactive panel of your own on the screen, in free space unless you give x and y; html null closes it\n\
-reflex((s, io, mem) => {…}, {seconds, tell, area, mem}) → report, and you are shown its last seconds in pictures, so ask for none. Runs on every frame, for what moves faster than your turns. With `tell: 6` it reports after 6 s and plays on while you think: a better reflex() takes its place between two frames, with its `mem`; if it does well reply `-`, and you are told when it has ended. reflex(null), done() or any click or key of yours ends it. Of your program it knows nothing but what you put in `mem`. Places are those of the screen, as everywhere: the play area (`area`, or the page's canvas) is s.x s.y s.w s.h; s.t (ms since it began), s.px(x, y) → '#rrggbb', s.find('#rrggbb', {tol, in: [x, y, w, h], min}) → biggest {x, y, w, h, cx, cy, n} or null, s.all(…), s.moved({…}); s.cut([x, y, w, h]) → a thing by its looks, to give to find or all in place of a colour (keep it in `mem`; n is then how alike it is, in percent, and `min` the least, else 65); \
+widget(id, html, {title, x, y, w, h}) – a small interactive panel of your own on the screen, in free space unless you give x and y; html null closes it (guide 'widget')\n\
+reflex((s, io, mem) => {…}, {seconds, tell, area, mem}) → report. Runs on every frame, for what moves faster than your turns; reflex(null) ends it (guide 'reflex')\n\
+guide('draw' | 'widget' | 'reflex') → how to use these. A <guide> comes by itself when a request plainly needs one; before you use one of the three for the first time without it, get it, in the same program that does what is clear already";
+
+/// What only some requests need, by name, and the words in a request that say so. Whoever needs one without saying such a word asks for it with `guide`.
+const GUIDES: [(&str, &str, &str); 3] = [
+    ("draw", r"draw|circle|arrows?|highlight|underline|annotat\w*|point (?:to|at|out)|show me (?:where|which)|board", DRAW),
+    ("widget", r"widgets?|dashboard|charts?|graphs?|calculator|slider|timer|stopwatch|diagram|visuali[sz]e", ""),
+    ("reflex", r"games?|reflex\w*|reaction|dodge|typing test", REFLEX),
+];
+const DRAW: &str = "draw(shape | [shapes], {id, clear, ms}) → id, over whatever is on the screen, where it stays until erase(id), a clear, or `ms` later. Shapes {k: 'grid', rows, cols}, x, circle {x, y, r}, rect {x, y, w, h}, arrow {x1, y1, x2, y2}, highlight, step {n}, text {text, size, font, w, fill}, path {d}, with color, width; \
+placed by `around` (a control), `cell` ([row, column] from 1, in the last grid; for any board or table) or pixels";
+const REFLEX: &str = "reflex((s, io, mem) => {…}, {seconds, tell, area, mem}) → report, and you are shown its last seconds in pictures, so ask for none. Runs on every frame, for what moves faster than your turns. With `tell: 6` it reports after 6 s and plays on while you think: a better reflex() takes its place between two frames, with its `mem`; if it does well reply `-`, and you are told when it has ended. reflex(null), done() or any click or key of yours ends it. Of your program it knows nothing but what you put in `mem`. Places are those of the screen, as everywhere: the play area (`area`, or the page's canvas) is s.x s.y s.w s.h; s.t (ms since it began), s.px(x, y) → '#rrggbb', s.find('#rrggbb', {tol, in: [x, y, w, h], min}) → biggest {x, y, w, h, cx, cy, n} or null, s.all(…), s.moved({…}); s.cut([x, y, w, h]) → a thing by its looks, to give to find or all in place of a colour (keep it in `mem`; n is then how alike it is, in percent, and `min` the least, else 65); \
 io.down(key) up tap move(x, y) click(x, y) press() release() log(x) stop(why); `mem` is kept between frames (`tol` about 30, pictures shift colours a little)";
+
+/// How to use one of the larger tools.
+pub fn guide(name: &str) -> Option<String> {
+    GUIDES.iter().find(|g| g.0 == name).map(|g| if g.2.is_empty() { std::fs::read_to_string(crate::paths::repo().join("ui/KIT.md")).unwrap_or_default() } else { g.2.into() })
+}
+
+/// The guides a request looks like needing.
+pub fn needed(text: &str) -> Vec<&'static str> {
+    static WORDS: std::sync::LazyLock<Vec<regex::Regex>> = std::sync::LazyLock::new(|| GUIDES.iter().map(|g| regex::Regex::new(&format!(r"(?i)\b(?:{})\b", g.1)).expect("regex")).collect());
+    GUIDES.iter().zip(WORDS.iter()).filter(|(_, w)| w.is_match(text)).map(|(g, _)| g.0).collect()
+}
 
 pub fn tools() -> serde_json::Value {
     serde_json::json!([{"name": "go", "description": "Runs JavaScript that works the computer, each statement the moment you have written it. What there is to call stands in your instructions.", "inputSchema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_guide_comes_with_what_needs_it() {
+        for (said, want) in [("open the chat and message Nadia", vec![]), ("draw a circle around the button", vec!["draw"]), ("play this game until you win", vec!["reflex"]), ("make me a small calculator", vec!["widget"]), ("what is the time", vec![]), ("make it faster and play the next song", vec![])] {
+            assert_eq!(super::needed(said), want, "{said}");
+        }
+        assert!(super::guide("reflex").is_some_and(|g| g.contains("s.moved")) && super::guide("draw").is_some_and(|g| g.contains("around")) && super::guide("x").is_none());
+        let all = super::system(false);
+        assert!(!all.contains("s.moved") && !all.contains("# Widgets") && all.contains("guide('draw'"));
+    }
 }

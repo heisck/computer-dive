@@ -38,6 +38,7 @@
 
   // -- the core's states ---------------------------------------------------------------------------------------------
   Dive.on('state', (m) => setMode(m.mode === 'thinking' || m.mode === 'acting' ? 'working' : m.mode === 'listening' ? 'listening' : 'idle'));
+  Dive.on('nod', () => { if (s.mode === 'working') bead.nod(); });
   // What it is after, in two or three words, for as long as it is at it.
   Dive.on('goal', (m) => { goal.textContent = String(m.text ?? '').trim(); render(); });
   // The core says when listening starts; the end of speech comes from the microphone itself.

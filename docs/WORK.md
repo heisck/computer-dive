@@ -467,6 +467,19 @@ And from reading every run of the last comparison that was slower, and every act
 
 **Left as it is:** double, right and middle clicks into X11 apps can still be lost while the user moves the mouse in that very moment; a single left click no longer is.
 
+## Reported on 2026-12-29
+| What was wrong | Cause, and what was done |
+|---|---|
+| The glass box came before its words, and the last word came late. | The compositor draws the glass and the page the words, never in one picture, and the glass was laid 48 px at a time. The page now draws the box itself until all is written; the glass comes under it then. An answer the work went on after never got its end. `ui/tests/together.py`, `tests/silent.py`. |
+| It wrote something between two steps and wiped it. | Nobody knows whether more work follows until it does. In the middle of a job words wait for that. `tests/silent.py`. |
+| Windows were placed by hand (one example of many). | It was never told which desktop this is, and pressed the shortcuts of others: a key that did nothing passed for done. It now knows the desktop and its extras, `desktop()` lists what it can do, and a key of the desktop says what it does here or fails with those there are. What else is open is told with everything said during work. `tests/shortcuts.py`, `tests/own_ways.py`. |
+| With the overview, a menu or a dialog of the desktop open, keys went on to the page under it. | Keys went by where the work was, not by who had the keyboard. The extension tells that now for every view of the desktop's own, keys go there, and the AI is told that one is open. `tests/shortcuts.py`. |
+| "Ctrl+C" did what Ctrl+Shift+C does. | The capital was sent as such. In a shortcut a letter is its key now; shift counts where it is written. |
+| Text could land in the user's window when they changed windows at that very moment. | The window in front was checked and then asked for again for the keys, by which time it could be theirs. The one that was checked is the one the keys are for. `tests/cell_away.py`. |
+| Waiting for a control by the name it was told with could fail. | Only what is written on the page was looked for; the names of controls count now too. `tests/live.py`. |
+| Open: after a row of clicks in Firefox at 125 % it was said that nothing changed at 4 of 8 places, though all 8 had been hit. | Seen once in 4 runs of `tests/chain.py firefox`, on the busy computer; the cause isn't known. |
+| A screenshot taken in a test landed in the real home. | `scripts/headless.sh` now has folders of its own for the desktop, too. |
+
 ## The whole of it against v0.1.0
 Twenty kinds of jobs with the real AI, both versions side by side under the same load, the user going to another window in the middle; three comparisons of three rounds, each with the version of that hour.
 

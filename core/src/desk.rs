@@ -48,6 +48,8 @@ pub struct Desk {
     known: Mutex<Option<Known>>,
     /// The window the shell was last told our keys are for; 0 for whatever is in front.
     meant: AtomicU64,
+    /// The window that was last seen to be the right one for keys, and how many acts of ours there had been by then.
+    checked: Mutex<(u64, u64)>,
     /// Keys of ours may not have arrived, as the user had gone to another window.
     lost: AtomicBool,
     /// Told anew.
@@ -214,7 +216,7 @@ impl Desk {
     pub async fn open() -> Result<Arc<Desk>> {
         let bus = Connection::session().await.context("no session bus")?;
         let s = Session::open(&bus).await?;
-        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), meant: Default::default(), lost: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
+        let d = Arc::new(Desk { bus, now: Mutex::new(s.into()), opening: Default::default(), pointed: Default::default(), at: Default::default(), lacks: Default::default(), held: Default::default(), cuts: Default::default(), aim: Default::default(), tapped: Default::default(), hold: Default::default(), keyed: Default::default(), known: Default::default(), meant: Default::default(), checked: Default::default(), lost: Default::default(), told: Default::default(), came: Default::default(), acts: Default::default(), frames: Default::default(), unseeing: Default::default(), used: Default::default(), looked: Default::default(), clip: Default::default() });
         d.wake().await?;
         d.listen().await?;
         Ok(d)
@@ -535,11 +537,19 @@ impl Desk {
         self.flush().await
     }
 
+    /// The window `id` is the right one for what is typed next.
+    pub fn check(&self, id: u64) {
+        *self.checked.lock().unwrap() = (id, self.acts.load(Ordering::SeqCst));
+    }
+
     /// Which window the keys that follow are for: all of a chord or of a few letters, as each of them counts as an act of ours.
     async fn keys_for(&self) {
         // Where the user goes meanwhile the shell knows first. After an act of ours it may be that which moved the front.
         let front = |k: &Known| k.all.iter().find(|w| w["focused"] == true).and_then(|w| w["id"].as_u64());
-        let id = self.known.lock().unwrap().as_ref().filter(|k| k.acts == self.acts.load(Ordering::SeqCst)).and_then(front).unwrap_or(0);
+        let acts = self.acts.load(Ordering::SeqCst);
+        let (sure, then) = *self.checked.lock().unwrap();
+        // The one that was looked at, not one the user has gone to since.
+        let id = if sure != 0 && then == acts { sure } else { self.known.lock().unwrap().as_ref().filter(|k| k.acts == acts).and_then(front).unwrap_or(0) };
         if self.meant.swap(id, Ordering::SeqCst) != id {
             self.tell("KeysFor", &(id,)).await;
         }

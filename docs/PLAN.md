@@ -4,6 +4,9 @@ Working name **Computer Dive**. A free, open-source, local-first voice computer-
 It floats over the screen like OpenAI's Sky/"Skydive" (our own design, not a copy), and it runs on the user's own signed-in
 AI CLI (Claude Code, Codex, Gemini CLI, Antigravity), the same way Synapse Local does. No API keys, no hosted relay.
 
+Written on 19 December 2026, before anything was built, and put right on 30 December where the program went another way. What was done since is in [WORK.md](WORK.md);
+where a number here and one there differ, the newest section of MEASUREMENTS.md counts.
+
 Numbers here come from [MEASUREMENTS.md](MEASUREMENTS.md); open questions are in [EXPERIMENTS.md](EXPERIMENTS.md).
 Outside research (Sky, other agents, OS APIs): [research/gemini-research.md](research/gemini-research.md).
 
@@ -41,12 +44,12 @@ From the research report (§1.2), checked against independent coverage:
 
 | Path | Target | Today's evidence |
 |---|---|---|
-| Speech → partial text on screen | ≤ 300 ms | prefix decodes 194–338 ms for 1–3 s; tail/stream decode unmeasured (E13) |
-| End of an instruction → first action (model path) | ≤ 1.2 s | warm model step 0.7–1.0 s |
-| End of an instruction → first action (cached skill, no model) | ≤ 150 ms | to measure (E5) |
+| Last word → those words passed on | ≤ 300 ms | not reached: a median of 0.89 s in the user's own logs (3,574 pieces, a tenth over 1.77 s) |
+| End of an instruction → first action (model path) | ≤ 1.2 s | not reached: about 4.3 s in the logs, 3.0 s of it the model |
+| End of an instruction → first action (cached skill, no model) | ≤ 150 ms | runs without a model (`tests/kept.py`); time to the first act in real use not summed up yet |
 | One semantic action (press/type/navigate) | ≤ 50 ms + the app's own reaction | Mutter input ~1 ms; DOM describe 33–46 ms |
-| Cloud cursor flight, any distance | ≤ 180 ms, never blocks the action | to tune (E12) |
-| Screen description, incremental | ≤ 50 ms | DOM 33–46 ms; AT-SPI full walk 551–785 ms → cache (E8) |
+| Cloud cursor flight, any distance | ≤ 180 ms | 70 ms; the click waits until the cursor is there (WORK.md, A5) |
+| Screen description, incremental | ≤ 50 ms | DOM 33–46 ms; AT-SPI full walk 551–785 ms at first; now read in bulk (MEASUREMENTS 18, 27) |
 | User stops talking → YouTube golden task done | p50 ≤ 2.5 s, p95 ≤ 4 s (stretch: 2 s) | last clause alone today ≈ 3–4.5 s (model step + heat map 1.4–2.1 s), so the heat map must be prefetched the moment any video opens |
 
 **"Move faster" mode** (when the user says so): cursor flight drops to near-zero, post-action checks are local only (no
@@ -72,9 +75,8 @@ extra model look), effort stays low, independent steps fan out to lanes, and spe
 - **Other agents' published wins point the same way:** Agent S3 cut LLM calls 52% by mixing code/shell with GUI steps;
   UFO2 cut steps up to 51.5% by planning several actions at once; Stagehand replays cached actions with zero model tokens
   (research §1.3, §4). We use all three: shell/URL shortcuts, one program per job, skill cache.
-- **A new instruction mid-task** is written into the lead worker's stdin; the stock CLI picked it up at the next step
-  (one run; E17 covers it arriving during thinking, during a slow tool, and during the closing text). If it is independent (a different app or tab), a spare warm worker takes it straight away. If it corrects the
-  current task ("no, the other channel"), the core cancels that lane's queued actions first.
+- **A new instruction mid-task** reaches the model at once: while it only thinks, that step is broken off and asked anew with the new words (21 to 22 ms, MEASUREMENTS 30), and while a program
+  runs the model is told how far it is. A correction cancels what is still to come.
 
 - **Only one thing can hold the real mouse and keyboard.** Mutter, CGEvent and SendInput all drive the single pointer and
   focus, so actions declare whether they need real input. Those go through one input lock; API-level actions (CDP per tab,
@@ -83,41 +85,35 @@ extra model look), effort stays low, independent steps fan out to lanes, and spe
   tool result, so the core doesn't push changes: every message from the user
   and every result of a program carries the screen as it is then.
 - **Long sessions slow down.** Context grows with every clause and tool result, the CLI compacts mid-task, and the prompt
-  cache expires after ~5 idle minutes. The core rotates the lead session with a short summary and keeps scene text out of
-  the cached prefix (E18 measures time to first token against context size).
+  cache expires after ~5 idle minutes. The core begins a new conversation with a short summary once there are 60,000 tokens, and keeps
+  scene text out of the cached prefix.
 
 ## 4. Architecture
 
 ```
- mic ─► dive-voice (Python, uv) ─────────────── clause events ─┐
-        Silero VAD · Phonon-2.5 streaming (+25 hotwords from   │
-        on-screen names) · Smart Turn v3 end-of-turn (8 MB)    │
-                                                               ▼
- typed text ─────────────────────────────────────────► dive-core (Rust, one binary)
-                                                       ├─ intake: addressee filter → skill matcher → dispatcher
-                                                       ├─ brain: warm CLI worker pool (Claude Code stream-json,
-                                                       │         Codex app-server; Gemini CLI is one-shot today)
-                                                       ├─ MCP server: stdio shim per worker → core over a Unix
-                                                       │         socket / named pipe, with worker identity
-                                                       ├─ scene: OS accessibility adapters + CDP + window geometry
-                                                       │         event-driven cache, deltas, OCR/screenshot fallback
-                                                       ├─ executor: lanes per window/tab, waits, local checks, cancel
-                                                       ├─ memory: target cache + recorded skills (SQLite)
-                                                       └─ overlay bridge: cursor flights, drawings, widgets
-                                                                 │
- dive-app (Tauri v2: Rust + React/TS webview) ◄──────────────────┘
-   bead · type box on click · answers written on the screen · settings
-   overlay window: cursor, ink, widgets (GNOME: Shell extension draws the overlay if E11 says so)
+ mic ─► voice/ (Python) ─ words so far, finished pieces ─┐
+        Silero VAD · Parakeet on the graphics chip       │
+        (Phonon-2.5 without one) · its own voice         ▼
+ typed text ──────────────────────────────────► core/ (Rust, one binary, `dive`)
+                                                 ├─ hub: every part connects here over one Unix socket
+                                                 ├─ intake: whole requests that can only mean one thing
+                                                 ├─ ear: the listener, three warm Sonnet workers
+                                                 ├─ brain: one warm conversation (engine/: Claude Code, Codex, Antigravity,
+                                                 │         any OpenAI-compatible server), one tool, `go`
+                                                 ├─ live: runs the model's JavaScript while it is written (QuickJS)
+                                                 ├─ app, a11y, desk, web: windows, controls, real input, pages
+                                                 ├─ learned: kept programs and notes (JSON files); lookout and coach
+                                                 └─ system: what this desktop can do by itself
+                                                    │                    │
+ ui/ (Python with GTK and WebKit, plain JS) ◄───────┘                    └──► shell-extension/ (GNOME: windows, glass, input, the stop key)
+   bead · cursor · answers on the screen · drawings · small panels            eyes/ (Python with GStreamer: frames of the screen)
 ```
 
 ### Languages
 
-- **Rust** for the core and the app shell: fast, one static binary per OS, direct OS APIs, no runtime to install.
-  Crates to evaluate in phase 1: `atspi`/`zbus` (Linux), `uiautomation` / `windows` (Windows), `objc2` + AX/CGEvent and
-  ScreenCaptureKit (macOS), `chromiumoxide` or a raw CDP websocket, `rmcp` (MCP server), `ort` (ONNX), `rusqlite`, `tokio`.
-- **TypeScript/React** inside Tauri for the panel and overlay (reuses Synapse Local's widget sandbox and mic animation).
-- **Python via uv** only for speech, because Phonon ships as the `fermion-research` package (CPU on Linux/Windows, MLX on
-  Apple silicon). Same sidecar pattern as Synapse Local's voice helper.
+- **Rust** for the core: fast, one binary, direct OS APIs. `zbus` for the desktop and its accessibility tree, a raw DevTools connection for the browser, `rquickjs` for the model's programs.
+- **Plain JavaScript in WebKitGTK** for the bead and everything drawn, with a small Python host. No Tauri, no React, no build step.
+- **Python via uv** for speech: `transcribe.cpp` with Vulkan for Parakeet, `fermion-research` for Phonon.
 
 ### Per-OS adapters
 
@@ -129,9 +125,8 @@ extra model look), effort stays low, independent steps fan out to lanes, and spe
 | Windows | UI Automation with `CacheRequest` batching (`uiautomation` + `windows`) | UIA patterns, then SendInput (can't reach elevated windows) | Windows Graphics Capture | layered topmost window |
 | Browsers | CDP DOM + AX (Chrome/Edge/Brave); Firefox via its a11y tree | CDP input / DOM | CDP screenshot | — |
 
-Browser choice: the agent drives its own Chromium/Chrome profile, which the user signs into once (no risk to their everyday
-sessions, fewer bot checks than a logged-out profile). Recent Chrome refuses a debug port on the default profile, so driving
-the everyday browser would need a companion extension (`chrome.debugger`) instead; that's a later option.
+Browser choice: work happens in the browser the user already has open, signed in as they are; `"browser": {"use": "own"}` in the settings takes a separate profile of the agent's instead. The
+debug port isn't to be had on the everyday profile, so there pages are read through the accessibility tree and worked by real input.
 
 **The GNOME Shell extension is required on GNOME, not optional.** GNOME refuses `Shell.Screenshot` and `Introspect.GetWindows`
 to outside programs (both measured: `AccessDenied`). The extension supplies window boxes, the overlay (Wayland gives normal
@@ -142,10 +137,9 @@ from ours. Costs: the user enables it once (a re-login on Wayland), and it needs
 
 | | Warm process | New message mid-turn | Interrupt | Parallel tool calls | Partial tool JSON |
 |---|---|---|---|---|---|
-| Claude Code (`-p` stream-json) | yes | yes, at the next step (1 run) | to test | yes (1 run) | yes |
-| Codex (`app-server`) | yes (Synapse) | to test (`turn/steer`?) | to test | to test | to test |
-| Gemini CLI | no, one-shot today (Synapse) | no | no | to test | to test |
-| Antigravity (`agy`) | to test | to test | to test | to test | to test |
+| Claude Code (`-p` stream-json) | yes | yes, at the next step; while it thinks it is broken off and asked anew | yes | yes | yes |
+| Codex (`app-server`) | yes | yes (`turn/steer`) | yes | not measured | not measured |
+| Antigravity (`agy`) | see `engine/gemini.rs` | not measured | not measured | not measured | not measured |
 
 ### The tool the model gets
 
@@ -183,13 +177,15 @@ answer, add to it, or `cancel()` it. Remarks about the job steer it and get no r
 ### Who decides what the user meant
 
 Meaning is a model's job, never a word list. Speech reaches two models as it is spoken: a listener (`ear.rs`, Sonnet, three at once, each
-sentence judged on its own; Haiku got a quarter to a half of `tests/ear.py` wrong) reads the sentence so far after every new word and says whether it is for us
+sentence judged on its own; Haiku got 18 of 124 wrong where Sonnet got 2, MEASUREMENTS 30) reads the sentence so far after every new word and says whether it is for us
 and whether the running work should halt; the main one
 gets each piece as soon as it is complete, while the user goes on talking. `intake.rs` holds shortcuts for whole requests that can only mean one
 thing ("scroll down"), so those take milliseconds. Harmless ones (scroll, open, play) run at once; ones that change something wait for the listener's
 verdict on exactly those words. With a drawing on screen only unmistakable ones run.
 
 ## 5. Phases (each ends with its checks green and a review)
+
+On 30 December: 0 to 5 are built for Linux with GNOME, though the times of §2 are not all reached; the first release is out; 6 has not begun. The names of parts in this table are those of the first plan.
 
 | Phase | Builds | Done when |
 |---|---|---|
@@ -204,7 +200,7 @@ verdict on exactly those words. With a drawing on screen only unmistakable ones 
 
 ## 6. How everything gets verified
 
-- **Unit tests** in every layer: `cargo test`, Vitest for the UI, pytest for dive-voice.
+- **Unit tests** in every layer: `cargo test`, `ui/tests/web.test.mjs` for the pages, pytest for the voice.
 - **Scene fidelity tests.** Fixture apps (a GTK app, a Qt app, a web page; WinUI and AppKit fixtures in phase 6) with known
   layouts. The core's `look` must report every control with the right role/name and a box within 1 px of the toolkit's own value.
 - **Executor tests.** Each action on the fixtures, checked by the fixture's state (not by our own logs).
@@ -221,9 +217,9 @@ verdict on exactly those words. With a drawing on screen only unmistakable ones 
 - **Replay tests** for saved skills and model-made widgets (Synapse Local's replay pattern).
 - **Reviews.** A reviewer agent on every phase's diff; a larger review at phases 2, 5 and 6.
 
-## 7. Decisions I need from you
+## 7. Decisions
 
-1. Name: keep "Computer Dive", or something else?
-2. Browser: the agent's own Chrome profile that you sign into once (safe default)?
-3. Licence: AGPL-3.0 like Synapse Local (lets us reuse its code freely), or something else?
-4. ~~Shell commands~~ decided: they run without asking.
+1. Name: Computer Dive.
+2. Browser: the user's own.
+3. Licence: **open.** The README says open source, but there is no licence file yet, and without one nobody may use the code.
+4. Shell commands run without asking.

@@ -1,43 +1,32 @@
-// Preferences for Computer Dive's LLM provider models (`~/.config/computer-dive/settings.json`).
-// Leaves local STT/TTS/VAD/sound/gate models and unrelated settings.json keys untouched.
+// Which models do the work (`~/.config/computer-dive/settings.json`). Everything else in that file stays as it is.
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 const PROVIDERS = ['', 'claude', 'codex', 'gemini', 'openai'];
-const PROVIDER_LABELS = ['Default (auto)', 'Claude', 'Codex / OpenAI', 'Gemini / Antigravity', 'OpenAI-compatible server'];
+const PROVIDER_LABELS = ['Default', 'Claude', 'ChatGPT', 'Gemini', 'Own server'];
 
 const EFFORTS = ['', 'low', 'medium', 'high', 'max'];
 const EFFORT_LABELS = ['Default', 'Low', 'Medium', 'High', 'Max'];
 
-// Claude CLI has no model-list command; matches core/src/engine/claude.rs.
+// Claude's CLI can't list its models; these are the ones in core/src/engine/claude.rs.
 const CLAUDE_MODELS = [
-    'claude-sonnet-5-6',
-    'claude-opus-5-6',
-    'claude-haiku-5-5',
-    'claude-fable-5-2',
+    {id: 'claude-sonnet-5-6', label: 'Sonnet 5.6'},
+    {id: 'claude-opus-5-6', label: 'Opus 5.6'},
+    {id: 'claude-haiku-5-5', label: 'Haiku 5.5'},
+    {id: 'claude-fable-5-2', label: 'Fable 5.2'},
 ];
 
 const DEFAULT_OPENAI_URL = 'http://localhost:11434/v1';
 
-const ROLES = [
-    {
-        key: 'listener',
-        title: 'Listener (Ear)',
-        subtitle: 'Decides whether speech is meant for Computer Dive (default: sonnet, low)',
-    },
-    {
-        key: 'lookout',
-        title: 'Lookout',
-        subtitle: 'Gives brief status updates during longer jobs (default: haiku, low)',
-    },
-    {
-        key: 'coach',
-        title: 'Coach',
-        subtitle: 'Reviews finished/failed jobs for corrections and skill learning (default: sonnet, medium)',
-    },
+const JOBS = [
+    {key: 'brain', title: 'Main model'},
+    {key: 'listener', title: 'Listener'},
+    {key: 'lookout', title: 'Lookout'},
+    {key: 'coach', title: 'Coach'},
 ];
 
 function settingsPath() {
@@ -54,7 +43,12 @@ function readSettings() {
         const text = new TextDecoder().decode(bytes);
         const data = JSON.parse(text);
         return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
-    } catch {
+    } catch (err) {
+        // One that was written by hand and has a slip in it isn't lost when this window saves.
+        if (GLib.file_test(path, GLib.FileTest.EXISTS)) {
+            logError(err, 'computer-dive prefs');
+            Gio.File.new_for_path(path).copy(Gio.File.new_for_path(`${path}.broken`), Gio.FileCopyFlags.OVERWRITE, null, null);
+        }
         return {};
     }
 }
@@ -148,266 +142,145 @@ function parseOpenaiModels(stdout) {
 }
 
 /**
- * Queries the CLI or server for models exposed to the user.
+ * The models of a provider, as its CLI or server lists them.
  * @param {string} provider
  * @param {string} url
- * @returns {Promise<{models: {id: string, label: string}[], note: string}>}
+ * @returns {Promise<{id: string, label: string}[]>}
  */
-async function fetchModelsForProvider(provider, url) {
-    if (provider === '' || provider === 'claude') {
-        return {
-            models: CLAUDE_MODELS.map(id => ({id, label: id})),
-            note: 'Claude CLI exposes no list command; showing supported models.',
-        };
-    }
-    if (provider === 'gemini') {
-        const res = await runCommand(['agy', 'models']);
-        const models = parseGeminiModels(res.stdout);
-        return models.length
-            ? {models, note: `${models.length} model(s) from agy models`}
-            : {models: [], note: res.ok ? 'No models returned by agy models.' : 'Could not run `agy models`.'};
-    }
-    if (provider === 'codex') {
-        const res = await runCommand(['codex', 'debug', 'models']);
-        const models = parseCodexModels(res.stdout);
-        return models.length
-            ? {models, note: `${models.length} model(s) from codex debug models`}
-            : {models: [], note: res.ok ? 'No models returned by codex debug models.' : 'Could not run `codex debug models`.'};
-    }
+async function modelsOf(provider, url) {
+    if (provider === 'claude')
+        return CLAUDE_MODELS;
+    if (provider === 'gemini')
+        return parseGeminiModels((await runCommand(['agy', 'models'])).stdout);
+    if (provider === 'codex')
+        return parseCodexModels((await runCommand(['codex', 'debug', 'models'])).stdout);
     if (provider === 'openai') {
         const base = (url || DEFAULT_OPENAI_URL).replace(/\/+$/, '');
-        const res = await runCommand(['curl', '-fsS', '--max-time', '5', `${base}/models`]);
-        const models = parseOpenaiModels(res.stdout);
-        return models.length
-            ? {models, note: `${models.length} model(s) from ${base}/models`}
-            : {models: [], note: `Could not load models from ${base}/models.`};
+        return parseOpenaiModels((await runCommand(['curl', '-fsS', '--max-time', '5', `${base}/models`])).stdout);
     }
-    return {models: [], note: ''};
+    return [];
 }
 
 /**
- * Populates provider, live model dropdown, effort, and optional OpenAI-compatible fields into a container.
- * @param {any} container an Adw.PreferencesGroup or Adw.ExpanderRow
- * @param {boolean} isExpander
- * @param {Record<string, any>} initial
- * @param {Map<string, Promise<{models: {id: string, label: string}[], note: string}>>} cache
+ * Provider, model and thinking for one job, each to choose from a list; what a server of one's own needs shows only for that.
+ * @param {string} title
+ * @param {Record<string, any>} saved
+ * @param {Map<string, Promise<{id: string, label: string}[]>>} cache
  * @param {(section: Record<string, string>) => void} onChange
  */
-function addRoleControls(container, isExpander, initial, cache, onChange) {
-    const add = row => isExpander ? container.add_row(row) : container.add(row);
-    const state = {
-        provider: String(initial?.provider ?? ''),
-        model: String(initial?.model ?? ''),
-        effort: String(initial?.effort ?? ''),
-        url: String(initial?.url ?? ''),
-        key_env: String(initial?.key_env ?? ''),
+function jobGroup(title, saved, cache, onChange) {
+    const state = Object.fromEntries(['provider', 'model', 'effort', 'url', 'key_env'].map(k => [k, String(saved?.[k] ?? '')]));
+    // A model that was set by hand without its provider.
+    if (!state.provider && /^(claude|sonnet|opus|haiku|fable)/.test(state.model))
+        state.provider = 'claude';
+    const changed = () => onChange({...state});
+
+    const provider = new Adw.ComboRow({title: 'Provider', model: Gtk.StringList.new(PROVIDER_LABELS), selected: indexOf(PROVIDERS, state.provider)});
+    const model = new Adw.ComboRow({title: 'Model', model: Gtk.StringList.new(['Default'])});
+    const effort = new Adw.ComboRow({title: 'Thinking', model: Gtk.StringList.new(EFFORT_LABELS), selected: indexOf(EFFORTS, state.effort)});
+    const url = new Adw.EntryRow({title: 'Server address', text: state.url});
+    const key = new Adw.EntryRow({title: 'Variable that holds the key', text: state.key_env});
+
+    let ids = [''], filling = false, asked = 0;
+    const fill = models => {
+        const all = [{id: '', label: 'Default'}, ...models];
+        if (state.model && !all.some(m => m.id === state.model))
+            all.push({id: state.model, label: state.model});
+        filling = true;
+        ids = all.map(m => m.id);
+        model.set_model(Gtk.StringList.new(all.map(m => m.label)));
+        model.set_selected(indexOf(ids, state.model));
+        filling = false;
+    };
+    const load = async () => {
+        url.visible = key.visible = state.provider === 'openai';
+        model.sensitive = state.provider !== '';
+        const mine = ++asked, of = `${state.provider}|${state.provider === 'openai' ? state.url.trim() : ''}`;
+        fill([]);
+        if (!cache.has(of))
+            cache.set(of, modelsOf(state.provider, state.url.trim()));
+        const models = await cache.get(of);
+        // Another provider may have been chosen meanwhile.
+        if (mine === asked)
+            fill(models);
     };
 
-    const providerRow = new Adw.ComboRow({
-        title: 'Provider',
-        model: Gtk.StringList.new(PROVIDER_LABELS),
-        selected: indexOf(PROVIDERS, state.provider),
-    });
-    const refreshBtn = new Gtk.Button({
-        icon_name: 'view-refresh-symbolic',
-        valign: Gtk.Align.CENTER,
-        tooltip_text: 'Refresh models from CLI/server',
-        css_classes: ['flat'],
-    });
-    let modelIds = [''];
-    const modelRow = new Adw.ComboRow({
-        title: 'Model',
-        model: Gtk.StringList.new(['Default']),
-        selected: 0,
-    });
-    modelRow.add_suffix(refreshBtn);
-
-    const effortRow = new Adw.ComboRow({
-        title: 'Thinking effort',
-        model: Gtk.StringList.new(EFFORT_LABELS),
-        selected: indexOf(EFFORTS, state.effort),
-    });
-    const urlRow = new Adw.EntryRow({
-        title: 'Server URL (optional)',
-        text: state.url,
-    });
-    const keyEnvRow = new Adw.EntryRow({
-        title: 'API key env var (optional)',
-        text: state.key_env,
-    });
-
-    const syncVisibility = () => {
-        const isOpenai = state.provider === 'openai';
-        urlRow.visible = isOpenai;
-        keyEnvRow.visible = isOpenai;
-    };
-    syncVisibility();
-
-    let updatingModels = false;
-    let loadSeq = 0;
-
-    const applyModelOptions = (models, note) => {
-        updatingModels = true;
-        try {
-            const ids = [''];
-            const labels = ['Default'];
-            for (const m of models) {
-                if (!ids.includes(m.id)) {
-                    ids.push(m.id);
-                    labels.push(m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id);
-                }
-            }
-            if (state.model && !ids.includes(state.model)) {
-                ids.push(state.model);
-                labels.push(`${state.model} (saved)`);
-            }
-            modelIds = ids;
-            modelRow.set_model(Gtk.StringList.new(labels));
-            modelRow.set_selected(indexOf(modelIds, state.model));
-            modelRow.set_subtitle(note);
-        } finally {
-            updatingModels = false;
-        }
-    };
-
-    const loadModels = (force = false) => {
-        const seq = ++loadSeq;
-        const provider = state.provider;
-        const url = state.url.trim();
-        const key = `${provider}|${provider === 'openai' ? url : ''}`;
-        if (!force && cache.has(key)) {
-            modelRow.set_subtitle('Loading models…');
-            cache.get(key).then(res => {
-                if (seq === loadSeq)
-                    applyModelOptions(res.models, res.note);
-            });
-            return;
-        }
-        modelRow.set_subtitle('Loading models…');
-        const promise = fetchModelsForProvider(provider, url);
-        cache.set(key, promise);
-        promise.then(res => {
-            if (seq === loadSeq)
-                applyModelOptions(res.models, res.note);
-        });
-    };
-
-    providerRow.connect('notify::selected', () => {
-        state.provider = PROVIDERS[providerRow.selected] ?? '';
+    provider.connect('notify::selected', () => {
+        state.provider = PROVIDERS[provider.selected] ?? '';
         state.model = '';
-        syncVisibility();
-        onChange({...state});
-        loadModels(false);
+        changed();
+        load();
     });
-    modelRow.connect('notify::selected', () => {
-        if (updatingModels)
+    model.connect('notify::selected', () => {
+        if (filling)
             return;
-        state.model = modelIds[modelRow.selected] ?? '';
-        onChange({...state});
+        state.model = ids[model.selected] ?? '';
+        changed();
     });
-    refreshBtn.connect('clicked', () => loadModels(true));
-    effortRow.connect('notify::selected', () => {
-        state.effort = EFFORTS[effortRow.selected] ?? '';
-        onChange({...state});
+    effort.connect('notify::selected', () => {
+        state.effort = EFFORTS[effort.selected] ?? '';
+        changed();
     });
-    urlRow.connect('changed', () => {
-        state.url = urlRow.get_text();
-        onChange({...state});
+    url.connect('changed', () => {
+        state.url = url.get_text();
+        changed();
     });
-    keyEnvRow.connect('changed', () => {
-        state.key_env = keyEnvRow.get_text();
-        onChange({...state});
+    url.connect('entry-activated', load);
+    key.connect('changed', () => {
+        state.key_env = key.get_text();
+        changed();
     });
 
-    add(providerRow);
-    add(modelRow);
-    add(effortRow);
-    add(urlRow);
-    add(keyEnvRow);
-
-    loadModels(false);
-    return () => ({...state});
+    const group = new Adw.PreferencesGroup({title});
+    for (const row of [provider, model, effort, url, key])
+        group.add(row);
+    load();
+    return group;
 }
 
 export default class ComputerDivePreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
-        window.set_title('Computer Dive Models');
-        const data = readSettings();
-        const modelCache = new Map();
+        window.set_title('Computer Dive');
+        const data = readSettings(), cache = new Map();
+        // What is chosen for each job, also while the switch says that none of it counts.
+        const chosen = Object.fromEntries(JOBS.map(j => [j.key, cleanSection(data[j.key] ?? {})]));
 
+        let told = false;
         const save = () => {
+            const before = JSON.stringify(data);
+            for (const {key} of JOBS) {
+                if (!usual.active && chosen[key])
+                    data[key] = chosen[key];
+                else
+                    delete data[key];
+            }
+            if (JSON.stringify(data) === before)
+                return;
             try {
                 writeSettings(data);
             } catch (err) {
                 logError(err, 'computer-dive prefs');
+                return;
             }
+            if (!told)
+                window.add_toast(new Adw.Toast({title: 'Used from the next start of Computer Dive'}));
+            told = true;
         };
 
-        const page = new Adw.PreferencesPage({
-            title: 'Models',
-            icon_name: 'preferences-system-symbolic',
-        });
-
-        const infoGroup = new Adw.PreferencesGroup({
-            title: 'Provider Models',
-            description: 'Updates ~/.config/computer-dive/settings.json. Restart Computer Dive to apply. Local STT, TTS, sound, and gate models are untouched.',
-        });
-        page.add(infoGroup);
-
-        const brainGroup = new Adw.PreferencesGroup({
-            title: 'Main Agent (Brain)',
-            description: 'Default: claude-sonnet-5-6 (low effort). Web lookup always reuses this model at low effort.',
-        });
-        addRoleControls(brainGroup, false, data.brain ?? {}, modelCache, section => {
-            const cleaned = cleanSection(section);
-            if (cleaned)
-                data.brain = cleaned;
-            else
-                delete data.brain;
+        const page = new Adw.PreferencesPage();
+        const top = new Adw.PreferencesGroup();
+        const usual = new Adw.SwitchRow({title: 'Default', active: !JOBS.some(j => chosen[j.key])});
+        top.add(usual);
+        page.add(top);
+        const groups = JOBS.map(({key, title}) => jobGroup(title, chosen[key] ?? {}, cache, section => {
+            chosen[key] = cleanSection(section);
             save();
-        });
-        page.add(brainGroup);
-
-        const rolesGroup = new Adw.PreferencesGroup({
-            title: 'Per-Job Overrides',
-            description: 'Toggle off to keep Computer Dive’s default for that job.',
-        });
-
-        for (const role of ROLES) {
-            const hasOverride = Boolean(data[role.key] && Object.keys(data[role.key]).length > 0);
-            const expander = new Adw.ExpanderRow({
-                title: role.title,
-                subtitle: role.subtitle,
-                show_enable_switch: true,
-                enable_expansion: hasOverride,
-                expanded: hasOverride,
-            });
-            const getState = addRoleControls(expander, true, data[role.key] ?? {}, modelCache, section => {
-                if (!expander.enable_expansion)
-                    return;
-                const cleaned = cleanSection(section);
-                if (cleaned)
-                    data[role.key] = cleaned;
-                else
-                    delete data[role.key];
-                save();
-            });
-            expander.connect('notify::enable-expansion', () => {
-                if (expander.enable_expansion) {
-                    const cleaned = cleanSection(getState());
-                    if (cleaned)
-                        data[role.key] = cleaned;
-                    else
-                        delete data[role.key];
-                } else {
-                    delete data[role.key];
-                }
-                save();
-            });
-            rolesGroup.add(expander);
+        }));
+        for (const g of groups) {
+            page.add(g);
+            usual.bind_property('active', g, 'visible', GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN);
         }
-
-        page.add(rolesGroup);
+        usual.connect('notify::active', save);
         window.add(page);
     }
 }

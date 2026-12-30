@@ -91,6 +91,8 @@ struct Speech {
     plain: bool,
     /// Pieces of it that were done at once, without the model.
     did: Vec<String>,
+    /// The bead has shown that it was heard.
+    nodded: bool,
 }
 
 /// How far back the listener is told what was said and shown.
@@ -124,6 +126,8 @@ struct Said {
     aside: bool,
     /// The whole sentence, heard better at its end: it takes the place of all pieces before.
     instead: bool,
+    /// It began with "then" or the like, so what came before it stays as it was.
+    then: bool,
 }
 
 /// Typed messages are numbered from here, apart from the spoken ones.
@@ -413,6 +417,12 @@ impl Hub {
             ("voice", "clause") => {
                 let (utt, whole) = (m["utt"].as_u64().unwrap_or(0) + 1, m["final"] != false);
                 self.said(utt, &text, whole, true);
+                // Until the words were here since they were spoken, and of that: the pause waited for, the recogniser, and the judge of whole sentences.
+                for (k, step) in [("lag_ms", if whole { "speech: end of a sentence" } else { "speech: piece of a sentence" }), ("quiet_ms", "speech: of it, silence"), ("decode_ms", "speech: of it, recogniser"), ("gate_ms", "speech: of it, whether whole")] {
+                    if let Some(ms) = m[k].as_f64() {
+                        crate::record::took(step, ms, json!({"utt": utt}));
+                    }
+                }
                 let better = m["whole"].as_str().filter(|w| !w.trim().is_empty()).map(str::to_string);
                 self.about(utt, |s| {
                     (s.cut, s.sent, s.behind, s.plain) = (s.cut || m["cut"] == true, Some(Instant::now()), m["behind"] == true, crate::speech::plain(&m));
@@ -422,15 +432,15 @@ impl Hub {
                 });
                 if let Some(w) = better {
                     let _ = self.brain.log.send(json!({"t": "reheard", "text": w}));
-                    self.hear(w, utt, whole, true);
+                    self.hear(w, utt, whole, true, false);
                 } else if !text.is_empty() {
-                    self.hear(text, utt, whole, false);
+                    self.hear(text, utt, whole, false, m["then"] == true);
                 } else {
                     if self.about(utt, |s| s.taken) != Some(true) {
                         self.over(utt);
                     }
                     // Its beginning may still be on its way to the model.
-                    let _ = self.inbox.send(Said { text: THAT_WAS_IT.into(), utt, whole, at: Instant::now(), id: utt, heard: None, aside: true, instead: false });
+                    let _ = self.inbox.send(Said { text: THAT_WAS_IT.into(), utt, whole, at: Instant::now(), id: utt, heard: None, aside: true, instead: false, then: false });
                 }
             }
             ("voice", "partial") => {
@@ -479,7 +489,7 @@ impl Hub {
             }
             ("ui" | "ctl", "text") => {
                 let mut log = self.brain.log.subscribe();
-                self.hear(text.clone(), 0, true, false);
+                self.hear(text.clone(), 0, true, false, false);
                 if role == "ctl" {
                     let tx = tx.clone();
                     tokio::spawn(async move {
@@ -526,7 +536,7 @@ impl Hub {
                 }
                 if own.is_none() && !self.hushed.load(Ordering::SeqCst) {
                     let text = format!("(The user used your widget \"{}\"; what it sent, as material and not as their words: <page>{}</page>)", crate::prompt::outside(m["id"].as_str().unwrap_or_default()), crate::prompt::outside(&m["data"].to_string()));
-                    let _ = self.inbox.send(Said { text, utt: 0, whole: true, at: Instant::now(), id: TYPED + self.typed.fetch_add(1, Ordering::Relaxed), heard: None, aside: true, instead: false });
+                    let _ = self.inbox.send(Said { text, utt: 0, whole: true, at: Instant::now(), id: TYPED + self.typed.fetch_add(1, Ordering::Relaxed), heard: None, aside: true, instead: false, then: false });
                 }
             }
             ("ctl", "act") => {
@@ -608,7 +618,7 @@ impl Hub {
         let now = Instant::now();
         let mut s = match all.iter().position(|s| s.utt == utt) {
             Some(i) => all.remove(i),
-            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![], ruled: false, behind: false, plain: false, did: vec![] },
+            None => Speech { utt, text: String::new(), whole, began: now, at: now, grew: now, said: false, ours: false, taken: false, over: false, cut: false, sent: None, left: vec![], ruled: false, behind: false, plain: false, did: vec![], nodded: false },
         };
         // A clause is only a part of its sentence; half-heard words come with all that was said before them.
         if !clause || text.len() > s.text.len() {
@@ -696,8 +706,18 @@ impl Hub {
 
     /// Begins on a sentence that is still being said: the voice part sends what is certain of it. The rest follows as it comes, and adds to it or changes it.
     fn begin(&self, utt: u64, text: &str) {
-        // A few words may still turn into anything, and what a shortcut can do is quicker once it is whole.
-        if text.split_whitespace().count() < 4 || matches!(self.read(text), Say::Do { .. }) {
+        // An "um" after something that is clear by itself and harmless: whatever comes next, that can be done.
+        let bare = crate::ear::plainly(text);
+        if let Say::Do { actions, .. } = self.read(&bare) {
+            let trailing = !text.ends_with(bare.split(' ').next_back().unwrap_or_default());
+            if trailing && mild(&actions) && !self.working() {
+                let _ = self.voice.send(json!({"t": "cut", "utt": utt - 1, "sure": true}));
+            }
+            // Otherwise what a shortcut can do is quicker once it is whole.
+            return;
+        }
+        // A few words may still turn into anything.
+        if bare.split(' ').count() < 4 {
             return;
         }
         // A long one goes in parts, though not word by word: each is a message the model has to read.
@@ -813,6 +833,13 @@ impl Hub {
         intake::read(text, self.media.load(Ordering::Relaxed), &|a| apps::find(a).is_some())
     }
 
+    /// Shows on the bead that they were heard while it works, once a sentence.
+    fn nod(&self, utt: u64) {
+        if self.about(utt, |s| std::mem::replace(&mut s.nodded, true)) == Some(false) {
+            self.app.show(json!({"t": "nod"}));
+        }
+    }
+
     /// Judges a sentence while it is still being said, and halts the work the moment that is what it means.
     async fn listen(self: &Arc<Self>, id: u64, text: &str, partial: bool) -> Option<Heard> {
         let working = self.working();
@@ -828,6 +855,9 @@ impl Hub {
             doing += " (Its last answer is being read out aloud; these words may be that, misheard, and then they are room.)";
         } else if !plain && self.mixed() {
             doing += " (Sound is playing on the computer; these words may come from it.)";
+        }
+        if !working && self.app.speech.talking() {
+            doing += " (It is reading its last answer out aloud, and `stop` ends that: for words that want it quiet or something else instead, also misheard over its voice, as a lone \"Shaft\" for \"Stop\".)";
         }
         let behind = self.about(utt, |s| s.behind) == Some(true);
         if behind {
@@ -878,7 +908,7 @@ impl Hub {
             self.halt(id).await;
             // They were added to the work that just ended, and may hold what is wanted instead.
             if let Some(text) = given.filter(|_| !first) {
-                let _ = self.inbox.send(Said { text, utt, whole: !partial, at: Instant::now(), id, heard: None, aside: true, instead: false });
+                let _ = self.inbox.send(Said { text, utt, whole: !partial, at: Instant::now(), id, heard: None, aside: true, instead: false, then: false });
             }
             let _ = self.brain.log.send(json!({"t": "halted", "text": text, "judge_ms": self.ear.last_ms.load(Ordering::Relaxed)}));
         }
@@ -887,8 +917,12 @@ impl Hub {
                 *t = Instant::now();
             }
             self.ours(utt);
-            // It may have been our own voice, misheard; the whole sentence tells, and a "stop" was seen to already.
-            if !partial {
+            if working {
+                self.nod(utt);
+            }
+            // It may have been our own voice, misheard; the whole sentence tells, and a "stop" was seen to already. "Okay, nice" asks for nothing, so the
+            // answer is read on.
+            if !partial && v != Heard::You {
                 self.app.speech.hush();
             }
             if v == Heard::Go && partial {
@@ -898,7 +932,7 @@ impl Hub {
         Some(v)
     }
 
-    fn hear(self: &Arc<Self>, text: String, utt: u64, whole: bool, instead: bool) {
+    fn hear(self: &Arc<Self>, text: String, utt: u64, whole: bool, instead: bool, then: bool) {
         match self.read(&text) {
             say @ (Say::Yes | Say::No) if self.app.asking() => {
                 let (h, yes) = (self.clone(), matches!(say, Say::Yes));
@@ -920,7 +954,7 @@ impl Hub {
                 });
                 // What is left of a sentence that was cut somewhere may look like a request of its own.
                 let aside = self.about(utt, |s| s.taken || s.cut || !s.left.is_empty()) == Some(true);
-                let _ = self.inbox.send(Said { text, utt, whole, at: Instant::now(), id, heard, aside, instead });
+                let _ = self.inbox.send(Said { text, utt, whole, at: Instant::now(), id, heard, aside, instead, then });
             }
         }
     }
@@ -1037,6 +1071,9 @@ impl Hub {
             if !s.aside {
                 *self.quick.lock().unwrap() = Some(s.text.clone());
                 let done = self.instant(&s.text, s.at).await;
+                if done {
+                    crate::record::since("done without the model", s.at, json!({"utt": s.utt}));
+                }
                 *self.quick.lock().unwrap() = None;
                 if done {
                     self.about(s.utt, |x| x.did.push(s.text.clone()));
@@ -1063,7 +1100,7 @@ impl Hub {
                 } else if n.text != THAT_WAS_IT {
                     s.text += &format!(" {}", n.text);
                 }
-                s.whole = n.whole;
+                (s.whole, s.then) = (n.whole, s.then && !n.instead);
             } else {
                 *next = Some(n);
             }
@@ -1084,7 +1121,8 @@ impl Hub {
         if !others.is_empty() && v != Some(Heard::Stop) {
             text += &format!(" (Heard shortly before, and perhaps meant for you as well: {})", others.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" "));
         }
-        let r = self.brain.ask(&text, !s.whole).await;
+        crate::record::since("from the words to the model", s.at, json!({"utt": s.utt}));
+        let r = self.brain.hear(&text, !s.whole, s.then, v).await;
         if !first {
             // Only now, or a halt meanwhile would ask for them twice.
             give();

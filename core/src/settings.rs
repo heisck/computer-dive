@@ -247,7 +247,14 @@ pub async fn choose(args: &[String]) -> Result<(Choice, Choice)> {
         None => engine::detect().await,
     };
     let brain = merge(provider, &[&flags, &env], &file.brain);
-    let ear = listening(&brain, &file.listener, std::env::var("DIVE_EAR_MODEL").ok());
+    let mut heard = file.listener.clone();
+    // ChatGPT's small model took more than twice as long to judge what was heard (2.6 s against 1.1 s), and everything they say waits for that.
+    // A model they have named themselves is one of ChatGPT's.
+    let asked = std::env::var("DIVE_EAR_MODEL").ok();
+    if heard.provider.is_none() && heard.model.is_none() && asked.is_none() && brain.provider == Provider::Codex && engine::has_claude().await {
+        heard.provider = Some("claude".into());
+    }
+    let ear = listening(&brain, &heard, asked);
     Ok((brain, ear))
 }
 

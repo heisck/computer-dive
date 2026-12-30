@@ -34,11 +34,13 @@ commercial use from a million US dollars of yearly revenue on.
 | `provider` | Uses | Default model, effort | Listener (low effort) |
 |---|---|---|---|
 | `claude` | Claude Code (`claude auth login`) | `claude-sonnet-5-6`, low (the quickest; `--effort high` thinks longer) | `sonnet` |
-| `codex` | ChatGPT through Codex (`codex login`) | `gpt-6.1-terra`, high; else the account's default | `gpt-6-luna` |
+| `codex` | ChatGPT through Codex (`codex login`) | `gpt-6.1-terra`, high; else the account's default | Claude's `sonnet` if you are signed in there, else `gpt-6-luna` |
 | `gemini` | Antigravity (`agy`) | `gemini-helium`, high | `gemini-helium` |
 | `openai` | any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, vLLM, or a hosted one | the server's only model, else say which | the same model |
 
-Set it with `--provider --model --effort --url`, with `DIVE_PROVIDER`, `DIVE_MODEL`, `DIVE_EFFORT`, or in
+The GNOME extension's settings (Extensions app, Computer Dive) choose the same: "Default", or provider, model and thinking for each of the four jobs.
+
+Or set it with `--provider --model --effort --url`, with `DIVE_PROVIDER`, `DIVE_MODEL`, `DIVE_EFFORT`, or in
 `~/.config/computer-dive/settings.json` (in that order; every field is optional):
 
 ```json
@@ -59,7 +61,8 @@ with a cursor of its own and leaves yours alone; while you hold a button down it
 
 Each session is logged in `~/.local/state/computer-dive/sessions/` (readable only by you, the last 20): what was heard, also from other people in the
 room, how it was judged, what the model thought and did, and what was shown. Of screens only the first line is kept, pictures never.
-`scripts/session.py` shows the last one; `DIVE_LOG=off` keeps none, `DIVE_LOG=full` keeps whole screens too.
+How long each step took, what failed and what the models read and wrote is added up beside it in `sums/`, which is kept for good and holds only numbers and the names of steps.
+`scripts/session.py` shows the last one with its sums; `DIVE_LOG=off` keeps none, `DIVE_LOG=full` keeps whole screens too.
 
 Your voice itself isn't recorded. `"keep_audio": true` in `settings.json` keeps what the microphone heard as talk in `~/.local/state/computer-dive/audio/`, with
 what was understood beside it (readable only by you, 500 MB at most, the oldest go first; never sent anywhere), to find out why you are misheard.
@@ -79,9 +82,10 @@ You can set how it listens and what it does at a sound, just by saying so:
 - `tests/hops.py` times jobs that go through pages, tabs, small windows and apps, beside a practised person
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — how the parts talk to each other
 
-- [docs/PLAN.md](docs/PLAN.md) — what we're building, architecture, phases, how it's verified, open decisions
-- [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — measured bottlenecks on the dev machine
-- [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) — what's left to test, with pass bars
+- [docs/PLAN.md](docs/PLAN.md) — what we're building, how the parts fit, phases, how it's verified
+- [docs/WORK.md](docs/WORK.md) — what was wrong, why, and what was done about it
+- [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md) — everything that was measured, newest last
+- [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) — what's left to test, with pass bars, and what was answered
 - [docs/research/gemini-research.md](docs/research/gemini-research.md) — outside research (Sky/Skydive, OS APIs, speed tricks, Phonon)
 - `bench/` — the scripts behind every number (`bun bench/cli-latency.mjs sonnet 4`, `python3 bench/atspi-dump.py`, …)
 - `stt/` — what hearing and speaking run in (`stt/.venv` and the voice model, not committed)

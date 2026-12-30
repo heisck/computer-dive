@@ -169,6 +169,12 @@ def strip_lead(words: list[Word]) -> list[Word]:
     return words[i:]
 
 
+def follows(words: list[Word]) -> bool:
+    """Whether they begin with "then", "and also" or the like: something to do after what came before, which stays as it is."""
+    lead = [w.norm for w in words[:len(words) - len(strip_lead(words))] if w.norm not in FILLER]
+    return any(w in {"then", "than", "also", "next", "after"} for w in lead)
+
+
 def clause_text(words: list[Word], goes_on: bool = False) -> str:
     """`goes_on`: they continue a sentence that was cut anywhere, so an "and" or "next" in front is part of what they say."""
     words = [w for w in (words if goes_on else strip_lead(words)) if w.norm not in FILLER]

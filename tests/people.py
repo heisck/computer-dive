@@ -267,7 +267,7 @@ while True:
     text = words(m)
     if not brain:
         heard = text.split('\nNow: "', 1)[1].lower()
-        ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": "stop" if "halt" in heard else "room" if "telling" in heard or "wifi" in heard else "you"}); result(); continue
+        ev(type="content_block_delta", index=0, delta={"type": "text_delta", "text": "stop" if "halt" in heard else "room" if "telling" in heard or "wifi" in heard else "go"}); result(); continue
     note(kind="user", text=text.split("\n\n<screen>")[0])
     said = text.split("\n\n<screen>")[0].lower()
     if "long job" in said:
@@ -284,7 +284,12 @@ while True:
         ev(type="content_block_start", index=n, content_block={"type": "tool_use", "id": f"t{n}", "name": "mcp__pc__go"})
         ev(type="message_start", message={"usage": {}}); act(["click('Next step')"]); time.sleep(1); result()
     elif "set me up" in said:
-        act(["click('Start over')"]); note(kind="user", text=words(q.get())); act(["type('Nickname', 'mango')"]); time.sleep(1.5); result()
+        # The other half comes after an interrupt, together with this one, or by itself.
+        if "mango" not in said:
+            act(["click('Start over')"]); m = q.get()
+            if m.get("type") == "control_request": note(kind="interrupt"); result(); continue
+            note(kind="user", text=words(m))
+        act(["type('Nickname', 'mango')"]); time.sleep(1.5); result()
     else:
         result()
 '''
@@ -370,10 +375,10 @@ def stand():
     check("asking for the same thing again adds the same thing", first == ["Red kettle"] and basket(s) == ["Red kettle", "Red kettle"], f"first time {first}; basket after asking again: {basket(s)} (replayed from memory: {[m['how'] for _, m in s.since(t, 'instant')]})")
     reset()
     # The AI CLI dies.
-    pid = next(m["pid"] for m in heard() if m["kind"] == "start" and m["brain"]); os.kill(pid, signal.SIGKILL); time.sleep(1)
+    was = [m for m in heard() if m["kind"] == "start" and m["brain"]]; print("brain processes so far:", [round(m["at"] - was[0]["at"], 1) for m in was]); os.kill(was[-1]["pid"], signal.SIGKILL); time.sleep(1)
     a = now(); s.c.ui_send({"t": "text", "text": "tell me about this"}); time.sleep(2.5)
     again = [m for m in heard() if m["kind"] == "start" and m["brain"]]
-    check("a dead AI CLI is started again", len(again) > 1, f"brain processes started: {len(again)}; user saw {[m.get('text') for at, m in s.ui if at >= a and m['t'] == 'say']}")
+    check("a dead AI CLI is started again", len(again) > len(was), f"brain processes started: {len(again)}; user saw {[m.get('text') for at, m in s.ui if at >= a and m['t'] == 'say']}")
     s.close()
 
 # ------------------------------------------------------------------------------------------------ the real model

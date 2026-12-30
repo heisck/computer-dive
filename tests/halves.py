@@ -3,7 +3,7 @@ nothing is lost. A job that was said to be done isn't asked about again. Stand-i
 import http.server, re, threading
 from lib import *
 assert os.environ.get("DIVE_HEADLESS"), "run this through scripts/headless.sh"      # before anything is changed
-told = []; t0 = time.time(); T = lambda: round(time.time() - t0, 2)
+told = []; judged = []; t0 = time.time(); T = lambda: round(time.time() - t0, 2)
 def words(m): return m["content"] if isinstance(m["content"], str) else " ".join(p.get("text", "") for p in m["content"])
 n = 0
 def go(code): global n; n += 1; return {"tool_calls": [{"index": 0, "id": f"c{n}", "type": "function", "function": {"name": "go", "arguments": json.dumps({"code": code})}}]}
@@ -22,7 +22,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
             d = go("wait(12000)") if "count slowly" in new and "still running" not in new else go("wait(1500); click('Subscribe'); done(); picture()") if "tidy up" in new else {"content": "-"}
         else:
             now = re.search(r'\nNow: "(.*)"$', [words(m) for m in body["messages"] if m["role"] == "user"][-1], re.S)[1]
-            d = {"content": "stop" if now.startswith("stop") else "go"}
+            judged.append(now); d = {"content": "stop" if now.startswith("stop") else "you" if now == "my brother has a" else "go"}
         send = lambda v: f"data: {json.dumps(v)}\n\n"
         try: self.out("text/event-stream", send({"choices": [{"index": 0, "delta": d, "finish_reason": None}]}) + send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}) + "data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError): pass
@@ -65,4 +65,11 @@ a = sentence(); part("tidy up the page", True); soon(lambda: since(a, "tidy up")
 b = sentence(); part("and that is nice", True); time.sleep(4); over = [m for at, m in log if m.get("t") == "goes on" and at >= a]
 check("the words reached the model", bool(since(b, "that is nice")), since(a, ""))
 check("a job that was said to be done isn't asked about again", not over and not since(a, "What was heard is dealt with"), over)
+time.sleep(2)
+a = sentence(); part("my brother has a", False); time.sleep(1); check("half a remark with nothing to begin with doesn't wake it", not since(a, "my brother"), since(a, "")); part("laptop and I want it faster", True); soon(lambda: since(a, "my brother"))
+got = since(a, "my brother"); check("it comes with its rest, once", len(got) == 1 and "my brother has a laptop and I want it faster" in got[0][1], got); time.sleep(1)
+a = sentence(); part("my brother has a", False); time.sleep(.5); send(t="clause", text="", final=True); soon(lambda: since(a, "my brother"), 3); got = since(a, "my brother"); check("nor is it lost when nothing follows", len(got) == 1 and got[0][0] < 1.2, got); time.sleep(1)
+a = sentence(); n = len(judged)
+for t in ("find me a red mug", "find me a red mug um", "find me a red mug um uh"): send(t="partial", text=t); time.sleep(.5)
+check("the same words with an um more aren't judged again", len(judged) - n == 1, judged[n:])
 c.close(); print("FAILED" if bad else "ALL PASSED", bad); sys.exit(bool(bad))

@@ -63,6 +63,10 @@ pub fn parse(chord: &str) -> Result<Key> {
             last = p.0;
         }
     }
+    // "Ctrl+C" is the key C, not one with shift: that is written.
+    if l.len() == 1 && mods & !8 != 0 {
+        last = &l;
+    }
     Ok(match l.as_str() {
         "enter" | "return" => named("Enter", 13, 0xff0d, Some("\r")),
         "tab" => named("Tab", 9, 0xff09, None),
@@ -132,6 +136,9 @@ mod tests {
     fn chords() {
         let k = parse("ctrl+shift+t").unwrap();
         assert_eq!((k.mods, k.key.as_str(), k.code.as_str()), (10, "T", "KeyT"));
+        let (a, b) = (parse("Ctrl+C").unwrap(), parse("ctrl+c").unwrap());
+        assert_eq!((a.mods, a.key, a.sym), (b.mods, b.key, b.sym));
+        assert_eq!((parse("Ctrl+Shift+c").unwrap().key.as_str(), parse("A").unwrap().key.as_str()), ("C", "A"));
         assert_eq!(parse("Enter").unwrap().sym, 0xff0d);
         assert_eq!(parse("ctrl++").unwrap().key, "+");
         assert_eq!(parse("Page_Down").unwrap().vk, 34);

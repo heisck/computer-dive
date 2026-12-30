@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from dive_text import FILLER, HANGING, Committer, Word, clause_text, endpoint_silence, find_boundary, is_hanging, strip_lead
+from dive_text import FILLER, HANGING, Committer, Word, clause_text, endpoint_silence, find_boundary, follows, is_hanging, strip_lead
 
 SR = 16000
 FRAME = 512                      # 32 ms, what Silero expects at 16 kHz
@@ -89,6 +89,7 @@ class Session:
         self._level_sent: float | None = None
         self._busy = False
         self._context = self.cfg.left_context_s          # what of it fits into the time budget now
+        self._took = 0.0                                 # the last decode, in seconds
         self._pace = 0.0                                 # seconds a second of audio takes to decode, lately
         self._was_behind = False                         # known of the utterance that is being ended
         self._spoke = -200.0                             # when anybody was last heard, before this utterance
@@ -272,6 +273,7 @@ class Session:
 
     def _timed(self, took: float, seconds: float) -> None:
         """Fits the context to what this machine can do now: a late clause does as much harm as a wrong one."""
+        self._took = took
         if took <= 0:
             return
         pace = took / max(seconds, 1.0)
@@ -359,23 +361,32 @@ class Session:
                "end_ms": int(max(0.0, end - self._utt_start / SR) * 1000)}
         if cut:
             msg["cut"] = True
+        if not self._mid and follows(words):
+            msg["then"] = True
         if whole:
             msg["whole"] = whole
+        began, msg["decode_ms"] = self.now(), int(self._took * 1000)
+        if final:
+            msg["quiet_ms"] = int(self._silent_for() * 1000)
         msg = self._judged(msg, words, self._commit.all()[:self._sent])
+        msg["gate_ms"] = int((self.now() - began) * 1000)
         msg["lag_ms"] = int(max(0.0, self.now() - end) * 1000)      # after judging: that time is part of the lag
         self.emit(msg)
         self._seq += 1
         self._mid = cut
 
-    def cut(self, utt: int) -> None:
+    def cut(self, utt: int, sure: bool = False) -> None:
         """The core wants to begin on what is certain of this utterance, wherever that ends. At least the newest word stays
-        back, and so does one that says nothing without the next; two words are too thin to begin on."""
+        back, and so does one that says nothing without the next; two words are too thin to begin on, unless it is `sure` that they are
+        a command: then a sound such as "um" stands behind them."""
         words = self._commit.all()
         n = min(len(self._commit.words), len(words) - 1)
         while n > self._sent and words[n - 1].norm in HANGING | FILLER:
             n -= 1
-        if self.active and utt == self.utt and n - self._sent > 2 and not is_hanging(words[self._sent:n]):
-            self._clause(words[self._sent:n], False, cut=True)
+        if sure and any(w.norm not in FILLER for w in words[n:]):
+            return                      # a word of the command itself isn't certain yet: without it, it would be another
+        if self.active and utt == self.utt and n - self._sent > (1 if sure else 2) and not is_hanging(words[self._sent:n]):
+            self._clause(words[self._sent:n], False, cut=not sure)
             self._sent = n
 
     def _split(self) -> None:

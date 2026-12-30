@@ -33,6 +33,8 @@ export REAL_HOME=$real_home XDG_RUNTIME_DIR="$rt/run" XDG_CONFIG_HOME="$rt/home/
   DIVE_HEADLESS=1 DIVE_RUN_HOME="$rt/home" LIBVA_MESSAGING_LEVEL=0
 # The private WirePlumber must leave the real sound cards, Bluetooth and cameras alone; opening them breaks the real desktop's audio.
 mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
+# GNOME goes by this file, not by XDG_PICTURES_DIR: without it a screenshot taken here would land in the real home.
+for d in DESKTOP DOWNLOAD TEMPLATES PUBLICSHARE DOCUMENTS MUSIC PICTURES VIDEOS; do echo "XDG_${d}_DIR=\"$rt/home/${d:0:1}$(tr '[:upper:]' '[:lower:]' <<<"${d:1}")\""; done >"$XDG_CONFIG_HOME/user-dirs.dirs"
 printf 'wireplumber.profiles = { main = { %s } }\n' "$(printf 'monitor.%s = disabled ' alsa alsa-midi bluez bluez-midi v4l2 libcamera)" \
   >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/no-hardware.conf"
 # Nor the speakers on the network: PipeWire would find AirPlay ones and offer them as outputs here.

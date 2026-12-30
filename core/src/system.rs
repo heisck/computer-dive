@@ -433,8 +433,223 @@ async fn took(d: &Desk, op: &str, was: &Value) -> Result<String> {
     }
 }
 
+/// An extra that is switched on in this desktop: its id, its name, what it says it does, and where its settings are.
+struct Extra {
+    id: String,
+    name: String,
+    does: String,
+    schema: String,
+    at: std::path::PathBuf,
+}
+
+async fn said(cmd: &[&str]) -> String {
+    let out = tokio::process::Command::new(cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    tokio::time::timeout(Duration::from_secs(3), out).await.ok().and_then(Result::ok).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+async fn extras() -> Vec<Extra> {
+    let on = said(&["gsettings", "get", "org.gnome.shell", "enabled-extensions"]).await;
+    let mine = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".local/share")));
+    let all: Vec<_> = mine.into_iter().chain(["/usr/local/share".into(), "/usr/share".into()]).map(|d: std::path::PathBuf| d.join("gnome-shell/extensions")).collect();
+    on.split('\'').skip(1).step_by(2).filter(|id| !id.starts_with("computer-dive@") && !id.contains('/')).filter_map(|id| {
+        let at = all.iter().map(|d| d.join(id)).find(|d| d.join("metadata.json").exists())?;
+        let m: Value = serde_json::from_slice(&std::fs::read(at.join("metadata.json")).ok()?).ok()?;
+        let s = |k: &str, most: usize| m[k].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect::<String>();
+        Some(Extra { id: id.into(), name: s("name", 40), does: s("description", 200), schema: s("settings-schema", 200), at })
+    }).collect()
+}
+
+static IS: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+
+/// What `computer` has found.
+pub fn known() -> &'static str {
+    IS.get().map_or("", |s| s)
+}
+
+/// This computer in a line: what it runs, and what has been added to its desktop. Read once.
+pub async fn computer() -> &'static str {
+    IS.get_or_init(|| async {
+        let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let os = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).unwrap_or("Linux").trim_matches('"').to_string();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().replace(':', " ");
+        let extras: Vec<_> = extras().await.into_iter().map(|e| e.name).collect();
+        format!("{os}{}{}", if desktop.is_empty() { String::new() } else { format!(", desktop {desktop}") }, if extras.is_empty() { String::new() } else { format!(", with these added to it: {}", extras.join(", ")) })
+    }).await
+}
+
+/// The shortcuts in a setting as `key` takes them: `<Primary><Shift>Left` is ctrl+shift+Left.
+fn chords(value: &str) -> Vec<String> {
+    static KEYS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"'((?:<\w+>)+\w+|Print)'").expect("regex"));
+    // A list of them or one; anything else only quotes some.
+    if !value.starts_with(['[', '\'']) {
+        return vec![];
+    }
+    KEYS.captures_iter(value).map(|c| {
+        let k = c[1].replace('>', "+").replace('<', "");
+        let (mods, key) = k.rsplit_once('+').unwrap_or(("", &k));
+        let mods = mods.to_lowercase().replace("primary", "ctrl").replace("control", "ctrl");
+        // The key above Tab goes by its place, whatever is on it.
+        let key = if key == "Above_Tab" { "grave" } else { key };
+        if mods.is_empty() { key.into() } else { format!("{mods}+{key}") }
+    }).collect()
+}
+
+/// The shortcuts in what `gsettings list-recursively` says, by where they belong. Of a numbered row only the first, and none that only goes the other way round.
+fn shortcuts(list: &str, wanted: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    for l in list.lines() {
+        let mut p = l.splitn(3, ' ');
+        let (Some(schema), Some(name), Some(value)) = (p.next(), p.next(), p.next()) else { continue };
+        let number = name.rsplit('-').next().and_then(|n| n.parse::<u32>().ok());
+        if !wanted(schema) || number.is_some_and(|n| n > 1) || name.ends_with("-backward") {
+            continue;
+        }
+        let Some(keys) = chords(value).into_iter().next() else { continue };
+        let line = format!("{name}{} {keys}", if number.is_some() { " (and so on)" } else { "" });
+        match out.iter_mut().find(|(s, _)| s == schema) {
+            Some((_, l)) => l.push(line),
+            None => out.push((schema.into(), vec![line])),
+        }
+    }
+    out
+}
+
+/// Everything that has a shortcut, as `gsettings list-recursively` says it, those included that the user or an extra has set up.
+async fn settings(extras: &[Extra]) -> String {
+    let mut all = said(&["gsettings", "list-recursively"]).await;
+    // It gave no answer in time: a part of them would pass for all there are.
+    if all.is_empty() {
+        return all;
+    }
+    let mut more = vec![];
+    for e in extras.iter().filter(|e| !e.schema.is_empty() && !all.contains(&format!("{} ", e.schema))) {
+        more.push(async { said(&["gsettings", "--schemadir", &e.at.join("schemas").to_string_lossy(), "list-recursively", &e.schema]).await });
+    }
+    let more = futures_util::future::join_all(more).await;
+    let own = said(&["gsettings", "get", "org.gnome.settings-daemon.plugins.media-keys", "custom-keybindings"]).await;
+    let own = futures_util::future::join_all(own.split('\'').skip(1).step_by(2).map(|path| async move {
+        let at = format!("org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:{path}");
+        let (name, binding) = (["gsettings", "get", &at, "name"], ["gsettings", "get", &at, "binding"]);
+        let (name, binding) = tokio::join!(said(&name), said(&binding));
+        format!("their-own {} {binding}", name.trim().trim_matches('\'').replace(' ', "-"))
+    })).await;
+    // Those that apps have asked the desktop for, each kept at a place of its own.
+    let theirs = said(&["dconf", "dump", "/org/gnome/settings-daemon/global-shortcuts/"]).await;
+    let theirs: Vec<String> = theirs.lines().filter_map(|l| l.split_once('=')).flat_map(|(_, v)| v.split("('").skip(1)).filter_map(|one| {
+        let (name, rest) = one.split_once('\'')?;
+        let keys: Vec<_> = rest.split('\'').filter(|k| k.starts_with('<')).map(|k| format!("'{k}'")).collect();
+        (!keys.is_empty()).then(|| format!("an-app's {} [{}]", name.replace(' ', "-"), keys.join(", ")))
+    }).collect();
+    for t in more.iter().chain(&own).chain(&theirs) {
+        all += "\n";
+        all += t;
+    }
+    all
+}
+
+/// Whether keys are the desktop's business and no app's: with the super key, or Print.
+pub fn for_the_desktop(chord: &str) -> bool {
+    crate::keys::parse(chord).is_ok_and(|k| k.mods & 4 != 0 || k.sym == 0xff61)
+}
+
+/// When the shortcuts were read, and what each has: modifiers, key, where it is set, name.
+type Read = (Option<Instant>, Vec<(u32, u32, String, String)>);
+static SHORTCUTS: Mutex<Read> = Mutex::new((None, vec![]));
+
+/// Modifiers and key, however it is written.
+fn pressed(chord: &str) -> Option<(u32, u32)> {
+    let k = crate::keys::parse(chord).ok()?;
+    Some((k.mods, char::from_u32(k.sym).filter(char::is_ascii_uppercase).map_or(k.sym, |c| c.to_ascii_lowercase() as u32)))
+}
+
+/// Reads which shortcuts this desktop has. It takes some tenths of a second.
+pub async fn read_shortcuts() {
+    let all = settings(&extras().await).await;
+    let now = all.lines().filter_map(|l| {
+        let mut p = l.splitn(3, ' ');
+        let (schema, name, value) = (p.next()?, p.next()?, p.next()?);
+        Some(chords(value).into_iter().filter_map(|c| pressed(&c)).map(|(m, k)| (m, k, schema.to_string(), name.to_string())).collect::<Vec<_>>())
+    }).flatten().collect::<Vec<_>>();
+    if !now.is_empty() {
+        *SHORTCUTS.lock().unwrap() = (Some(Instant::now()), now);
+    }
+}
+
+/// What a shortcut of the desktop does here; an error with those there are if it has none for it. None for one that is the app's own business.
+///
+/// What it is elsewhere says little: they may have set it otherwise, and what is added to a desktop takes some over.
+pub async fn bound(chord: &str) -> Option<Result<String>> {
+    let (mods, sym) = pressed(chord)?;
+    // The super key alone has no setting that says so.
+    if !for_the_desktop(chord) || (0xffe1..=0xffee).contains(&sym) {
+        return None;
+    }
+    let find = || SHORTCUTS.lock().unwrap().1.iter().find(|a| (a.0, a.1) == (mods, sym)).map(|a| (a.2.clone(), a.3.clone()));
+    // It may have been set otherwise since. Nothing is said by those that are kept elsewhere.
+    let still = async |schema: &str, name: &str| {
+        let now = said(&["gsettings", "get", schema, name]).await;
+        now.is_empty() || chords(&now).iter().any(|c| pressed(c) == Some((mods, sym)))
+    };
+    if let Some((schema, what)) = find() && still(&schema, &what).await {
+        if SHORTCUTS.lock().unwrap().0.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            tokio::spawn(read_shortcuts());
+        }
+        return Some(Ok(what));
+    }
+    let asked = Instant::now();
+    read_shortcuts().await;
+    if let Some((_, what)) = find() {
+        return Some(Ok(what));
+    }
+    if SHORTCUTS.lock().unwrap().0.is_none_or(|t| t < asked) {
+        return None;
+    }
+    let ways = ways().await.unwrap_or_default();
+    // Those of the ways to write are not what was meant.
+    let ways: Vec<_> = ways.lines().filter(|l| l.starts_with('[') && !l.to_lowercase().contains("ibus")).collect();
+    Some(Err(anyhow!("{chord} is no shortcut of this desktop, so nothing came of it. What it has:\n{}", ways.join("\n"))))
+}
+
+/// What this desktop can do by itself: what has been added to it, and the shortcuts that work in it now.
+pub async fn ways() -> Result<String> {
+    let extras = extras().await;
+    let found = shortcuts(&settings(&extras).await, |s| !s.starts_with("org.gnome.shell.extensions.") || extras.iter().any(|e| e.schema == s));
+    if found.is_empty() {
+        bail!("the ways of this desktop ({}) can't be listed; lookup how it is done there", computer().await);
+    }
+    let mut out = format!("{}\n", computer().await);
+    for e in &extras {
+        out += &format!("\n{} ({}): {}", e.name, e.id, e.does);
+    }
+    for (schema, keys) in found {
+        let whose = extras.iter().find(|e| e.schema == schema).map_or(schema, |e| e.name.clone());
+        out += &format!("\n[{whose}] {}", keys.join(" | "));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    /// Only to look at: `cargo test this_desktop -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn this_desktop() {
+        let t = std::time::Instant::now();
+        let w = super::ways().await.unwrap();
+        println!("{w}\n{} letters, {} ms", w.len(), t.elapsed().as_millis());
+    }
+
+    #[test]
+    fn reads_the_shortcuts_of_any_desktop() {
+        let list = "org.gnome.desktop.wm.keybindings minimize ['<Super>h']\norg.gnome.desktop.wm.keybindings switch-to-workspace-1 ['<Super>Home']\norg.gnome.desktop.wm.keybindings switch-to-workspace-2 ['<Super>2']\n\
+org.gnome.desktop.wm.keybindings unset ['']\norg.gnome.desktop.wm.keybindings none @as []\na.b switch-group-backward ['<Shift><Super>Tab']\na.b move ['<Primary><Alt>Left', '<Super>Left']\na.b shot ['Print']\n\
+a.b old \"{\\\"x\\\":\\\"['<Super>Right']\\\"}\"\na.b one '<Control>F1'\nc.d off ['<Super>z']";
+        assert_eq!(super::shortcuts(list, |s| s != "c.d"), [
+            ("org.gnome.desktop.wm.keybindings".to_string(), vec!["minimize super+h".to_string(), "switch-to-workspace-1 (and so on) super+Home".into()]),
+            ("a.b".into(), vec!["move ctrl+alt+Left".into(), "shot Print".into(), "one ctrl+F1".into()]),
+        ]);
+    }
+
     #[test]
     fn finds_panels() {
         assert_eq!(super::panel("Wi-Fi"), Some("wifi"));

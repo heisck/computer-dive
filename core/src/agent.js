@@ -185,20 +185,20 @@
   const ORD = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1, "1st": 0, "2nd": 1, "3rd": 2, top: 0 };
   // Scores how well an element fits "Subscribe", "search box", "first video"... 0 means no.
   /** matching.js, and what only a page can tell: the kind asked for, and that a thing of no kind is less likely meant. `said`: the name as written. */
-  const score = (q, hint, said, r) => {
+  const score = (q, hint, said, r, marks = []) => {
     if (!q) return hint && HINT[hint].includes(r) ? 40 : 0;
     const bare = __match.unhinted(said);
-    let s = Math.max(__match.raw(q, norm(said)), bare === null ? 0 : __match.raw(q, norm(bare)) - 1);
+    let s = Math.max(__match.raw(q, norm(said)), bare === null ? 0 : __match.raw(q, norm(bare)) - 1, __match.headed(q, said, r));
     if (s && hint) s = !HINT[hint].includes(r) ? s - 8 : s < 98 ? Math.min(s + 12, 89) : s + 12;
     if (s && r === "item") s -= 6;
-    return s;
+    return __match.marked(s, marks, said);
   };
   const parse = (on) => {
     let q = norm(on).replace(/^(the|a|an) /, ""), ord = null, hint = null;
     let w = q.split(" "); if (w.length > 1 && w[0] in ORD) { ord = ORD[w[0]]; w = w.slice(1); }
     const last = w[w.length - 1]?.replace(/s$/, ""); const full = w.join(" ");
     if (last in HINT) { hint = last; w = w.slice(0, -1); }
-    return { q: w.join(" "), full, ord, hint };
+    return { q: w.join(" "), full, ord, hint, marks: __match.marks(on) };
   };
   const isVideoLink = (el) => el.localName === "a" && /\/watch\b|\/videos?\/[\w-]{5,}|\/shorts\/\w|youtu\.be\/\w|vimeo\.com\/\d/.test(el.href);
   /** The innermost element at a point, through shadow roots and frames that can be seen into. */
@@ -267,7 +267,7 @@
         if (all && onScreen(b)) continue;
         const r = role(el), said = name(el), n = norm(said);
         if (field && !TEXTY.has(r)) continue;
-        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, said, r), score(p.q, p.hint, said, r));
+        let s = p.hint === "video" && !p.q ? (isVideoLink(el) && n ? 60 : 0) : Math.max(score(p.full, null, said, r, p.marks), score(p.q, p.hint, said, r, p.marks));
         if (p.q === "search" && r === "searchbox") s = Math.max(s, 90);
         if (!s) continue;
         if (!all && !hittable(el, b)) s -= 25;
@@ -282,7 +282,7 @@
       return c ? { el: c.el, s: c.s, n: 1 } : null; }
     // Its words have changed since it was seen: what stands where it stood, if it still is the same thing but for a count.
     if (!cands.some((c) => c.s >= 45) && !field) for (const w of was.values()) {
-      if (w[2] === undefined || score(p.full, null, w[4], w[0]) < 84) continue;
+      if (w[2] === undefined || score(p.full, null, w[4], w[0], p.marks) < 84) continue;
       const el = control(deep(w[2], w[3]));
       if (el && role(el) === w[0] && __match.countless(w[4]) && __match.countless(name(el)) === __match.countless(w[4])) return { el, s: 100, n: 1 };
     }
@@ -293,6 +293,9 @@
       const near = cands.filter((c) => c.s > best.s - 3 && c.said && (c === best || !c.el.contains(best.el) && !best.el.contains(c.el) && !(c.el.href && c.el.href === best.el.href)));
       const { ties } = __match.best(45, near.map((c) => [c.s, c.said, c]));
       if (ties) return { ties };
+      // Of the people in a list one is as likely meant as the other, however long the rest of the row is.
+      const list = __match.ROWS.has(best.r) ? __match.namesakes(on, cands.filter((c) => __match.ROWS.has(c.r)).map((c) => c.said)) : [];
+      if (list.length) return { ties: list };
     }
     const n = cands.filter((c) => c.s >= best.s - 1 && !c.el.contains(best.el) && !best.el.contains(c.el)).length + 1;
     return { el: best.el, s: best.s, n };
@@ -346,7 +349,11 @@
     }
     return out;
   };
-  const waitText = async (q, ms) => { const n = norm(q); const there = await until(() => norm(document.title).includes(n) || norm(document.body?.innerText).includes(n) || (location.href.toLowerCase().includes(q.toLowerCase())), ms, ms < 2000 ? 0 : 8000); if (there) alerts(); return there; };
+  const waitText = async (q, ms) => {
+    const n = norm(q); let looked = -1e9;
+    // A control is told by its name, which needn't be written on it. To go through them all takes a while on a large page.
+    const called = () => { const now = performance.now(); if (now - looked < 100) return false; looked = now; return collect(true).some(({ el }) => norm(name(el)).includes(n)); };
+    const there = await until(() => norm(document.title).includes(n) || norm(document.body?.innerText).includes(n) || (location.href.toLowerCase().includes(q.toLowerCase())) || called(), ms, ms < 2000 ? 0 : 8000); if (there) alerts(); return there; };
   // Quiet = nothing changed for `quiet` ms (or `max` passed). Pages that never rest just use up `max`.
   /** At rest: nothing on the screen moves, and nothing has been changed for a while. */
   const rest = (quiet) => new Promise((res) => {
@@ -537,5 +544,12 @@
   const readSoon = (q, ms) => until(() => read(q), ms);
   // Whether the field in use took what was typed. Editors that draw their own text can't be asked.
   const took = () => { const el = deepActive(); return !el || !("value" in el) || el.value !== ""; };
-  globalThis.__dive = { under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
+  /** What the rows of lists are called, and what the page is; with a place, only those of the list there: they stand under one another. */
+  const rows = (x, y) => {
+    const all = collect(false).filter(({ el }) => __match.ROWS.has(role(el))).map(({ el }) => ({ is: __match.heading(name(el)), r: el.getBoundingClientRect() }));
+    const at = all.findLast(({ r }) => r.left <= x && x <= r.right && r.top <= y && y <= r.bottom)?.r;
+    const one = all.filter(({ is, r }) => is && (!at || Math.abs(r.left - at.left) <= 8 && Math.abs(r.width - at.width) <= 8));
+    return { title: document.title, rows: [...new Set(one.map((o) => o.is))].slice(0, 200) };
+  };
+  globalThis.__dive = { rows, under, at, every, rest, pointed, alerts, canvas, foreign, plays: () => !!document.querySelector("video,audio"), took, secret, waits, halt, arm, felt, paste, holds, prose, clickAll, look, target, waitTarget, waitText, settle, pictured, prepType, scroll, media, read, readSoon, origin, focused: () => document.hasFocus() };
 })();

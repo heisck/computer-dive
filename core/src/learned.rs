@@ -79,8 +79,9 @@ const HABITS: usize = 10;
 const JOBS: usize = 60;
 /// Jobs between two times that it goes over its own habits.
 const REVIEW: u32 = 10;
-/// Failing this often in a row, it is no longer offered.
+/// Failing this often in a row, it is no longer offered; one that never worked sooner, and it goes when it has failed as often as that.
 const WORN: u32 = 3;
+const NEVER: u32 = 2;
 
 static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(|| Mutex::new(load()));
 /// Goes up whenever a program is added, changed or dropped.
@@ -185,7 +186,7 @@ fn known_in(b: &Book, said: &str, screen: &str) -> Vec<String> {
         return vec![];
     }
     let of = |n: &str, p: &Program| words(&format!("{n} {} {} {}", p.does, p.say.join(" "), p.at));
-    let all: Vec<(&String, &Program, HashSet<String>)> = b.programs.iter().filter(|x| x.1.failed < WORN && !astray(&x.1.code)).map(|(n, p)| (n, p, of(n, p))).collect();
+    let all: Vec<(&String, &Program, HashSet<String>)> = b.programs.iter().filter(|x| !x.1.worn() && !astray(&x.1.code)).map(|(n, p)| (n, p, of(n, p))).collect();
     // A word that many of them have says less about which is meant.
     let weight = |w: &str| (1.0 + all.len() as f32 / (1.0 + all.iter().filter(|x| x.2.contains(w)).count() as f32)).ln();
     let mut found: Vec<(f32, String)> = all
@@ -324,14 +325,22 @@ pub fn went(name: &str, well: bool, ms: u64) -> bool {
     let Some(p) = b.programs.get_mut(name) else { return false };
     p.used = now;
     let back = p.count(well, ms);
+    let gone = p.worked == 0 && p.failed >= WORN;
+    if gone {
+        b.programs.remove(name);
+    }
     save(&b);
-    if back {
+    if back || gone {
         VERSION.fetch_add(1, Ordering::Relaxed);
     }
     back
 }
 
 impl Program {
+    fn worn(&self) -> bool {
+        self.failed >= if self.worked == 0 { NEVER } else { WORN }
+    }
+
     /// Counts a run. A new version that fails at once, or turns out slower, gives way to the one before it.
     fn count(&mut self, well: bool, ms: u64) -> bool {
         if well {
@@ -407,7 +416,7 @@ Leave out what is empty; `{}` is the right answer when nothing is worth keeping,
 
 programs – a way of doing something that worked and that the user may well want again, with other words in it. Write the fastest sure way to the end, without the detours, mistakes, fixed waits and looks that led there: an address that leads straight to the place beats clicks, a shortcut beats a menu, and nothing is waited for that the next step waits for by itself. When a kept one ran and you see how it could be quicker, give the quicker version.
 - `name`: lower case with underscores, at least two words, by what it does (`search_videos`). To mend or widen a kept one, give the same name again. Prefer one that takes arguments to several alike.
-- `code`: one plain `function name(a, b) { … }` using only the calls you see in the programs (open, click, type, key, wait, see, reflex and so on; no `await`, no `done`, `goal`, `say` or `picture`). What differs from time to time is an argument, never written into it; what the user or a page said once has no place there. Go by the words on controls, never by the numbers a screen gave them; by places on the screen only where nothing has a name, worked out from `see`, `room` or the reflex's play area and not written down. Each step has to throw when it goes wrong: a call by name does; where one can fail silently, check with `wait('words that show it worked')`. Return what the user would want to hear, if anything.
+- `code`: one plain `function name(a, b) { … }` using only the calls you see in the programs (open, click, type, key, wait, see, reflex and so on; no `await`, no `done`, `goal`, `say` or `picture`). What differs from time to time is an argument, never written into it; what the user or a page said once has no place there. Go by the words on controls, never by the numbers a screen gave them; by places on the screen only where nothing has a name, worked out from `see`, `room` or the reflex's play area and not written down. Each step has to throw when it goes wrong: a call by name does; where one can fail silently, check with `wait('words that show it worked')`. One that sends, posts or books makes sure of two things: before it does, that the right one is open, by its name; and afterwards, that what was sent stands there, by its words. It throws only after it has looked for them: what threw is done again, and a message that did arrive then arrives twice. When you are told that a kept one failed, mend it by what the job shows, under the same name, or drop it if it can't be mended. Return what the user would want to hear, if anything.
 - `say`: up to 4 ways the user might ask for exactly this, in lower case, as people speak, with each argument as {its name}: `play {what} on youtube`. Leave it empty when hearing those words wouldn't be enough to know what to do.
 - `at`: the app or site it works in, as `youtube.com` or `Files`; empty if any.
 - For what moves faster than an assistant can look (a game), keep the reflex that got furthest, with the measurements it rests on.
@@ -477,7 +486,7 @@ pub fn take(answer: &str, typed: &[String]) -> Result<Value, String> {
         changed = true;
     }
     while b.programs.len() > PROGRAMS {
-        let Some(oldest) = b.programs.iter().min_by_key(|x| (x.1.failed < WORN, x.1.used)).map(|x| x.0.clone()) else { break };
+        let Some(oldest) = b.programs.iter().min_by_key(|x| (!x.1.worn(), x.1.used)).map(|x| x.0.clone()) else { break };
         b.programs.remove(&oldest);
     }
     let gone: HashSet<String> = texts(&a["drop"]["notes"]).into_iter().collect();
@@ -579,6 +588,15 @@ mod tests {
             notes: vec![Note { about: "youtube.com".into(), text: "`k` pauses, `/` goes to the search field.".into() }, Note { about: "Files".into(), text: "ctrl+L takes a path.".into() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn one_that_fails_is_offered_no_more() {
+        let mut p = Program { worked: 4, ..Default::default() };
+        assert!(!p.count(false, 1) && !p.count(false, 1) && !p.worn() && !p.count(false, 1) && p.worn(), "after three times, if it has worked");
+        assert!(!p.count(true, 1) && !p.worn(), "until it works again");
+        let mut p = Program::default();
+        assert!(!p.count(false, 1) && !p.worn() && !p.count(false, 1) && p.worn(), "after two, if it never has");
     }
 
     #[test]

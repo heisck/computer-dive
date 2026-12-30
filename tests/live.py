@@ -44,6 +44,9 @@ def paced(name, code, low, high):
     t = time.time(); go(name, code, no=["FAILED"]); took = time.time() - t; good = low <= took <= high; fails += not good; print("ok  " if good else "FAIL", f"   {took:.2f} s, wanted {low} to {high}")
 go("a missing value isn't passed off as one", 'const nobody = {}; done(`${nobody.name} is the best`)', "was not found", no=["shown"]); go("nor opened", 'open("https://example.com/" + nobody.name)', "was not found")
 go("the word itself may be said", 'say("typeof x is undefined")', no=["FAILED"])
+late = lambda label, style="": f'page(() => setTimeout(() => {{ const b = document.body.appendChild(document.createElement("button")); b.textContent = "x"; b.ariaLabel = "{label}"; b.style = "{style}" }}, 300)); '
+go("waits for a control by the name it is told with", late("Take off the tray") + 'wait("Take off the tray"); log("came")', "came", no=["FAILED"])
+go("not for one nobody can see", late("Nobody sees me", "visibility:hidden") + 'wait("Nobody sees me", {ms: 700}); log("came")', "did not appear", no=["came\n"])
 go("a condition that never comes", 'try { wait(() => false, {ms: 300}) } catch (e) { log(e.message) }', "still not so after 300 ms")
 paced("a guessed wait ends when the page is at rest", 'click("Subscribe"); wait(3000)', 0, 1)
 paced("not while the page still moves", 'page(() => { document.getElementById("spin")?.remove(); const b = document.createElement("button"); b.id = "spin"; b.textContent = "Spin"; b.onclick = () => b.animate([{opacity: 1}, {opacity: .3}], {duration: 200, iterations: 6}); document.body.prepend(b); }); click("Spin"); wait(3000)', 1.1, 2.4)

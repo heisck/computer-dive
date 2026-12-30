@@ -2,9 +2,10 @@
 from lib import *
 bad = 0
 def check(n, ok, *x): global bad; bad += not ok; print("ok  " if ok else "FAIL", n, *x, flush=True)
+HERE = str(REPO).replace(' ', chr(92) * 2 + ' ')   # as an Exec line wants a path with a space in it
 apps = pathlib.Path(os.environ["XDG_DATA_HOME"], "applications"); apps.mkdir(parents=True, exist_ok=True)
 (apps / "zebra.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Zebra Notes\nExec=/usr/bin/python3 -u {str(REPO / 'tests/pages/window.py').replace(' ', chr(92) * 2 + ' ')} Zebra\n")
-(apps / "dive.test.unreadable.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Unreadable Notes\nStartupWMClass=dive.test.unreadable\nExec=env GTK_A11Y=none /usr/bin/python3 {REPO}/tests/pages/unreadable.py\n")
+(apps / "dive.test.unreadable.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Unreadable Notes\nStartupWMClass=dive.test.unreadable\nExec=env GTK_A11Y=none /usr/bin/python3 {HERE}/tests/pages/unreadable.py\n")
 import gi; gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib
 def walk(n):
@@ -45,7 +46,7 @@ for _ in range(4):
     if not (r["ok"] and [w["title"] for w in windows() if w["focused"]] == ["unreadable notes"]): check("it is in front", False, r)
 check("an app that gives no text comes to the front in no time once that is known", sorted(took[1:])[1] < 200, took, "ms")
 # A file goes to its app: that is done once its window is there, however long the app takes to start.
-(apps / "notes.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Notes Reader\nExec=/usr/bin/python3 {REPO}/tests/pages/odd.py %f late=3.5\n")
+(apps / "notes.desktop").write_text(f"[Desktop Entry]\nType=Application\nName=Notes Reader\nExec=/usr/bin/python3 {HERE}/tests/pages/odd.py %f late=3.5\n")
 (apps / "quiet.desktop").write_text("[Desktop Entry]\nType=Application\nName=Quiet Reader\nExec=true %f\n")
 pathlib.Path(os.environ["XDG_CONFIG_HOME"], "mimeapps.list").write_text("[Default Applications]\ntext/markdown=notes.desktop\ntext/csv=quiet.desktop\n")
 note = pathlib.Path(os.environ["XDG_RUNTIME_DIR"], "plan.md"); note.write_text("# plan\n")

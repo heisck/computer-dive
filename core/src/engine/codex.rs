@@ -179,6 +179,9 @@ struct Codex {
     steered: HashMap<String, String>,
     stop: bool,
     context: u64,
+    /// All tokens of the thread so far, and as many as there were when the turn began.
+    used: [u64; 3],
+    before: [u64; 3],
     steps: u32,
     n: u64,
     /// A thread started ahead for the next `Clear`: a new one takes seconds to be ready.
@@ -188,7 +191,7 @@ struct Codex {
 
 impl Codex {
     fn new(thread: String, effort: &str, params: Value) -> Codex {
-        Codex { thread, open: 0, effort: effort.into(), params, turn: Turn::Idle, queue: vec![], steered: Default::default(), stop: false, context: 0, steps: 0, n: 0, spare: None, clearing: false }
+        Codex { thread, open: 0, effort: effort.into(), params, turn: Turn::Idle, queue: vec![], steered: Default::default(), stop: false, context: 0, used: [0; 3], before: [0; 3], steps: 0, n: 0, spare: None, clearing: false }
     }
 
     fn request(&mut self, kind: &str, method: &str, params: Value) -> (String, Do) {
@@ -204,6 +207,7 @@ impl Codex {
     fn begin(&mut self, text: &str) -> Vec<Do> {
         self.turn = Turn::Starting;
         self.steps = 0;
+        self.before = self.used;
         let params = json!({"threadId": self.thread, "effort": self.effort, "input": Codex::input(text)});
         vec![Do::Emit(init()), self.request("turn", "turn/start", params).1]
     }
@@ -223,7 +227,10 @@ impl Codex {
     fn end(&mut self, error: Option<String>) -> Vec<Do> {
         self.turn = Turn::Idle;
         self.stop = false;
-        let mut todo = vec![Do::Emit(result(self.steps, error))];
+        let mut over = result(self.steps, error);
+        let [read, again, wrote] = [0, 1, 2].map(|i| self.used[i].saturating_sub(self.before[i]));
+        over["usage"] = json!({"input_tokens": read.saturating_sub(again), "cache_read_input_tokens": again, "output_tokens": wrote});
+        let mut todo = vec![Do::Emit(over)];
         if !self.queue.is_empty() {
             let next = std::mem::take(&mut self.queue).join("\n");
             todo.extend(self.begin(&next));
@@ -332,6 +339,7 @@ impl Protocol for Codex {
             }
             Cmd::Clear => {
                 self.context = 0;
+                self.used = [0; 3];
                 match self.spare.take() {
                     Some(t) => {
                         self.thread = t;
@@ -366,6 +374,8 @@ impl Protocol for Codex {
             "item/agentMessage/delta" => vec![Do::Emit(say(text(&p["delta"])))],
             "thread/tokenUsage/updated" => {
                 self.context = p["tokenUsage"]["last"]["inputTokens"].as_u64().unwrap_or(self.context);
+                let total = &p["tokenUsage"]["total"];
+                self.used = ["inputTokens", "cachedInputTokens", "outputTokens"].map(|k| total[k].as_u64().unwrap_or(0));
                 vec![]
             }
             "turn/completed" => {
@@ -425,13 +435,15 @@ mod tests {
         let a = c.answer(request.clone(), Ok(Out::Image("pic".into(), vec![1])));
         assert_eq!((a["id"].as_u64(), a["result"]["success"].as_bool(), a["result"]["contentItems"][1]["type"].as_str()), (Some(0), Some(true), Some("inputImage")));
         let d = run(&mut c, r#"
-            {"method":"thread/tokenUsage/updated","params":{"threadId":"th","turnId":"T1","tokenUsage":{"last":{"inputTokens":406},"total":{"inputTokens":1143}}}}
+            {"method":"thread/tokenUsage/updated","params":{"threadId":"th","turnId":"T1","tokenUsage":{"last":{"inputTokens":406},"total":{"inputTokens":1143,"cachedInputTokens":1000,"outputTokens":9}}}}
             {"method":"item/started","params":{"threadId":"th","item":{"type":"agentMessage","id":"m","text":""}}}
             {"method":"item/agentMessage/delta","params":{"threadId":"th","itemId":"m","delta":"Done."}}
             {"method":"turn/completed","params":{"threadId":"th","turn":{"id":"T1","status":"completed","error":null}}}"#);
         assert_eq!(events(&d), ["message_start", "content_block_delta", "result"]);
         let Do::Emit(m) = &d[0] else { panic!() };
         assert_eq!(m["event"]["message"]["usage"]["input_tokens"], 406);
+        let Some(Do::Emit(r)) = d.last() else { panic!() };
+        assert_eq!(r["usage"], json!({"input_tokens": 143, "cache_read_input_tokens": 1000, "output_tokens": 9}));
     }
 
     #[test]

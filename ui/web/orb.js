@@ -39,6 +39,7 @@
   const POOL = 0.18, WALL = 1.0; // its surface, and the inside of the glass (as bent)
   const POUR = 0.3, CYCLE = 1.65, SWELL = 0.34, SINK = 0.1, GRAVITY = 10; // before the first dive; one of them
   const COLUMNS = 64, PER = (COLUMNS - 1) / 2.5; // the surface is worked out this often across the bead, from x = -1.25
+  const NOD = 550; // ms for which it shows that it has heard them
   const NEAR = 0.62; // how far from itself the leaping drop still shows
   /** The same number for the same dive every time, so no two dives are alike and none depends on luck. */
   const chance = (n, k) => { const v = Math.sin(n * 127.1 + k * 311.7 + 1) * 43758.5453; return v - Math.floor(v); };
@@ -86,6 +87,7 @@
       // How much of each state shows now; they glide, so one shape turns into the next.
       this.talk = 0; this.work = 0; this.dim = 0;
       this.loud = 0; this.goal = 0; this.heard = 0;
+      this.nodded = -1e9; this.flash = 0; // when it last showed that it had heard them, and how bright that is now
       this.phase = 0; this.last = 0; this.raf = 0;
       // The dive: when the work began, the drop that leaps, and how high the pool stands and how it slopes across the bead.
       this.from = 0;
@@ -125,6 +127,8 @@
     set(mode) { if (mode !== this.mode) { this.mode = mode; this.wake(); } }
     /** @param {boolean} under the compositor draws the glass under this page */
     lens(under) { if (under !== this.under) { this.under = under; this.glass(); this.paint(); } }
+    /** Heard, while it works: the liquid lights up once. */
+    nod() { this.nodded = performance.now(); this.wake(); }
     level(v) { this.goal = v < 0.02 ? 0 : Math.pow(clamp(v), 0.7); this.heard = performance.now(); }
 
     wake() {
@@ -144,11 +148,13 @@
       this.work = ease(this.work, work, 7);
       this.dim = ease(this.dim, dim, 9);
       this.loud = ease(this.loud, talk ? this.goal : 0, this.goal > this.loud ? 26 : 8);
+      const since = (now - this.nodded) / NOD;
+      this.flash = since < 1 ? Math.sin(Math.PI * Math.sqrt(Math.max(since, 0))) : 0;
       this.last = now;
       this.phase += dt * (calm.matches ? 0 : 1);
-      const moving = this.talk !== talk || this.work !== work || this.dim !== dim || this.loud > 0 || talk || work;
+      const moving = this.talk !== talk || this.work !== work || this.dim !== dim || this.loud > 0 || since < 1 || talk || work;
       this.paint();
-      if (moving && !(calm.matches && this.talk === talk && this.work === work)) this.raf = requestAnimationFrame((t) => this.tick(t));
+      if (moving && !(calm.matches && since >= 1 && this.talk === talk && this.work === work)) this.raf = requestAnimationFrame((t) => this.tick(t));
     }
 
     /** The glass at `r` from the middle, with its own colour under what light does to it. @param {number} r @param {number[]} lit R, G, B, A */
@@ -379,6 +385,7 @@
             }
             if (light < 0.5) { const v = 1 - light * 2; r = mR + (dR - mR) * v; g = mG + (dG - mG) * v; b = mB + (dB - mB) * v; }
             else { const v = light * 2 - 1; r = mR + (lR - mR) * v; g = mG + (lG - mG) * v; b = mB + (lB - mB) * v; }
+            shine += (1 - shine) * this.flash * 0.6;
             r += (255 - r) * shine; g += (255 - g) * shine; b += (255 - b) * shine;
             R = r * wet + R * (1 - wet); G = g * wet + G * (1 - wet); B = b * wet + B * (1 - wet); A = wet + A * (1 - wet);
           }

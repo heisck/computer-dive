@@ -134,10 +134,10 @@
       this.bubble = /** @type {HTMLElement} */ (this.el.children[0]);
       this.body = /** @type {HTMLElement} */ (this.el.children[1]);
       this.lines = /** @type {HTMLElement} */ (this.body.children[0]);
-      // Where real glass goes under it (lens.js): as wide as the bubble, but while it grows a step ahead of it, so that the glass
-      // is not laid anew for every letter.
-      /** @type {any} */ (this.bubble).lensBox = () => [this.el.offsetLeft, this.el.offsetTop,
-        Math.round(this.writing ? Math.min(Math.ceil(this.vw / 48) * 48, Math.max(this.vw, this.wide)) : this.vw), Math.round(this.h)];
+      // Where real glass goes under it (lens.js). The compositor draws that, a few pictures ahead of the page, so glass that grew along
+      // would be seen empty in front of the words. Until they are all there the page draws the bubble itself (answer.css).
+      /** @type {any} */ (this.bubble).lensBox = () => this.el.classList.contains('writing') ? [0, 0, 0, 0]
+        : [this.el.offsetLeft, this.el.offsetTop, Math.round(this.vw), Math.round(this.vh)];
       this.el.hidden = true;
       root.append(this.el);
       this.el.onpointerenter = () => { this.over = true; clearTimeout(this.leaving); };
@@ -195,6 +195,7 @@
       this.look(m);
       if (m.n) this.n = m.n;
       this.open = true;
+      this.el.classList.add('writing');
       // It is laid out already, unseen, while the dot is on its way.
       this.el.hidden = false;
       this.el.style.visibility = 'hidden';
@@ -518,6 +519,7 @@
     /** Written: the dot lets go of the text, waits beside it for a moment and goes home. */
     finish() {
       this.finished = true;
+      this.el.classList.remove('writing');
       if (this.drop.free()) this.drop.approach(this.x + this.w + 14, this.y + this.h - PAD_Y - 10);
       this.stage.done();
       this.readBy = performance.now() + reading(this.text);

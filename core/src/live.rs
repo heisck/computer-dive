@@ -372,6 +372,8 @@ pub struct Done {
     pub read: AtomicBool,
     /// It said that the job is done.
     pub over: AtomicBool,
+    /// It pressed Enter or a button that sends, so what it was at may have gone out even if it failed after that.
+    pub sent: AtomicBool,
     /// A later program put an end to it.
     pub quit: Arc<AtomicBool>,
     pub ending: Arc<Notify>,

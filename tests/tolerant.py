@@ -32,7 +32,7 @@ check("later", 'let n = 0; setTimeout(() => n++, 10); log(n, new TextDecoder().d
 check("a number without quotes", 'log(d42 + "!", d7)', "d42! d7")
 check("a name of its own goes over that", 'const d1 = 5; log(d1 + 1)', "6")
 check("a reflex knows what is around it", 'const times = 3; function twice(x) { return x * times } log(reflex((s, io) => { log("seen", twice(2)); return io.stop("done " + twice(1)) }, {seconds: 2}))', "done 3")
-check("a key called Print", 'key("Print"); key("Menu"); log("pressed")', "pressed\n")
+check("a key called Print", 'key("Print"); key("Escape"); key("Menu"); log("pressed")', "pressed\n")
 # A window of this desktop, to be worked by names that are nearly right.
 APP = """
 import gi, subprocess; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk, GLib

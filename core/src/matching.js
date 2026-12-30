@@ -17,6 +17,27 @@
     const bare = m?.[1].replace(/[\s\u200e-\u202f]+$/, "");
     return m && bare?.trim() && !norm(m[2]).split(" ").some((w) => BEYOND.has(w)) ? bare : null;
   };
+  /** The emojis in a name, each once. */
+  const marks = (s) => [...new Set(String(s ?? ""))].filter((c) => { const n = c.codePointAt(0) ?? 0; return !(n >= 0x1F3FB && n <= 0x1F3FF || n === 0x2605 || n === 0x2606 || n >= 0x2610 && n <= 0x2612 || n === 0x2630) && (n >= 0x1F000 && n <= 0x1FAFF || n >= 0x2600 && n <= 0x26FF || n >= 0x270A && n <= 0x270D || n === 0x2728 || n === 0x2763 || n === 0x2764); });
+  /** What a score is once the emojis asked for are taken into account. */
+  const marked = (s, asked, name) => {
+    const has = marks(name);
+    if (s <= 0 || !asked.length && !has.length) return s;
+    if (!asked.length) return s >= 98 ? s - 0.5 : s;
+    return asked.every((m) => has.includes(m)) ? s : !has.length && s >= 97 ? s - 2.5 : 0;
+  };
+  const ROWS = new Set("listitem treeitem row cell option menuitemradio item".split(" "));
+  const heading = (row) => String(row).split(/[,\n]/).map((p) => p.trim()).find(Boolean) ?? "";
+  const same = (a, b) => norm(a) === norm(b) && marks(a).join("") === marks(b).join("");
+  /** The different ones of a list that all begin with what was asked for. */
+  const namesakes = (query, rows) => {
+    const q = norm(query), asked = marks(query), all = [];
+    for (const h of rows.map(heading)) {
+      if (same(h, query)) return [];
+      if (q && (norm(h) + " ").startsWith(q + " ") && marked(norm(h) === q ? 100 : 84, asked, h) > 0 && !all.some((a) => same(a, h))) all.push(h);
+    }
+    return all.length > 1 ? all.slice(0, 5) : [];
+  };
   /** Both as norm() gives them. */
   const raw = (q, n) => {
     if (!q || !n) return 0;
@@ -34,6 +55,11 @@
     if (!missing.length) return 64 - extra;
     return qw.length - missing.length >= 2 && missing.every((w) => WEAK.has(w)) ? 50 - extra : 0;
   };
+  /** A chat stays that person's whatever the message shown with it says: "Ama, Not seen, stop it". `q` as norm() gives it. */
+  const headed = (q, name, role) => {
+    const head = ROWS.has(role) ? heading(name) : name;
+    return head !== name && raw(q, norm(head)) >= 98 ? 84 - Math.min(10, Math.max(0, (norm(name).length - q.length) / 12)) : 0;
+  };
   const score = (query, name, role) => {
     const q = norm(query).replace(/^the /, "");
     const of = (name) => {
@@ -42,17 +68,18 @@
       const s = raw(q.slice(0, at), n);
       return Math.max(whole, s <= 0 ? 0 : !roles.includes(role) ? s - 8 : s < 98 ? Math.min(s + 8, 89) : s + 8);
     };
+    const s = Math.max(of(name), headed(q, name, role));
     const bare = unhinted(name);
-    return bare === null ? of(name) : Math.max(of(name), of(bare) - 1);
+    return marked(bare === null ? s : Math.max(s, of(bare) - 1), marks(query), name);
   };
   /** Of `[score, name, item]`, the one that fits best; `ties`: names that score alike and can't be told apart. */
   const best = (least, all) => {
     all = all.filter((x) => x[0] >= least).sort((a, b) => b[0] - a[0]);
     if (!all.length) return {};
-    const top = all[0][0], first = norm(all[0][1]), names = [];
+    const top = all[0][0], first = all[0][1], names = [];
     if (top < 100) for (const x of all) {
       if (top < 90 ? x[0] <= top - 3 : x[0] < top) break;
-      if (!names.some((n) => norm(n) === norm(x[1])) && (!names.length || norm(x[1]) !== first)) names.push(x[1]);
+      if (!names.some((n) => same(n, x[1])) && (!names.length || !same(x[1], first))) names.push(x[1]);
     }
     return names.length > 1 ? { ties: names.slice(0, 5) } : { item: all[0][2] };
   };
@@ -65,5 +92,5 @@
   };
   /** A name without how many there are of something. */
   const countless = (n) => norm(String(n).toLowerCase().replace(/\(\d+\+?\)|\b\d+\+? (new|unread|more|notifications?|messages?)\b/g, "$1"));
-  globalThis.__match = { norm, raw, score, unhinted, best, nearest, countless };
+  globalThis.__match = { norm, raw, score, marks, marked, ROWS, heading, headed, namesakes, unhinted, best, nearest, countless };
 })();

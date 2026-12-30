@@ -54,6 +54,82 @@ fn telling(n: &str) -> Vec<&str> {
     if some.is_empty() { all } else { some }
 }
 
+/// The emojis in a name, each once: two people can be told apart by nothing else ("Team Blue 🌙", "Team Blue 🔥"). Not ticks, stars and arrows, which are the
+/// look of a control, nor what only gives another emoji its colour or shape.
+pub fn marks(s: &str) -> Vec<char> {
+    let mut all = vec![];
+    for c in s.chars() {
+        let is = match c as u32 {
+            0x1F3FB..=0x1F3FF | 0x2605 | 0x2606 | 0x2610..=0x2612 | 0x2630 => false,
+            0x1F000..=0x1FAFF | 0x2600..=0x26FF | 0x270A..=0x270D | 0x2728 | 0x2763 | 0x2764 => true,
+            _ => false,
+        };
+        if is && !all.contains(&c) {
+            all.push(c);
+        }
+    }
+    all
+}
+
+/// What `score` makes of the emojis. They only ever tell names apart: one that has none may have lost them on the way here, so it still goes if its words are the same.
+fn marked(s: f32, asked: &[char], name: &str) -> f32 {
+    let has = marks(name);
+    if s <= 0.0 || asked.is_empty() && has.is_empty() {
+        s
+    } else if asked.is_empty() {
+        // Behind one of just that name.
+        if s >= 98.0 { s - 0.5 } else { s }
+    } else if asked.iter().all(|m| has.contains(m)) {
+        s
+    } else if has.is_empty() && s >= 97.0 {
+        s - 2.5
+    } else {
+        0.0
+    }
+}
+
+/// Things in a list, which may be people.
+pub const ROWS: [&str; 7] = ["listitem", "treeitem", "row", "cell", "option", "menuitemradio", "item"];
+
+/// Whom or what a row of a list is about, without the last message and its time: "Ama, Seen, see you there, 11:47 PM".
+pub fn heading(row: &str) -> &str {
+    row.split([',', '\n']).map(str::trim).find(|p| !p.is_empty()).unwrap_or_default()
+}
+
+/// What two names have to share to be the same one.
+fn same_name(a: &str, b: &str) -> bool {
+    norm(a) == norm(b) && marks(a) == marks(b)
+}
+
+/// The different ones of a list that all begin with what was asked for: "Nadia" where there is a Nadia Stone and a Nadia🌵. Empty if it is clear which is meant.
+pub fn namesakes<'a>(query: &str, rows: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let q = norm(query);
+    let mut all: Vec<&str> = vec![];
+    for r in rows {
+        let h = heading(r);
+        if norm(h) == q && marks(h) == marks(query) {
+            return vec![];
+        }
+        if !q.is_empty() && format!("{} ", norm(h)).starts_with(&format!("{q} ")) && marked(if norm(h) == q { 100.0 } else { 84.0 }, &marks(query), h) > 0.0 && !all.iter().any(|a| same_name(a, h)) {
+            all.push(h);
+        }
+    }
+    if all.len() > 1 { all.into_iter().take(5).map(Into::into).collect() } else { vec![] }
+}
+
+/// Which other of `rows` is open instead of `wanted`, going by what the window and its field are called. None unless one of them is named there.
+pub fn open_instead(there: &[&str], wanted: &str, rows: &[String]) -> Option<String> {
+    let fit = |t: &str, name: &str| {
+        let (n, m, has) = (norm(name), marks(name), marks(t));
+        let shared = m.iter().filter(|x| has.contains(x)).count();
+        let held = !n.is_empty() && format!(" {} ", norm(t)).contains(&format!(" {n} ")) && (has.is_empty() || shared == m.len());
+        if held { n.len() * 10 + shared } else { 0 }
+    };
+    let most = |name: &str| there.iter().map(|t| fit(t, name)).max().unwrap_or(0);
+    let (ours, other) = (most(wanted), rows.iter().filter(|r| !same_name(r, wanted)).map(|r| (most(r), r)).max_by_key(|r| r.0)?);
+    (other.0 > ours).then(|| other.1.clone())
+}
+
 /// The same word, or one of it and one more of them.
 fn word(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
@@ -84,8 +160,10 @@ pub fn score(query: &str, name: &str, role: &str) -> f32 {
             None => whole,
         }
     };
-    let s = of(name);
-    unhinted(name).map_or(s, |bare| s.max(of(bare) - 1.0))
+    // A chat stays that person's whatever the message shown with it says: "Ama, Not seen, stop it".
+    let head = if ROWS.contains(&role) { heading(name) } else { name };
+    let s = of(name).max(if head != name && raw(q, &norm(head)) >= 98.0 { 84.0 - ((norm(name).chars().count() as f32 - q.chars().count() as f32) / 12.0).clamp(0.0, 10.0) } else { 0.0 });
+    marked(unhinted(name).map_or(s, |bare| s.max(of(bare) - 1.0)), &marks(query), name)
 }
 
 fn raw(q: &str, n: &str) -> f32 {
@@ -212,11 +290,11 @@ pub fn countless(name: &str) -> String {
 pub fn best<T>(least: f32, all: impl IntoIterator<Item = (f32, String, T)>) -> Result<Option<T>, Vec<String>> {
     let mut all: Vec<_> = all.into_iter().filter(|x| x.0 >= least).collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let Some((top, first)) = all.first().map(|x| (x.0, norm(&x.1))) else { return Ok(None) };
+    let Some((top, first)) = all.first().map(|x| (x.0, x.1.clone())) else { return Ok(None) };
     if top < 100.0 {
         let mut names = vec![];
         for x in all.iter().take_while(|x| if top < SURE { x.0 > top - 3.0 } else { x.0 == top }) {
-            if !names.iter().any(|n: &String| norm(n) == norm(&x.1)) && (names.is_empty() || norm(&x.1) != first) {
+            if !names.iter().any(|n: &String| same_name(n, &x.1)) && (names.is_empty() || !same_name(&x.1, &first)) {
                 names.push(x.1.clone());
             }
         }
@@ -490,6 +568,24 @@ mod tests {
             let same = countless(&text(&r[0])) == countless(&text(&r[1]));
             assert_eq!((same, &theirs["countless"][i]), (r[2] == true, &r[2]), "{r}");
         }
+    }
+    #[test]
+    fn the_right_person() {
+        let rows = ["Nadia Stone, Seen, ok, 9:12 PM", "Nadia🌵🎈☀️, Not seen, Stop it, at 11:47 PM"];
+        let of = |q: &str| best(45.0, rows.iter().map(|n| (score(q, n, "listitem"), n.to_string(), *n)));
+        assert_eq!(of("Nadia🌵🎈☀️"), Ok(Some(rows[1])));
+        assert_eq!(of("Nadia Stone"), Ok(Some(rows[0])));
+        assert_eq!(namesakes("Nadia", rows), ["Nadia Stone", "Nadia🌵🎈☀️"]);
+        assert!(namesakes("Nadia Stone", rows).is_empty() && namesakes("Nadia🌵", rows).is_empty() && namesakes("Nadia", ["Nadia, a", "Nadia Stone"]).is_empty());
+        // Two messages of one chat are no two people.
+        assert!(namesakes("Nadia", ["Nadia🌵, Seen, one", "Nadia🌵, Seen, two"]).is_empty());
+        let all: Vec<String> = ["Nadia Stone", "Nadia🌵🎈☀️", "Omar"].map(Into::into).to_vec();
+        assert_eq!(open_instead(&["Nadia Stone – (1)", "Write a message..."], &all[1], &all).as_deref(), Some("Nadia Stone"));
+        assert_eq!(open_instead(&["Omar – (1)"], &all[1], &all).as_deref(), Some("Omar"));
+        for there in [["Nadia🌵🎈☀️ – (1)", "Write a message..."], ["Telegram", "Write a message..."], ["WhatsApp", "Type a message to Nadia🌵🎈☀️"], ["Nadia", ""]] {
+            assert_eq!(open_instead(&there, &all[1], &all), None, "{there:?}");
+        }
+        assert_eq!(open_instead(&["Nadia Stone"], &all[0], &all), None);
     }
     #[test]
     fn numbers_in_titles() {

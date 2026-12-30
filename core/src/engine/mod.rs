@@ -69,6 +69,36 @@ pub async fn start(spec: Spec) -> Result<(Engine, mpsc::UnboundedReceiver<Msg>)>
     Ok((Engine(tx), rx))
 }
 
+/// Notes how long the way to the service and back takes, apart from the model: one connection, with nothing sent over it. At most every 10 s.
+pub fn way(c: &Choice) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let to = match c.provider {
+        Provider::Claude => Some(("api.anthropic.com".to_string(), 443)),
+        Provider::Codex => Some(("chatgpt.com".to_string(), 443)),
+        Provider::Gemini => None,
+        Provider::Openai => c.url.as_deref().and_then(|u| reqwest::Url::parse(u).ok()).and_then(|u| Some((u.host_str()?.to_string(), u.port_or_known_default()?))),
+    };
+    let Some(to) = to else { return };
+    let mut last = LAST.lock().unwrap();
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    tokio::spawn(async move {
+        let reach = async {
+            // Finding the address is not part of it: a connection that is open already has done that.
+            let at = tokio::net::lookup_host(to).await?.next().ok_or(std::io::ErrorKind::NotFound)?;
+            let t = std::time::Instant::now();
+            tokio::net::TcpStream::connect(at).await.map(|_| t)
+        };
+        match tokio::time::timeout(Duration::from_secs(5), reach).await {
+            Ok(Ok(t)) => crate::record::since("network: there and back", t, Value::Null),
+            Ok(Err(e)) => crate::record::failed("network", json!({"why": e.to_string()})),
+            Err(_) => crate::record::failed("network", json!({"why": "no connection within 5 s"})),
+        }
+    });
+}
+
 /// Asks the web, beside the conversation.
 pub async fn look_up(c: &Choice, question: &str) -> Result<String> {
     if c.provider != Provider::Claude {
@@ -98,6 +128,10 @@ pub async fn detect() -> Provider {
     }
     eprintln!("dive: no AI CLI is installed and signed in (claude, codex, agy); or use a server with --url and --model");
     Provider::Claude
+}
+
+pub async fn has_claude() -> bool {
+    signed_in(Provider::Claude).await.is_ok()
 }
 
 async fn signed_in(p: Provider) -> Result<()> {

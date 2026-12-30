@@ -1,6 +1,7 @@
 //! The model: one warm engine (an AI CLI, or a server) that keeps the conversation. Actions start while it is still writing them.
 use crate::app::{App, Out};
 use crate::coach::{self, Lookout, Sight};
+use crate::ear::Heard;
 use crate::engine::{self, Cmd, Engine, Msg};
 use crate::live::{Code, Done, Live};
 use crate::prompt;
@@ -68,6 +69,20 @@ struct Turn {
     waiting: u64,
     looking: u64,
 }
+
+/// The step the model is at.
+struct Clock {
+    /// Since when it has what it needs.
+    from: Instant,
+    /// It has, and hasn't answered in full yet.
+    given: bool,
+    /// When its answer began, and when the first of it was of use: until then it thinks.
+    began: Option<Instant>,
+    wrote: Option<Instant>,
+}
+
+/// From here on what it has thought about the beginning of a sentence is worth keeping, if the rest only adds to it.
+const WORTH_KEEPING: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// What the user set it to do.
 struct Goal {
@@ -151,6 +166,9 @@ pub struct Brain {
     hinted: tokio::sync::Notify,
     /// Counts up whenever the model begins to think and whenever something comes of it.
     thought: AtomicU64,
+    clock: Mutex<Clock>,
+    /// What it was at when they broke in: the next message is no request of its own.
+    broken: AtomicBool,
     /// Its turn is being ended only to be asked anew.
     again: AtomicBool,
     /// It has been asked and has begun on nothing yet.
@@ -181,6 +199,12 @@ struct Job {
     seen: usize,
     /// The model was sent back once to a job it had left undone.
     sent_back: bool,
+    /// Kept programs that failed in it.
+    broke: Vec<String>,
+    /// How often in a row the lookout has called it stuck, whether a step has failed since the coach was asked, and how many programs there were then.
+    stuck: u32,
+    failed: bool,
+    coached: Option<u32>,
 }
 
 impl Job {
@@ -216,6 +240,18 @@ impl Job {
         last.join("\n")
     }
 
+    /// Whether the coach is to be asked, now that it was called stuck. The lookout is quick to say so, and the coach is what costs the most: so it is when a
+    /// step has failed or it is said twice in a row, and after advice only when that has had time to be of use.
+    fn needs_coach(&mut self) -> bool {
+        self.stuck += 1;
+        let rested = self.coached.is_none_or(|n| self.programs >= n + 3);
+        let yes = rested && (self.failed || self.stuck > 1);
+        if yes {
+            (self.stuck, self.failed, self.coached) = (0, false, Some(self.programs));
+        }
+        yes
+    }
+
     /// One plain step, or one kept program that worked, teaches nothing new.
     fn worth(&self) -> bool {
         self.programs > 0 && (self.rough || self.programs > 1 || self.acts > 2)
@@ -229,6 +265,8 @@ fn passing(why: &str) -> bool {
 }
 
 const KEYS_LOST: &str = "(The user went to another window while keys were on their way, so the last of what was typed or pressed may not all have arrived: look at what is there before going on.)";
+/// Letters that what is said of a step in the middle of a job stays under: the longest in the logs of December 2026 had 181.
+const REMARK: usize = 240;
 const AT_THE_END: &str = "[the screen at the end:";
 
 /// How long it has to be quiet after a job before it is looked back on: what the user says about it comes right after.
@@ -289,6 +327,8 @@ impl Brain {
             hinted: Default::default(),
             thought: Default::default(),
             musing: Default::default(),
+            clock: Mutex::new(Clock { from: Instant::now(), given: false, began: None, wrote: None }),
+            broken: Default::default(),
             musing_only: Default::default(),
             outs: Default::default(),
             again: Default::default(),
@@ -324,6 +364,8 @@ impl Brain {
         *self.engine.lock().unwrap() = None;
         self.alive.store(false, Ordering::SeqCst);
         self.clearing.store(false, Ordering::SeqCst);
+        crate::system::computer().await;
+        tokio::spawn(crate::system::read_shortcuts());
         let system = prompt::system(self.app.own);
         self.system.lock().unwrap().clone_from(&system);
         let (engine, mut out) = engine::start(engine::Spec { choice: self.choice.clone(), system, token: Some(self.token.clone()), over: self.over.clone() }).await?;
@@ -337,8 +379,13 @@ impl Brain {
                     Msg::Event(m) => me.event(&m).await,
                     Msg::Call { name, args, id, reply } => {
                         let me = me.clone();
+                        // Claude's own words for it are in its events already.
+                        crate::record::add("model", json!([{"type": "tool_use", "id": id, "name": name, "input": args}]));
                         tokio::spawn(async move {
-                            let _ = reply.send(me.call("lead", &name, &args, &id).await);
+                            let r = me.call("lead", &name, &args, &id).await;
+                            let text = match &r { Ok(Out::Text(t) | Out::Image(t, _)) => t.clone(), Err(e) => format!("{e:#}") };
+                            crate::record::add("told", json!([{"type": "tool_result", "tool_use_id": id, "content": text}]));
+                            let _ = reply.send(r);
                         });
                     }
                     Msg::Gone(w) => why = w,
@@ -360,6 +407,9 @@ impl Brain {
         let g = self.engine.lock().unwrap();
         let Some(e) = g.as_ref() else { bail!("the AI is not running") };
         if matches!(c, Cmd::User(_) | Cmd::Seen(..)) {
+            if !self.open.load(Ordering::SeqCst) {
+                *self.clock.lock().unwrap() = Clock { from: Instant::now(), given: true, began: None, wrote: None };
+            }
             self.open.store(true, Ordering::SeqCst);
         }
         e.send(c)
@@ -416,20 +466,20 @@ impl Brain {
         *self.grew.lock().unwrap() = Instant::now();
     }
 
-    /// Keeps half a sentence until its rest comes, which takes it along; a pause, the end of the work or time running out sends it as it is.
+    /// Keeps half a sentence until its rest comes, which takes it along; a pause, the end of the work it came in during or time running out sends it as it is.
     fn hold(self: &Arc<Self>, text: String, since: Instant) {
         self.grew();
         *self.half.lock().unwrap() = Some((text, since));
         // As before what can't be taken back: the model hasn't heard this yet.
         self.app.unheard.send_replace(true);
-        let me = self.clone();
+        let (me, idle) = (self.clone(), !self.working());
         let wait: futures_util::future::BoxFuture<'static, ()> = Box::pin(async move {
             let text = loop {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 let mut half = me.half.lock().unwrap();
                 let Some((_, from)) = &*half else { return };
                 let paused = me.grew.lock().unwrap().elapsed() >= HALF_PAUSE;
-                if paused || from.elapsed() >= HALF_LONGEST || !me.working() {
+                if paused || from.elapsed() >= HALF_LONGEST || !idle && !me.working() {
                     let Some((text, _)) = half.take() else { return };
                     break text;
                 }
@@ -453,7 +503,10 @@ impl Brain {
 
     /// The rest of the sentence that began the job has come, and the model has done no more than think about its beginning. "Draw a chessboard" and
     /// "in the paint tab" are two different jobs, and it would only hear of the second after it had done the first: so it is asked anew, for the whole.
-    async fn anew(&self, rest: &str) -> Option<String> {
+    async fn anew(&self, rest: &str, then: bool) -> Option<String> {
+        if then && self.clock.lock().unwrap().from.elapsed() > WORTH_KEEPING {
+            return None;
+        }
         let begun = self.goal.lock().unwrap().as_ref().filter(|g| g.unfinished).map(|g| g.text.clone())?;
         self.restart(format!("{begun} {rest}")).await
     }
@@ -463,13 +516,7 @@ impl Brain {
         if !self.musing_only.load(Ordering::SeqCst) || !self.working() || self.halting.load(Ordering::SeqCst) || !self.open.load(Ordering::SeqCst) {
             return None;
         }
-        self.again.store(true, Ordering::SeqCst);
-        self.halting.store(true, Ordering::SeqCst);
-        self.cancel().await;
-        let mut busy = self.busy.subscribe();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), busy.wait_for(|b| !b)).await;
-        self.halting.store(false, Ordering::SeqCst);
-        self.again.store(false, Ordering::SeqCst);
+        self.end_quietly("thinking thrown away, for more was said").await;
         self.history.lock().unwrap().pop();
         let _ = self.log.send(json!({"t": "anew", "text": whole}));
         Some(whole)
@@ -490,8 +537,74 @@ impl Brain {
 
     /// `unfinished` = the user is still talking.
     pub async fn ask(self: &Arc<Self>, text: &str, unfinished: bool) -> Result<()> {
-        let whole = if text.starts_with('(') { None } else { self.anew(text).await };
+        self.hear(text, unfinished, false, None).await
+    }
+
+    /// `then`: it comes after what they said before, which stays as it was. `heard`: what the listener made of it.
+    pub async fn hear(self: &Arc<Self>, text: &str, unfinished: bool, then: bool, heard: Option<Heard>) -> Result<()> {
+        let ours = text.starts_with('(');
+        let whole = if ours { None } else { self.anew(text, then).await };
+        if whole.is_none() && !ours && !unfinished && heard == Some(Heard::Go) && self.can_break() {
+            return self.break_in(text).await;
+        }
+        // Nothing in it to begin with, so the model would be woken only to say so.
+        if whole.is_none() && !ours && unfinished && heard == Some(Heard::You) && !self.working() && self.half.lock().unwrap().is_none() {
+            self.hold(text.into(), Instant::now());
+            return Ok(());
+        }
         self.put(text, unfinished, whole, true).await
+    }
+
+    /// Whether the model is thinking about its next step, with nothing of it written and nothing of ours running: then it loses little by being asked anew.
+    /// Claude Code would tell it what they said only after that step; Codex tells it by itself.
+    fn can_break(&self) -> bool {
+        let thinks = {
+            let c = self.clock.lock().unwrap();
+            c.given && c.wrote.is_none()
+        };
+        let on = |f: &AtomicBool| f.load(Ordering::SeqCst);
+        // One it hasn't been given yet would get a turn of its own from the CLI, in the middle of ours.
+        let told = { let t = self.turn.lock().unwrap(); t.told >= t.asks };
+        thinks && told && self.choice.provider == crate::settings::Provider::Claude && self.working() && on(&self.open) && on(&self.sent) && !on(&self.musing_only) && !on(&self.halting)
+            && !on(&self.clearing) && !self.acting() && self.running.lock().unwrap().is_empty() && self.going.lock().unwrap().is_empty() && self.app.playing().is_none()
+    }
+
+    /// Tells the model now what they said while it was thinking, instead of after its next step. It goes on with its job from what it had done.
+    async fn break_in(self: &Arc<Self>, text: &str) -> Result<()> {
+        let (goal, label) = self.goal.lock().unwrap().as_ref().map(|g| (g.text.clone(), g.label.clone())).unwrap_or_default();
+        let (acts, steps) = {
+            let t = self.turn.lock().unwrap();
+            (t.acts.clone(), t.steps)
+        };
+        let half = self.half.lock().unwrap().take().map(|h| format!("{} ", h.0)).unwrap_or_default();
+        self.end_quietly("thinking cut short, to be told what was said").await;
+        if !goal.is_empty() {
+            self.note(format!("you were in the middle of \"{goal}\" when they said this: go on with that too, from where you are, unless this changes it"));
+        }
+        self.broken.store(true, Ordering::SeqCst);
+        let r = self.put(&format!("{half}{text}"), false, None, false).await;
+        if let Some(g) = self.goal.lock().unwrap().as_mut().filter(|_| !goal.is_empty()) {
+            (g.text, g.label) = (format!("{goal}; then {}", g.text), label);
+        }
+        let mut t = self.turn.lock().unwrap();
+        // What it did before belongs to it, and is no lesson for these words.
+        t.mixed = true;
+        t.steps += steps;
+        t.acts.splice(0..0, acts);
+        let _ = self.log.send(json!({"t": "broke in", "text": text}));
+        r
+    }
+
+    /// Ends the model's turn only to ask it anew, so nobody is told.
+    async fn end_quietly(&self, step: &str) {
+        self.again.store(true, Ordering::SeqCst);
+        self.halting.store(true, Ordering::SeqCst);
+        crate::record::since(step, self.clock.lock().unwrap().from, Value::Null);
+        self.cancel().await;
+        let mut busy = self.busy.subscribe();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), busy.wait_for(|b| !b)).await;
+        self.halting.store(false, Ordering::SeqCst);
+        self.again.store(false, Ordering::SeqCst);
     }
 
     /// `keep`: half a sentence may wait for its rest.
@@ -528,7 +641,8 @@ impl Brain {
             return Ok(());
         }
         // On a failure the model takes over from where it stands.
-        if !running && !unfinished && !ours && let Ok(true) = self.replay(text, t0).await {
+        let broken = self.broken.swap(false, Ordering::SeqCst);
+        if !running && !unfinished && !ours && !broken && let Ok(true) = self.replay(text, t0).await {
             return Ok(());
         }
         let died = self.generation.load(Ordering::SeqCst) > 0 && !self.alive.load(Ordering::SeqCst);
@@ -579,6 +693,8 @@ impl Brain {
         }
         if running && !ours {
             msg += &self.known(text, "");
+            // What it was shown of the screen tells only of the window in front, and this may be about another.
+            msg += &prompt::outside(&self.app.windows_beside().await);
         }
         // Mid-task the model already has a fresh screen from its last action, unless it left its program to it.
         if running && !self.open.load(Ordering::SeqCst) {
@@ -596,7 +712,10 @@ impl Brain {
             let _ = futures_util::FutureExt::now_or_never(self.more.notified());
             crate::trace("looking");
             crate::mark("looking");
-            self.app.begin();
+            // Broken off to be told something, it is still the same job, and the user may be in a window of their own by now.
+            if !broken {
+                self.app.begin();
+            }
             self.sent.store(false, Ordering::SeqCst);
             self.added.store(false, Ordering::SeqCst);
             self.busy.send_replace(true);
@@ -610,7 +729,9 @@ impl Brain {
                 let mut screen = self.app.look("lead", false, 90).await.unwrap_or_else(|e| e.to_string());
                 // The model goes by this look, so that is where it works from here on.
                 crate::mark("look");
-                self.app.works_here().await;
+                if !broken {
+                    self.app.works_here().await;
+                }
                 screen += &self.app.also_open().await;
                 crate::mark("also open");
                 (screen, if ours { String::new() } else { self.app.pointed().await })
@@ -671,6 +792,8 @@ impl Brain {
         crate::record::add("told", json!({"message": msg, "while_working": running}));
         if !running {
             self.turn.lock().unwrap().given = Some(t0.elapsed().as_secs_f64() * 1000.0);
+            crate::record::since("getting the screen ready", t0, Value::Null);
+            engine::way(&self.choice);
         }
         let r = self.write(match seen {
             Some((n, j)) => Cmd::Seen(format!("{msg}\n{n}"), j),
@@ -705,7 +828,9 @@ impl Brain {
         let said = self.goal.lock().unwrap().as_ref().map_or_else(|| text.to_string(), |g| if g.text.contains(text) { g.text.clone() } else { format!("{} {text}", g.text) });
         let mut told = self.told.lock().unwrap();
         let new: Vec<String> = crate::learned::known(&said, &head(screen)).into_iter().filter(|l| told.insert(l.clone())).collect();
-        if new.is_empty() { String::new() } else { format!("\n\n<known>\n{}\n</known>", prompt::outside(&new.join("\n"))) }
+        let guides: Vec<String> = prompt::needed(text).into_iter().filter(|g| told.insert(format!("guide {g}"))).filter_map(prompt::guide).map(|g| format!("\n\n<guide>\n{g}\n</guide>")).collect();
+        let new = if new.is_empty() { String::new() } else { format!("\n\n<known>\n{}\n</known>", prompt::outside(&new.join("\n"))) };
+        new + &guides.concat()
     }
 
     /// Runs a kept program for a request it was made for, without the model. Ok(false): there is none. Err: it failed, and the model has been told how far it came.
@@ -785,15 +910,23 @@ impl Brain {
                 *l = None;
             }
             std::mem::drop(l);
+            crate::record::since("lookout: model", t0, Value::Null);
+            crate::record::tokens("lookout", &usage);
             crate::record::add("lookout", json!({"says": format!("{sight:?}"), "ms": t0.elapsed().as_millis() as u64, "usage": usage}));
             let behind = {
                 let j = me.job.lock().unwrap();
                 !over && j.n != n && j.lines.len() > j.seen
             };
+            if !over && !matches!(sight, Sight::Stuck(_)) {
+                me.job.lock().unwrap().stuck = 0;
+            }
+            let broke = ended.as_ref().map(|j| j.broke.join(", ")).filter(|b| !b.is_empty());
             match sight {
+                Sight::Fine | Sight::Keep(_) if broke.is_some() => me.call_coach(Some((false, format!("kept programs failed in this job: {}; mend or drop them", broke.unwrap_or_default()))), ended).await,
                 Sight::Fine if over => me.call_coach(None, ended).await,
                 Sight::Fine => {}
-                Sight::Stuck(why) => me.call_coach(Some((true, why)), ended).await,
+                Sight::Stuck(why) if over || me.job.lock().unwrap().needs_coach() => me.call_coach(Some((true, why)), ended).await,
+                Sight::Stuck(_) => {}
                 Sight::Keep(why) => me.call_coach(Some((false, why)), ended).await,
             }
             if behind {
@@ -833,6 +966,8 @@ impl Brain {
             json!({"error": e})
         });
         let ms = t0.elapsed().as_millis() as u64;
+        crate::record::took(if stuck { "coach: model, stuck" } else { "coach: model, to learn" }, ms as f64, Value::Null);
+        crate::record::tokens("coach", &usage);
         crate::record::add("learned", json!({"why": why, "stuck": stuck, "ms": ms, "what": got, "usage": usage}));
         let _ = self.log.send(json!({"t": "learned", "what": got, "ms": ms}));
         let wishes: Vec<&str> = got["wishes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -967,6 +1102,13 @@ impl Brain {
             Some("result") => crate::record::add("model", json!({"end": m["subtype"], "error": m["is_error"], "result": m["result"], "ms": m["duration_ms"], "usage": m["usage"]})),
             _ => {}
         }
+        if m["type"] == "result" {
+            crate::record::tokens(if m["result"].as_str().is_some_and(|r| r.trim() == "-") { "worker, with nothing to say" } else { "worker" }, &m["usage"]);
+            if m["is_error"] == true && !self.halting.load(Ordering::SeqCst) {
+                crate::record::failed("the model", json!({"why": m["result"].as_str().or(m["subtype"].as_str())}));
+            }
+        }
+        self.time(&m["event"]);
         if m["type"] != "stream_event" {
             debug(&format!("cli {} {}{}", m["type"], m["message"]["content"], m["result"]));
         } else if matches!(m["event"]["type"].as_str(), Some("message_start" | "content_block_start" | "content_block_stop" | "message_stop")) {
@@ -1004,13 +1146,18 @@ impl Brain {
                         let b = &e["content_block"];
                         let name = b["name"].as_str().unwrap_or_default();
                         if name.rsplit("__").next() == Some("go") && b["id"].as_str() != Some(self.early.lock().unwrap().as_str()) {
-                            // Words followed by more work were about the work, which isn't for them to read.
-                            let talk = {
+                            // Words followed by more work were about the work, which isn't for them to read. After something new from
+                            // them they are the answer to it, and that is all of it.
+                            {
                                 let mut t = self.turn.lock().unwrap();
-                                !t.new && std::mem::take(&mut t.shown) > 0
-                            };
-                            if talk {
-                                self.app.unsay();
+                                let (text, shown) = (std::mem::take(&mut t.text), std::mem::take(&mut t.shown) > 0);
+                                let text = text.trim().trim_matches('`');
+                                if t.new && shown {
+                                    t.told_them = text.into();
+                                    self.app.say(text, "done", &Value::Null);
+                                } else if shown {
+                                    self.app.unsay();
+                                }
                             }
                             let r = self.begin();
                             let mut g = self.runs.lock().unwrap();
@@ -1036,8 +1183,9 @@ impl Brain {
                             self.thought();
                             let mut t = self.turn.lock().unwrap();
                             t.text += e["delta"]["text"].as_str().unwrap_or_default();
-                            // A lone `-` means "nothing to say", so wait for the second character.
-                            if t.text.trim().len() > 1 {
+                            // A lone `-` means "nothing to say", so wait for the second character. In the middle of a job nobody knows yet
+                            // whether more work follows, so all of it waits for that, unless it is too long to be about a step.
+                            if t.text.trim().len() > if t.steps > 1 && !t.new { REMARK } else { 1 } {
                                 self.app.say_more(&t.text[t.shown..], t.shown == 0, &Value::Null, None);
                                 t.shown = t.text.len();
                             }
@@ -1113,6 +1261,31 @@ impl Brain {
         }
     }
 
+    /// Takes the time of a step of the model by its events: until its answer begins, until that is of use, and until it is written.
+    fn time(&self, e: &Value) {
+        let mut c = self.clock.lock().unwrap();
+        match e["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                crate::record::since("model: until it begins", c.from, Value::Null);
+                (c.began, c.wrote) = (Some(Instant::now()), None);
+            }
+            "content_block_start" if e["content_block"]["type"] != "thinking" && c.wrote.is_none() => {
+                if let Some(t) = c.began {
+                    crate::record::since("model: thinking", t, Value::Null);
+                    c.wrote = Some(Instant::now());
+                }
+            }
+            "message_stop" => {
+                if let Some(t) = c.wrote.take() {
+                    crate::record::since("model: writing", t, Value::Null);
+                }
+                // What it asked for is running from here on, unless it has run already.
+                *c = Clock { from: Instant::now(), given: false, began: None, wrote: None };
+            }
+            _ => {}
+        }
+    }
+
     /// The model has answered, or begun to: if everything said was known to it, what it lets go on may go on.
     fn has_heard(&self) {
         let t = self.turn.lock().unwrap();
@@ -1172,7 +1345,7 @@ impl Brain {
         let (log, failed) = ended(&runs);
         {
             let mut j = self.job.lock().unwrap();
-            j.rough |= failed;
+            (j.rough, j.failed) = (j.rough | failed, j.failed | failed);
             j.came_to(&log);
         }
         let r = last.done.borrow().clone().unwrap_or_default();
@@ -1182,7 +1355,7 @@ impl Brain {
             return self.finish(&m, false);
         }
         let past = r["picture"].as_f64();
-        let shot = (past.is_none() && (!r["picture"].is_null() || self.app.by_place())).then(|| area(&r["picture"]));
+        let shot = (past.is_none() && (!r["picture"].is_null() || failed || self.app.by_place())).then(|| area(&r["picture"]));
         let (screen, mut picture) = self.app.outcome("lead", 90, shot).await;
         if let Some(secs) = past {
             picture = Some(self.app.past(secs).await);
@@ -1270,6 +1443,9 @@ impl Brain {
         if halted && self.again.load(Ordering::SeqCst) {
             // Nobody stopped it: the same is asked again right away, with the rest of the sentence.
             *self.goal.lock().unwrap() = None;
+            if t.shown > 0 {
+                self.app.unsay();
+            }
             self.busy.send_replace(false);
             return;
         }
@@ -1579,6 +1755,7 @@ impl Brain {
     /// What a program asks of the computer, timed.
     pub async fn host(&self, what: &str, a: Value, epoch: u64, d: &Done) -> Result<Value> {
         let (t0, waits) = (Instant::now(), what == "sleep" || a["do"] == "wait");
+        let a_do = a["do"].as_str().map(str::to_string);
         let what_for = if a["do"].is_string() { format!("{} {}", a["do"].as_str().unwrap_or_default(), a["on"].as_str().or(a["text"].as_str()).unwrap_or_default()) } else { what.to_string() };
         crate::mark("asked");
         // Nothing of a program that has been put an end to goes on: what it was at is dropped.
@@ -1590,6 +1767,15 @@ impl Brain {
         };
         crate::mark("served");
         let ms = t0.elapsed().as_millis() as u64;
+        let step = format!("{}: {}", if waits { "waiting" } else { "step" }, a_do.as_deref().unwrap_or(what));
+        match &r {
+            Err(e) if !d.quit.load(Ordering::Relaxed) && !self.moved_on(epoch) => {
+                crate::record::since(&step, t0, json!({"on": what_for.trim(), "failed": true}));
+                crate::record::failed(&step, json!({"on": what_for.trim(), "why": format!("{e:#}").chars().take(400).collect::<String>()}));
+            }
+            _ if !matches!(what, "log" | "goal" | "over" | "met" | "picture") => crate::record::since(&step, t0, json!({"on": what_for.trim()})),
+            _ => {}
+        }
         if !d.aside && ms > 0 {
             let mut t = self.turn.lock().unwrap();
             *(if waits { &mut t.waiting } else { &mut t.acting }) += ms;
@@ -1611,14 +1797,14 @@ impl Brain {
         if matches!(what, "run" | "reflex" | "draw" | "widget") {
             self.app.hold.free().await;
         }
-        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "met" | "over" | "goal" | "lookup" | "kept" | "went" | "remember") {
+        if !d.aside && !matches!(what, "log" | "picture" | "sleep" | "met" | "over" | "goal" | "lookup" | "desktop" | "guide" | "kept" | "went" | "remember") {
             self.began();
         }
-        if !matches!(what, "act" | "log" | "met" | "over" | "goal" | "went" | "remember") {
+        if !matches!(what, "act" | "log" | "met" | "over" | "goal" | "guide" | "went" | "remember") {
             d.read.store(true, Ordering::Relaxed);
         }
         // What a guessed wait goes by: the last thing done to the page or app, or what it has seen come.
-        let acted = if matches!(what, "log" | "picture" | "goal" | "kept" | "went" | "remember" | "over") {
+        let acted = if matches!(what, "log" | "picture" | "goal" | "guide" | "kept" | "went" | "remember" | "over") {
             None
         } else {
             let mut acted = d.acted.lock().unwrap();
@@ -1643,6 +1829,10 @@ impl Brain {
                     _ = d.ended() => bail!("ended"),
                     r = async { if d.aside { self.app.act(&a, epoch).await } else { self.step(&a, had, epoch).await } } => r?,
                 };
+                let enter = |k: &str| ["enter", "return", "ctrl+enter"].iter().any(|e| k.eq_ignore_ascii_case(e));
+                if a["enter"] == true || a["do"] == "key" && a["text"].as_str().is_some_and(enter) || a["do"] == "click" && a["on"].as_str().is_some_and(|on| crate::gate::press(on).is_some()) {
+                    d.sent.store(true, Ordering::Relaxed);
+                }
                 if a["do"] == "say" && !d.aside {
                     self.turn.lock().unwrap().told_them = a["text"].as_str().unwrap_or_default().trim().into();
                 }
@@ -1695,6 +1885,11 @@ impl Brain {
                 d.add(format!("looked up \"{q}\": {t}"));
                 t.into()
             }
+            "desktop" => {
+                let t = prompt::outside(&crate::system::ways().await?);
+                d.add(t.clone());
+                t.into()
+            }
             "goal" => {
                 let text: String = a["text"].as_str().unwrap_or_default().trim().chars().take(40).collect();
                 if let Some(g) = self.goal.lock().unwrap().as_mut() {
@@ -1726,8 +1921,20 @@ impl Brain {
                 if a["well"] != true
                     && let Some(code) = code
                 {
+                    self.job.lock().unwrap().broke.push(name.into());
+                    crate::record::failed("a kept program", json!({"name": name}));
+                    if d.sent.load(Ordering::Relaxed) {
+                        d.add("Something was sent before it failed, so its message may have arrived: look for it on the screen, and don't send it again if it stands there.".into());
+                    }
                     d.add(format!("{name} failed. It is:\n{code}\nDo the rest another way; what works then is kept in its place."));
                 }
+                Value::Null
+            }
+            "guide" => {
+                let name = a["name"].as_str().unwrap_or_default();
+                let text = prompt::guide(name).ok_or_else(|| anyhow::anyhow!("there is no guide \"{name}\"; there are draw, widget and reflex"))?;
+                self.told.lock().unwrap().insert(format!("guide {name}"));
+                d.add(format!("<guide>\n{text}\n</guide>"));
                 Value::Null
             }
             "remember" => {
@@ -1879,6 +2086,8 @@ impl Brain {
     /// A tool call arriving over MCP. With its result go the messages that have come in until then.
     pub async fn call(self: &Arc<Self>, who: &str, name: &str, args: &Value, use_id: &str) -> Result<Out> {
         let r = self.carry_out(who, name, args, use_id).await;
+        // It has what it asked for, so what follows is its own time.
+        *self.clock.lock().unwrap() = Clock { from: Instant::now(), given: true, began: None, wrote: None };
         let mut t = self.turn.lock().unwrap();
         t.told = t.asks;
         r
@@ -1967,7 +2176,7 @@ with just the answer. A new program waits for this one to end, unless its first 
         self.turn.lock().unwrap().done = r["done"] == true;
         {
             let mut j = self.job.lock().unwrap();
-            j.rough |= r["failed"] == true;
+            (j.rough, j.failed) = (j.rough || r["failed"] == true, j.failed || r["failed"] == true);
             j.came_to(r["log"].as_str().unwrap_or_default());
         }
         let looked = Instant::now();
@@ -1975,9 +2184,9 @@ with just the answer. A new program waits for this one to end, unless its first 
         crate::trace(&format!("came to: {}", r["log"].as_str().unwrap_or_default().chars().take(600).collect::<String>()));
         let log = format!("<done>\n{}\n</done>", prompt::outside(r["log"].as_str().unwrap_or_default()));
         let told = |still: &[String]| if still.is_empty() { log.clone() } else { format!("{log}\n(Nothing at all changed on the screen where you clicked or dragged: {}.)", still.join("; ")) };
-        // Who works by places has to see what came of it, and so has who is told little by a window.
+        // Who works by places has to see what came of it, and so has who is told little by a window. After a failure it would ask for one, which takes a turn.
         let past = r["picture"].as_f64();
-        let shot = (past.is_none() && (!r["picture"].is_null() || self.app.by_place() || self.app.blind.load(Ordering::Relaxed))).then(|| area(&r["picture"]));
+        let shot = (past.is_none() && (!r["picture"].is_null() || r["failed"] == true || self.app.by_place() || self.app.blind.load(Ordering::Relaxed))).then(|| area(&r["picture"]));
         // Pressed, and nothing came of it: that isn't done, whatever the program thought.
         let first = if r["over"] == true { Some(self.app.unmoved().await) } else { None };
         if first.as_ref().is_some_and(|s| s.is_empty()) {
@@ -2020,6 +2229,7 @@ with just the answer. A new program waits for this one to end, unless its first 
         }
         let picture = self.app.with_strip(picture).await;
         self.turn.lock().unwrap().looking += looked.elapsed().as_millis() as u64;
+        crate::record::since("looking after a program", looked, Value::Null);
         crate::mark("result");
         let Some(picture) = picture else { return Ok(Out::Text(text)) };
         // Without it, what the program did still has to be told, or it would be done again.
@@ -2064,6 +2274,18 @@ pub fn write_private(p: &std::path::Path, s: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_coach_is_asked_when_it_helps() {
+        let mut j = super::Job::default();
+        assert!(!j.needs_coach() && j.needs_coach(), "said once it may be early; twice in a row it isn't");
+        j.failed = true;
+        assert!(!j.needs_coach(), "its advice needs time");
+        j.programs += 3;
+        assert!(j.needs_coach() && !j.needs_coach());
+        let mut j = super::Job { failed: true, ..Default::default() };
+        assert!(j.needs_coach(), "at once after a step that failed");
+    }
+
     #[test]
     fn asks_again_only_what_may_pass() {
         for (why, again) in [

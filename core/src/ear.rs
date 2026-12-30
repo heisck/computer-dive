@@ -1,8 +1,10 @@
 //! Listens along with the user: a warm model of its own reads what has been said so far, while they are still talking, and
 //! judges from its meaning whether it is for us and whether what is running should halt.
 use crate::engine::{self, Cmd, Engine, Msg};
+use crate::record;
 use crate::settings::{Choice, Provider};
 use anyhow::{Result, bail};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -40,6 +42,16 @@ struct Utterance {
     /// Newest text already judged, with its verdict.
     judged: String,
     heard: Option<Heard>,
+    /// What was asked about it: the words without "um" and what was going on, with the verdict once it is there.
+    seen: Vec<(String, Option<Heard>)>,
+}
+
+/// Sounds that say nothing, so with one more of them a sentence means what it meant.
+const NOISE: [&str; 11] = ["um", "uh", "umm", "uhm", "hmm", "mm", "mhm", "erm", "ah", "er", "huh"];
+
+/// `text` without the sounds that say nothing.
+pub fn plainly(text: &str) -> String {
+    text.split_whitespace().filter(|w| !NOISE.contains(&w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str())).collect::<Vec<_>>().join(" ")
 }
 
 pub struct Ear {
@@ -96,6 +108,25 @@ impl Ear {
             return None;
         }
         let t = Instant::now();
+        // What was said and shown before is told with how long ago that was, which changes by itself.
+        let key = format!("{}\n{}", doing.split("\nLately:").next().unwrap_or_default(), crate::matching::norm(&plainly(text)));
+        if newest && utt > 0 {
+            let mut n = self.now.lock().unwrap();
+            if n.id < utt {
+                *n = Utterance { id: utt, ..Default::default() };
+            }
+            if n.id == utt {
+                if let Some(had) = n.seen.iter().find(|s| s.0 == key).map(|s| s.1) {
+                    if had.is_some() && text.len() >= n.judged.len() && had != Some(Heard::More) {
+                        (n.judged, n.heard) = (text.into(), had);
+                    }
+                    return had;
+                }
+                n.seen.push((key.clone(), None));
+            }
+        }
+        // Not asked after all, so the same words may be again.
+        let forget_it = || self.now.lock().unwrap().seen.retain(|s| s.0 != key || s.1.is_some());
         let mine = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         let msg = format!("Doing: {}\nNow: \"{text}\"", if doing.is_empty() { "nothing" } else { doing });
         let give_up = tokio::time::Instant::now() + PATIENCE;
@@ -105,6 +136,7 @@ impl Ear {
                 (w, ..) = free => w,
                 _ = tokio::time::sleep_until(give_up) => {
                     self.down.store(true, Ordering::Relaxed);
+                    forget_it();
                     return None;
                 }
             };
@@ -121,8 +153,11 @@ impl Ear {
             });
         };
         if newest && self.asked.load(Ordering::SeqCst) != mine {
+            forget_it();
             return None;
         }
+        record::since("listener: waited its turn", t, Value::Null);
+        let asked = Instant::now();
         let heard = match w.as_mut() {
             Some(x) => match tokio::time::timeout(PATIENCE, ask(x, &msg)).await {
                 Ok(h) => h.ok(),
@@ -142,7 +177,12 @@ impl Ear {
                 *w = open(&choice).await.ok();
             }
         });
-        let heard = heard?;
+        let Some(heard) = heard else {
+            record::failed("listener", json!({"utt": utt, "after": asked.elapsed().as_millis() as u64}));
+            forget_it();
+            return None;
+        };
+        record::since("listener: model", asked, json!({"utt": utt, "as": format!("{heard:?}")}));
         self.down.store(false, Ordering::Relaxed);
         self.last_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
         let mut n = self.now.lock().unwrap();
@@ -152,6 +192,9 @@ impl Ear {
         }
         // Answers can overtake each other; the one about the longest text counts.
         n.ours |= n.id == utt && matches!(heard, Heard::You | Heard::Go);
+        if let Some(s) = n.seen.iter_mut().find(|s| s.0 == key) {
+            s.1 = Some(heard);
+        }
         if n.id == utt && text.len() >= n.judged.len() {
             n.judged = text.into();
             // "Too early to tell" about more words doesn't undo what was already clear.
@@ -236,6 +279,7 @@ async fn send(w: &mut Worker, c: Cmd) -> Result<String> {
             Msg::Event(m) => {
                 text += m["event"]["delta"]["text"].as_str().unwrap_or_default();
                 if m["type"] == "result" {
+                    record::tokens("listener", &m["usage"]);
                     if m["is_error"] == true {
                         bail!("the listener failed: {}", m["result"].as_str().unwrap_or("no reason given"));
                     }

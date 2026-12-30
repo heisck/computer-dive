@@ -1488,12 +1488,30 @@ impl Desktop {
         if let Some(id) = numbered(on) {
             return Ok(l.iter().find(|n| n.id == id).cloned());
         }
-        matching::best(45.0, l.iter().filter(|n| !field || FIELDS.contains(&n.role)).map(|n| {
+        let best = matching::best(45.0, l.iter().filter(|n| !field || FIELDS.contains(&n.role)).map(|n| {
             let s = matching::score(on, &n.name, n.role);
             // One that goes by the very name is waited for while it is off, rather than another taken.
             let off = if n.has(SENSITIVE) { 0.0 } else if s >= 98.0 { 0.5 } else { 20.0 };
             (s - off - if n.rim { 15.0 } else { 0.0 } - if n.under { 30.0 } else { 0.0 }, n.name.clone(), n.clone())
-        }))
+        }))?;
+        // Of the people in a list one is as likely meant as the other, however long the rest of the row is.
+        if best.as_ref().is_some_and(|n| matching::ROWS.contains(&n.role)) {
+            let names = matching::namesakes(on, l.iter().filter(|n| matching::ROWS.contains(&n.role) && !n.under).map(|n| n.name.as_str()));
+            if !names.is_empty() {
+                return Err(names);
+            }
+        }
+        Ok(best)
+    }
+
+    /// What the rows of its lists are called.
+    pub fn rows(&self, beside: &Node) -> Vec<String> {
+        // Those of its own list: they stand under one another. What folder it is in, say, is another list.
+        let one = |n: &Node| n.area.zip(beside.area).is_none_or(|(a, b)| (a[0] - b[0]).abs() <= 8.0 && (a[2] - b[2]).abs() <= 8.0);
+        let mut all: Vec<String> = self.last.lock().unwrap().iter().filter(|n| matching::ROWS.contains(&n.role) && one(n)).map(|n| matching::heading(&n.name).to_string()).filter(|h| !h.is_empty()).collect();
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// The control that went by this number or name, where the app has since made it anew or changed what it says: the number's by its name, else

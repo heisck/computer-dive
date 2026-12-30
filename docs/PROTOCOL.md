@@ -10,7 +10,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 | `t` | Fields | Meaning |
 |---|---|---|
 | `partial` | `utt`, `text`, `stable`, `audio_ms`, `behind`?, `over`? | Live text of the utterance so far. `stable` is the prefix that two readings agree on. It may still change until it has been sent as a clause. |
-| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `cut`?, `whole`?, `behind`?, `over`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `whole` = everything said in the utterance, only on the `final` one and only when reading it all once more showed that an earlier clause was misheard: it takes the place of all of them. `behind` = said much more quietly than what came within two seconds before it or straight after it: most likely somebody else, a television, another room; never carried out unread, and the model that listens is told, so that it judges whether it was for us. `partial` carries it too. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
+| `clause` | `utt`, `seq`, `text`, `final`, `end_ms`, `lag_ms`, `quiet_ms`?, `decode_ms`, `gate_ms`, `cut`?, `then`?, `whole`?, `behind`?, `over`? | A finished instruction, sent while the user may still be talking. `final` = the user stopped (with an empty `text` when all of it had been sent). `cut` = not a whole one, but what was certain when the core asked for it. `whole` = everything said in the utterance, only on the `final` one and only when reading it all once more showed that an earlier clause was misheard: it takes the place of all of them. `behind` = said much more quietly than what came within two seconds before it or straight after it: most likely somebody else, a television, another room; never carried out unread, and the model that listens is told, so that it judges whether it was for us. `partial` carries it too. `end_ms` = when its last word ended in the audio, `lag_ms` = now minus that. |
 | | `over` | In both: by how many dB, at its best quarter of a second, the voice rises above what is left of the sound the computer plays. Absent while nothing plays or that can't be told. Under 0 it was that sound; from 2.5 on somebody clearly spoke, whosever voice it is. |
 | `vad` | `speaking` | Speech started or stopped. |
 | `level` | `v` (0–1) | Mic loudness, ~20/s, for the ripple. Silence (under 0.02) is sent once, as 0. |
@@ -20,7 +20,7 @@ Screen coordinates are logical pixels of the whole desktop, origin top-left. Tim
 
 ## core → voice
 `{"t":"hotwords","words":[≤25]}` names on screen now · `{"t":"mic","on":bool}` · `{"t":"duck","on":bool}` our own media is playing ·
-`{"t":"cut","utt":n}` this utterance is meant for us and can be begun on: send what is certain of it now, as a `clause` with `cut` ·
+`{"t":"cut","utt":n}` this utterance is meant for us and can be begun on: send what is certain of it now, as a `clause` with `cut` (`sure`: a whole command with only an "um" behind it, sent as if they had paused) ·
 `{"t":"sounds","want":[…]}` the sounds to listen for, on connecting and whenever it changes; while it is empty none of that runs.
 
 ## core → speak (`voice/dive_speak.py`)
@@ -85,7 +85,7 @@ or with a copy too old for `Point`, the hands wait until the mouse has been stil
 
 ## GNOME Shell extension (session D-Bus)
 Name `org.computerdive.Shell`, path `/org/computerdive/Shell`, interface `org.computerdive.Shell`:
-`GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z,coming}]` (frame rect, stacking order; `coming`: made but not drawn yet) ·
+`GetWindows() → s` JSON `[{id,title,app,pid,x,y,w,h,focused,minimized,workspace,z,coming,held}]` (frame rect, stacking order; `coming`: made but not drawn yet; `held`: a view of the desktop's own has the keyboard) ·
 `Now() → (t n, t input, s windows)`: the same with its number and when a keyboard or mouse was last used (ms, monotonic), and signal `Windows(t n, s windows)` whenever one of them
 changes, so nobody has to ask again or wait a while and look; a copy without them is asked with `GetWindows` ·
 `FocusWindow(t id) → b` · `OpenApp(s desktop-file, b another-window) → b`, as a click in the dock does it, so no "… is ready" message · `WindowAction(t id, s what) → b`, where id 0 is the focused window (never one of ours) and

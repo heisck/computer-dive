@@ -4,8 +4,13 @@ from lib import *
 import re
 which = sys.argv[1] if len(sys.argv) > 1 else "chrome"
 def windows():
-    r = subprocess.run("gdbus call --session --dest org.computerdive.Shell --object-path /org/computerdive/Shell --method org.computerdive.Shell.GetWindows", shell=True, capture_output=True, text=True).stdout
-    import ast; return json.loads(ast.literal_eval(r)[0])
+    import ast
+    # A desktop that is starting or busy may not answer the first time.
+    for _ in range(10):
+        r = subprocess.run("gdbus call --session --dest org.computerdive.Shell --object-path /org/computerdive/Shell --method org.computerdive.Shell.GetWindows", shell=True, capture_output=True, text=True)
+        if r.stdout: return json.loads(ast.literal_eval(r.stdout)[0])
+        time.sleep(.5)
+    raise SystemExit(f"FAIL the desktop doesn't say which windows there are: {r.stderr}")
 def other(which, url):
     """The user's own browser, as it is without us: a profile of its own, no debugging. chrome-read: started so that it can be read, as when we open it."""
     d = tempfile.mkdtemp(dir=os.environ["XDG_RUNTIME_DIR"])

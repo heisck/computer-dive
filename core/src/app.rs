@@ -71,6 +71,8 @@ pub struct App {
     place: Mutex<Place>,
     /// Addresses open in our own browser when nobody says where, not in the user's.
     pub own: bool,
+    /// The row of a list that was opened last in this job, by name, and the rows there were: what is sent goes to whom that names.
+    picked: Mutex<Option<(String, Vec<String>)>>,
     /// The tab this job works in, in the user's browser.
     tab: Mutex<Option<a11y::Ref>>,
     pub ui: broadcast::Sender<Value>,
@@ -388,6 +390,16 @@ struct Words {
     open: Option<String>,
 }
 
+/// The windows besides the one in front.
+fn beside(all: &[Value]) -> String {
+    let over = if held(all) { OVER } else { "" };
+    let out: Vec<_> = all.iter().filter(|w| w["focused"] != true && w["w"] != 0 && !s(w, "title").is_empty()).take(12)
+        .map(|w| format!("{} \"{}\"{}", s(w, "app"), clip(s(w, "title"), 60), if w["minimized"] == true { ", minimized" } else { "" })).collect();
+    if out.is_empty() { over.into() } else { format!("{over}\n(Also open, besides the one in front: {}. open('its title') brings one to the front.)", out.join("; ")) }
+}
+
+const OVER: &str = "\n(Something of the desktop's own is open over the windows and has the keyboard, such as its overview, a menu or a dialog. key('Escape') closes it.)";
+
 /// What the model is sent of the screen, made as soon as that has come to rest, so that it is there when it is wanted.
 #[derive(Default)]
 struct Ready {
@@ -476,6 +488,11 @@ fn s<'a>(a: &'a Value, k: &str) -> &'a str {
 }
 
 /// The window in use.
+/// Whether a view of the desktop's own has the keyboard, over all windows: the overview, a menu, a dialog, what takes screenshots.
+fn held(all: &[Value]) -> bool {
+    all.iter().any(|w| w["held"] == true)
+}
+
 fn front(all: &[Value]) -> Option<&Value> {
     all.iter().find(|w| w["focused"] == true && w["w"] != 0)
 }
@@ -580,6 +597,7 @@ impl App {
             a11y,
             place: Mutex::new(if own { Place::Web } else { Place::Desk }),
             own,
+            picked: Default::default(),
             tab: Default::default(),
             ui: broadcast::channel(512).0,
             confirms: Default::default(),
@@ -1649,6 +1667,14 @@ impl App {
     /// Nothing is pressed or typed in a window that came to the front unasked: it may be the user's, who has just gone there. Said once; what is done there
     /// after that is meant for it. Gives the window in front.
     async fn known_front(&self) -> Result<u64> {
+        let id = self.front_as_known().await?;
+        if let Some(d) = &self.desk {
+            d.check(id);
+        }
+        Ok(id)
+    }
+
+    async fn front_as_known(&self) -> Result<u64> {
         let mut all = vec![];
         if let Some(d) = &self.desk {
             d.keys_there().await;
@@ -1769,6 +1795,7 @@ impl App {
 
     /// A new job begins: which tab of the user's browser it works in is yet to be seen.
     pub fn begin(&self) {
+        *self.picked.lock().unwrap() = None;
         *self.tab.lock().unwrap() = None;
     }
 
@@ -2490,6 +2517,7 @@ impl App {
             return Ok(format!("\"{name}\" was already {}", if set == Some(true) { "ticked" } else { "unticked" }));
         }
         if let Some(q) = gate::press(&name) {
+            self.right_one("", false).await?;
             let b = self.browser().await?.active()?;
             if self.weigh(q, &format!("on {}", gate::host(&b.url))).await? {
                 v = self.web_target(on, wait).await?;
@@ -2499,6 +2527,9 @@ impl App {
         self.cursor(p.0, p.1, "click");
         let b = self.browser().await?;
         self.arrive().await;
+        if matching::ROWS.contains(&s(&v, "role")) && let Ok(all) = b.eval(&format!("__dive.rows({},{})", v["x"], v["y"])).await {
+            self.picks(&name, s(&v, "role"), all["rows"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(Into::into)).collect());
+        }
         b.click(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0), button, count).await?;
         if s(&v, "role") == "link" || v["submit"] == true {
             // Long enough for the browser to report that a page load has begun.
@@ -2838,6 +2869,37 @@ impl App {
         }
     }
 
+    /// A row that was pressed: from here on what is sent is for it.
+    fn picks(&self, name: &str, role: &str, rows: Vec<String>) {
+        if matching::ROWS.contains(&role) {
+            *self.picked.lock().unwrap() = Some((matching::heading(name).into(), rows));
+        }
+    }
+
+    /// Before something is sent: the one that was picked from the list is the one that is open. A chat can take a moment to open, and a click can miss.
+    async fn right_one(&self, field: &str, desk: bool) -> Result<()> {
+        let Some((wanted, rows)) = self.picked.lock().unwrap().clone() else { return Ok(()) };
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let title = if desk {
+                let all = self.windows().await;
+                front(&all).map(|w| s(w, "title").to_string()).unwrap_or_default()
+            } else {
+                self.browser().await?.eval("document.title").await.ok().and_then(|t| t.as_str().map(Into::into)).unwrap_or_default()
+            };
+            let Some(other) = matching::open_instead(&[&title, field], &wanted, &rows) else {
+                // It has been where it was meant to go. What is opened next may be found in another way than by its row.
+                *self.picked.lock().unwrap() = None;
+                return Ok(());
+            };
+            if Instant::now() > end {
+                crate::record::failed("wrong one open", json!({"wanted": wanted, "open": other}));
+                bail!("nothing was sent: \"{other}\" is open, not \"{wanted}\", which you picked. Open the right one and look at its name before you send");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn desk_click(&self, on: &str, button: &str, count: u32, wait: u64) -> Result<String> {
         let mut n = self.desk_node(on, wait).await?;
         // One that is off for a moment comes on: while something is saved or loaded.
@@ -2849,14 +2911,19 @@ impl App {
         if !n.has(24) {
             bail!("\"{}\" is disabled", n.name);
         }
-        if let Some(q) = gate::press(&n.name)
-            && self.weigh(q, "in the app you are using").await?
-        {
-            n = self.desk_node(on, 0).await?;
+        if let Some(q) = gate::press(&n.name) {
+            self.right_one("", true).await?;
+            if self.weigh(q, "in the app you are using").await? {
+                n = self.desk_node(on, 0).await?;
+            }
         }
         // The user may have gone to another window while it was waited for.
         self.known_front().await?;
-        self.press_node(&n, button, count).await
+        let r = self.press_node(&n, button, count).await;
+        if r.is_ok() && let Some(a) = &self.a11y {
+            self.picks(&n.name, n.role, a.rows(&n));
+        }
+        r
     }
 
     async fn press_node(&self, n: &a11y::Node, button: &str, count: u32) -> Result<String> {
@@ -3018,6 +3085,7 @@ impl App {
             }
             let field = n.as_ref().map(|n| n.name.clone()).unwrap_or_default();
             if enter && let Some(q) = gate::enter(&field, text) {
+                self.right_one(&field, true).await?;
                 self.weigh(q, &field).await?;
             }
             if let Some(b) = n.as_ref().and_then(|n| n.area) {
@@ -3207,6 +3275,7 @@ impl App {
             bail!("\"{name}\" has no option \"{text}\"; it has {}", o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | "));
         }
         if enter && let Some(q) = gate::enter(&name, text) {
+            self.right_one(&name, false).await?;
             self.weigh(q, &format!("on {}", gate::host(&b.active()?.url))).await?;
         }
         let p = Self::screen(&v);
@@ -3496,6 +3565,7 @@ impl App {
 
     async fn key(&self, chord: &str, times: u64) -> Result<String> {
         let desk = self.here().await == Place::Desk;
+        let over = held(&self.windows().await);
         crate::keys::parse(chord)?;
         let enter = ["enter", "return", "ctrl+enter"].iter().any(|k| chord.eq_ignore_ascii_case(k));
         if enter {
@@ -3505,17 +3575,18 @@ impl App {
                 self.browser().await?.eval("__dive.target('focused')").await.map(|v| s(&v, "name").to_string()).unwrap_or_default()
             };
             if let Some(q) = gate::enter(&field, "").or(gate::press(&field)) {
+                self.right_one(&field, desk).await?;
                 self.weigh(q, &field).await?;
             }
         }
-        let _h = self.hands.lock().await;
+        let hands = self.hands.lock().await;
         for i in 0..times.max(1) {
-            if desk {
+            if desk && !over {
                 let there = if enter { self.may_enter().await } else { self.known_front().await.map(|_| ()) };
                 there.map_err(|e| if i == 0 { e } else { anyhow!("{chord} was pressed {i} of {times} times, then: {e}") })?;
             }
             match &self.desk {
-                Some(d) if desk => d.key(chord).await?,
+                Some(d) if desk || over || crate::system::for_the_desktop(chord) => d.key(chord).await?,
                 d => {
                     let b = self.browser().await?;
                     match crate::keys::browser(chord) {
@@ -3526,7 +3597,22 @@ impl App {
                 }
             }
         }
-        Ok(format!("pressed {chord}"))
+        drop(hands);
+        // What it knows from other computers may do nothing on this one, and would pass for done.
+        match crate::system::bound(chord).await {
+            Some(what) => {
+                let what = what?;
+                let open = async || held(&self.windows().await);
+                let end = Instant::now() + Duration::from_millis(300);
+                let mut opened = !over && open().await;
+                while !over && !opened && Instant::now() < end && let Some(d) = &self.desk {
+                    d.news(Duration::from_millis(100)).await;
+                    opened = open().await;
+                }
+                Ok(format!("pressed {chord} ({what}){}", if opened { OVER } else { "" }))
+            }
+            None => Ok(format!("pressed {chord}")),
+        }
     }
 
     /// Zoom, tabs, find: the browser itself answers these, and only to a real keyboard.
@@ -3724,14 +3810,13 @@ impl App {
         }
     }
 
+    pub async fn windows_beside(&self) -> String {
+        beside(&self.windows().await)
+    }
+
     async fn open_beside(&self, all: &[Value]) -> String {
-        let mut out = vec![];
-        for w in all.iter().filter(|w| w["focused"] != true && w["w"] != 0 && !s(w, "title").is_empty()).take(12) {
-            let hidden = if w["minimized"] == true { ", minimized" } else { "" };
-            out.push(format!("{} \"{}\"{hidden}", s(w, "app"), clip(s(w, "title"), 60)));
-        }
         let tabs = tokio::time::timeout(Duration::from_millis(900), self.their_tabs(all)).await.unwrap_or_default();
-        let mut t = if out.is_empty() { String::new() } else { format!("\n(Also open, behind this: {}. open('its title') brings one to the front.)", out.join("; ")) };
+        let mut t = beside(all);
         if !tabs.is_empty() {
             t += &format!("\n(Tabs in their browser: {}. tab('words of its title') goes to one, from any window.)", tabs.iter().take(20).map(|t| format!("\"{}\"", clip(t, 40))).collect::<Vec<_>>().join(", "));
         }

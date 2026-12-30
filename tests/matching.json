@@ -16,6 +16,8 @@
   ["dont save", "Don't save", "button", true],
   ["Résumé", "Résumé", "button", true],
   ["t3 code", "T3Code", "button", true],
+  ["Ama", "Ama, Not seen, Stop it, at 11:47 PM", "listitem", true],
+  ["Delete", "Delete, all of them", "button", false],
   ["Delete", "Delete all", "button", false],
   ["Send", "Send later", "button", false],
   ["Reply", "Reply all", "button", false],
@@ -32,7 +34,15 @@
   ["Delete all", "Delete", "button", false],
   ["Save", "Don't save", "button", false],
   ["Sign", "Sign out", "button", false],
-  ["Subscribe", "Settings", "button", false]
+  ["Subscribe", "Settings", "button", false],
+  ["Nadia🌵🎈☀️", "Nadia🌵🎈☀️, Seen, hi", "listitem", true],
+  ["Nadia🌵🎈☀️", "Nadia", "listitem", true],
+  ["Nadia", "Nadia🌵🎈☀️", "listitem", true],
+  ["Like 👍🏽", "Like 👍", "button", true],
+  ["Nadia🌵🎈☀️", "Nadia Stone", "listitem", false],
+  ["Nadia🌵🎈☀️", "Nadia Stone, you: 🎈", "listitem", false],
+  ["Team Blue 🌙", "Team Blue 🎸 🙂", "listitem", false],
+  ["Save ✓", "Save", "button", true]
  ],
  "best": [
   ["Add", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
@@ -43,7 +53,11 @@
   ["Add button", ["Add to cart", "Add to list"], ["Add to cart", "Add to list"]],
   ["Add button", ["Add to cart", "Add"], "Add"],
   ["Nothing", ["Add"], null],
-  ["Open the file", ["Open file", "Open files"], "Open file"]
+  ["Open the file", ["Open file", "Open files"], "Open file"],
+  ["Nadia🌵🎈☀️", ["Nadia Stone", "Nadia🌵🎈☀️"], "Nadia🌵🎈☀️"],
+  ["Team Blue 🌙", ["Team Blue 🎸 🙂", "Team Blue 🌙"], "Team Blue 🌙"],
+  ["Team Blue", ["Team Blue 🎸 🙂", "Team Blue 🌙"], ["Team Blue 🎸 🙂", "Team Blue 🌙"]],
+  ["Team Blue", ["Team Blue 🌙", "Team Blue"], "Team Blue"]
  ],
  "nearest": [
   ["Generate a key", ["Save", "Keys", "Generate"], ["Keys", "Generate"]],

@@ -1,4 +1,6 @@
-# Measurements (phase 0)
+# Measurements
+
+In the order they were made: where two sections differ, the later one counts, and the earlier one says what was so then. Sections 1 to 7 are from before the program was built.
 
 Measured 2026-12-19 on the dev machine: Fedora 45, GNOME Shell 51.2 on Wayland, Intel i5 Raptor Lake (12 threads, Iris Xe),
 15 GB RAM, network from Ghana (Cloudflare edge: Lagos, `colo=LOS`). Every number below came from a script in `bench/`; rerun
@@ -33,6 +35,8 @@ step (one `result` for both). So the stock CLI already "listens while acting"; t
 The model also put 6 `open_url` calls in one message (parallel tool calls), streamed over ~650 ms.
 
 ## 3. Network to the model API
+
+(On 29 December the way was 32 ms instead of about 90: section 30.)
 
 `curl -w` to `api.anthropic.com` (3 runs) and `ping`:
 
@@ -101,6 +105,8 @@ Single runs on a logged-out fresh Playwright profile: no ads, consent pages or b
   the model reads a description and the cache stores names + roles, not CSS paths.
 
 ## 7. Speech to text (Phonon-2.5 English, `fermion-research` 0.2.22, CPU, 4 threads, `bench/stt-bench.py`)
+
+**No longer what runs** where there is a graphics chip: that is Parakeet unified since 24 December (section 24). Phonon is for computers without one.
 
 157.6 MB download, CC-BY-4.0 weights (quantised NVIDIA Parakeet-TDT-0.6B-v3), 4.82% average WER on the Open ASR sets (model card).
 
@@ -834,8 +840,59 @@ None was refused (12 to 30 dB stayed above what was taken out; refused is under 
 recording itself (8 speakers): BAK 4.15, floor -49 dB, likeness 0.71, with another recording 0.69, 1 word of 120. So on real recordings too the copy's background gets
 better and the likeness does not suffer; what the room does to the voice itself (its echo) stays, and such a copy is less like than one from a studio.
 
+## 30. Heard sooner, the right person, fewer tokens (2026-12-29, i5-1335U shared with other work)
+
+From the 20 kept sessions (read on this computer only): 687 restarts threw away a median of 838 ms of thinking (75 % 1,584, 90 % 2,569), but asking anew itself took 51 ms (95 % 355);
+3,321 of 15,619 judgements were of the same words with only an "um" more. The coach was called 234 times for being stuck; by the rule it has now it would have been 102.
+
+| | before | now |
+|---|---|---|
+| Said while the model thinks about a later step, until it is told (`tests/breaks_in.py`, stand-in model, 6 rounds) | after that step | 21 to 22 ms |
+| "Stop" said over an answer read aloud, judged as stop (12 wordings asked 3 times each: "Stop" itself) | 0 of 3 | 3 of 3 |
+| `tests/own_voice.py ai`, all of it right | 1 of 2 | 2 of 2 |
+| The right one of two people of one first name (`tests/right_person.py`, app and page, 10 cases) | 2 of the 5 in the app | 10 of 10, 3 runs |
+| Instructions sent along with every call | 15,616 letters | 12,659 |
+
+**Haiku 5.5 as the listener.** `tests/hearing.py`: Sonnet 5.6 low 2 of 124 wrong (909 ms), Haiku low 18 of 124 (720 ms), 11 of them taken for no reason. On 120 real sentences of the logs
+(30 of each verdict) Haiku, with instructions written for it, differed from Sonnet in 54, Sonnet from itself in 12; it said stop 18 times where Sonnet didn't. Sonnet stays.
+
+**Network.** The entry point is in Accra, 32 ms there and back; an open connection answers in 0.24 to 0.28 s. No other route can take 100 ms off the 32, so nothing was built; `network: there and
+back` is in the log from now on, in case that changes.
+
+## 31. Words and their box, silence at work, what a desktop can do (2026-12-29)
+
+From the 614 answers in the kept sessions: 12 answers given while the work went on never got their end, 10 of them on 29 December, so the box held their last word back until its 8 s timer. 17 texts
+were wiped again after they had been shown (14 between two steps), on the screen for 0.2 to 0.3 s after their last word. The core's pieces come quickly: 95 % of the gaps between them under 91 ms.
+
+| | before | now |
+|---|---|---|
+| Glass standing empty in front of the words while they are written (`ui/tests/together.py`, filmed at 125 %) | up to 62 px | 4 px, the rim (9 of 9) |
+| First letter after the box | in a later picture | in the same picture (9 of 9) |
+| An answer given while it works, until its end is known | with the 8 s timer | under 0.3 s (`tests/silent.py`, 3 of 3) |
+| Words between two steps that are seen | 14 of 194 in the logs | none (`tests/silent.py`, 3 of 3); a final answer after work appears whole, a median of 0.29 s after it would have begun |
+| On a desktop whose shortcuts aren't the usual ones: done as asked (`tests/own_ways.py own`, real AI) | 2 of 6, the rest "done" though nothing had happened | 6 of 6 |
+| Text typed for one window that landed in the user's, who changes windows just then (`tests/cell_away.py`, 32 tries a run; so rare that this proves little by itself) | 1 of 96 | 0 of 96 |
+
+Four other requests to the desktop (windows side by side, another workspace, all windows, a picture of one) took as many turns as before: 33 against 34 in 12 each. A sentence in the instructions
+to use the desktop's own ways changed nothing (0 of 6) and was taken out; what helps is that a key that does nothing here says so.
+
+**Kept programs that no longer do** (`tests/learning.py repair`, real AI): one with names the form hasn't got and one that did it and then said that it failed. Both jobs were done, once, and both
+programs were made anew after them (in 8 and 14 s, while nothing went on); the next booking went by the mended one, 8.3 s, then 4.4 s. The first time and the second of one kind of job: booking
+4.6 s, then 2.3 s; the game two runs, then one.
+
+**Whole jobs, against the version before all of this** (`bench/rounds.py`, real AI, both at the same moment; 17 kinds of job, 53 pairs): all right on both sides, median 18.6 s before and 19.0 s now
+(+7 %, 95 %: -2 to +18), 276 and 282 steps. So no gain there, and none was the aim of most of it: what got quicker is being heard, not the work. The AI takes to asking for a picture after every
+step in some conversations and keeps to that until the conversation ends, in both versions (15 fresh ones each: in 4 before, in 5 now); a sentence on what a picture costs changed little (3) and was left out.
+
+**Size at rest** (program, voice, bead and browser, in the private desktop): 1,831 MB before, 1,841 MB now, of that speech recognition 922, the browser 481; 2.6 and 2.7 % of one core.
+
+A final answer goes by itself: 5 words after 6.7 s, 12 after 8.8 s, 40 after 23.8 s, unless the user speaks and gets a newer one (52 of 614).
+
+## Speech in real use (2026-12-30)
+From the user's own kept sessions, read on this computer only: from the last word of a piece until it is passed on, 0.89 s at the median of 3,574, a tenth over 1.77 s. The clips of section 24 gave 0.52 to 0.56 s in a
+quiet room.
+
 ## Not measured yet
 
-Real-voice WER and latency; its own voice through real speakers in a real room; 8 vs 4 STT threads; macOS and Windows anything; Codex / Gemini / Antigravity CLI step times;
-local small routing models; Mutter ScreenCast capture time; overlay window behaviour on GNOME Wayland; VPN/WARP A/B.
-These are in [EXPERIMENTS.md](EXPERIMENTS.md).
+How many words are wrong with the user's own voice; its own voice through real speakers in a real room; macOS and Windows anything; the steps of Codex and Antigravity over whole jobs; small models on this computer as
+the listener. What is planned stands in [EXPERIMENTS.md](EXPERIMENTS.md).

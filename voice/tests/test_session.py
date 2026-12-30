@@ -25,9 +25,9 @@ def run(script, speech, total_s, ducked=False, gate=None, doing="", cuts=(), kee
             lo, hi = job.start / SR, job.end / SR
             words = [make_word(w, a - lo, b - lo) for w, a, b in script if a >= lo and a + 0.1 <= hi]
             session.on_result(job, words)
-        for at, utt in cuts:
+        for at, utt, *sure in cuts:
             if i <= at * SR < i + BLOCK:
-                session.cut(utt)
+                session.cut(utt, *sure)
     session.finish()
     return out
 
@@ -277,6 +277,30 @@ def test_a_sentence_that_was_begun_on_always_gets_its_end():
     script = [("Find", 0.5, 0.7), ("the", 0.8, 0.9), ("cheapest", 1.0, 1.4), ("flight", 1.5, 1.8), ("um", 1.9, 2.4)]
     clauses = of(run(script, [(0.5, 2.4)], 5.0, cuts=[(2.35, 1)]), "clause")
     assert [(c["text"], c["final"]) for c in clauses] == [("Find the cheapest flight", False), ("", True)]
+
+
+def test_a_command_is_not_begun_on_without_a_word_of_it_that_is_still_uncertain():
+    for sure_of, sent in ((2, []), (3, ["Open the maps"])):
+        out = []
+        session = Session(out.append, lambda f: 1.0, lambda job: None, lambda: 0.0)
+        session.active, session.utt = True, 1
+        said = [make_word(w, a, a + 0.2) for w, a in [("Open", 0.5), ("the", 0.8), ("maps", 1.1), ("um", 1.6)]]
+        session._commit.words, session._commit.tail = said[:sure_of], said[sure_of:]
+        session.cut(1, True)
+        assert [c["text"] for c in of(out, "clause")] == sent
+
+
+def test_an_um_behind_a_command_ends_the_wait():
+    script = [("Scroll", 0.5, 0.8), ("down", 0.9, 1.2), ("um", 1.4, 1.9), ("a", 2.3, 2.4), ("bit", 2.5, 2.9)]
+    thin, sure = (of(run(script, [(0.5, 2.9)], 5.0, cuts=[(1.8, 1, *more)]), "clause") for more in ((), (True,)))
+    assert [c["text"] for c in thin][:1] != ["Scroll down"]      # two words are too thin, unless the core is sure of them
+    assert [(c["text"], c.get("cut")) for c in sure][0] == ("Scroll down", None)
+
+
+def test_then_leaves_what_came_before_as_it_is():
+    script = [("Open", 0.5, 0.7), ("Gmail", 0.8, 1.2), ("and", 1.3, 1.4), ("then", 1.5, 1.7), ("open", 1.8, 2.0), ("YouTube", 2.1, 2.6)]
+    clauses = [c for c in of(run(script, [(0.5, 2.6)], 5.0), "clause") if c["text"]]
+    assert [(c["text"], c.get("then")) for c in clauses] == [("Open Gmail", None), ("open YouTube", True)]
 
 
 def test_what_follows_a_cut_keeps_the_words_it_begins_with():
